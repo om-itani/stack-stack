@@ -681,6 +681,32 @@ port=0
     systemctl restart dnsmasq >/dev/null 2>&1 || true
   fi
 
+  # 3b. hostapd: Debian masks the unit and gates it on a fixed config path.
+  #     Unmask it and point that path at the file stack-stack generates, so the
+  #     WiFi row in the UI can actually start an AP. Idempotent.
+  if systemctl list-unit-files hostapd.service >/dev/null 2>&1; then
+    systemctl unmask hostapd >/dev/null 2>&1 || true
+    install -d -m 0755 /etc/hostapd
+    if [ ! -f /etc/hostapd/stack-stack.conf ]; then
+      # First deploy: give the unit a valid file so its condition passes. The
+      # application overwrites this as soon as WiFi is configured.
+      write_if_changed /etc/hostapd/stack-stack.conf '# Placeholder; stack-stack generates this file on apply.
+interface=wlan0
+driver=nl80211
+ssid=stack-stack
+hw_mode=g
+channel=6
+country_code=AU
+' >/dev/null || true
+    fi
+    if [ ! -e /etc/hostapd/hostapd.conf ]; then
+      ln -sf /etc/hostapd/stack-stack.conf /etc/hostapd/hostapd.conf
+    fi
+    sed -i 's|^#\?DAEMON_CONF=.*|DAEMON_CONF="/etc/hostapd/stack-stack.conf"|' /etc/default/hostapd 2>/dev/null || \
+      echo 'DAEMON_CONF="/etc/hostapd/stack-stack.conf"' > /etc/default/hostapd
+    systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
+
   # 4. Generate unbound trust anchor
   install -d -m 0755 /var/lib/unbound
   if command -v unbound-anchor >/dev/null 2>&1; then
