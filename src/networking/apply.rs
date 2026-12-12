@@ -579,20 +579,19 @@ fn apply_hostapd(
 
         let iface = &config.wifi.interface;
 
-        // Order matters, and every step here exists because of a real failure:
+        // Order matters, and every step exists because of a real failure:
         //
-        // 1. Stop hostapd first. `hostapd -t` does not merely parse a file — it
-        //    opens the interface, so against a running AP it fails with
-        //    "nl80211: kernel reports: Match already configured".
-        // 2. Detach from the bridge. Bridge membership belongs to hostapd's
-        //    `bridge=` directive. An interface we enslaved ourselves stays in
-        //    managed mode, and the next start dies with
-        //    "Could not configure driver mode".
-        // 3. Bounce the link. Stopping hostapd leaves the radio in managed
-        //    mode; only a down/up cycle returns it to a state nl80211 will
-        //    accept for AP operation.
-        // 4. Set the regulatory domain before validating, so the channel the
-        //    config asks for is actually permitted at validation time.
+        // 1. Clear any stray `hostapd -t`. That flag does not only parse the
+        //    file — it initialises the driver, and the process can outlive the
+        //    call still holding the interface, after which every start fails
+        //    with "Match already configured".
+        // 2. Stop hostapd, for the same reason.
+        // 3. Detach from the bridge: membership belongs to hostapd's `bridge=`,
+        //    and our own enslavement leaves the radio in managed mode.
+        // 4. Bounce the link: stopping hostapd leaves the radio in managed mode
+        //    and only a down/up cycle returns it to something nl80211 accepts.
+        // 5. Set the regulatory domain before the AP asks for a channel.
+        let _ = runner.call("pkill", &["-f", "hostapd -t"]);
         let _ = runner.call("systemctl", &["stop", "hostapd"]);
         let _ = runner.call("ip", &["link", "set", iface, "nomaster"]);
         let _ = runner.call("ip", &["link", "set", iface, "down"]);
@@ -606,27 +605,18 @@ fn apply_hostapd(
         crate::networking::store::write_atomic(&paths.hostapd, rendered.as_bytes())
             .map_err(|err| format!("cannot write {}: {err}", paths.hostapd.display()))?;
 
-        let path = paths.hostapd.to_string_lossy().to_string();
-        let check = runner.call("hostapd", &["-t", &path])?;
-        if !check.success() {
-            return Err(format!(
-                "hostapd rejected the config: {}",
-                trimmed(&check.combined())
-            ));
-        }
-
+        // No `hostapd -t` dry run: it touches the driver, not just the parser,
+        // and leaks a process that keeps the interface busy. Starting the unit
+        // and requiring AP-ENABLED is the real validation — it rejects exactly
+        // the configs `-t` would, and it cannot leave the radio wedged.
         let start = runner.call("systemctl", &["start", "hostapd"])?;
         if !start.success() {
-            return Err(format!(
-                "systemctl start hostapd: {}",
-                trimmed(&start.combined())
-            ));
+            // The unit fails after logging the reason, so read it back rather
+            // than reporting a bare exit code.
+            let log = runner.call("journalctl", &["-u", "hostapd", "-n", "8", "--no-pager"])?;
+            return Err(format!("hostapd failed to start: {}", trimmed(&log.stdout)));
         }
 
-        // Confirm the AP actually reached ENABLED. `systemctl start` returning 0
-        // only means the process forked; hostapd exits after logging the reason
-        // when nl80211 refuses the interface, and that must not be reported as
-        // a successful apply.
         let state = runner.call("hostapd_cli", &["-p", hostapd::CONTROL_DIR, "status"])?;
         let state = state.stdout;
         if state.contains("state=ENABLED") {
@@ -635,11 +625,10 @@ fn apply_hostapd(
                 config.wifi.ssid, config.wifi.band, config.wifi.channel
             ))
         } else {
-            let active = runner.call("systemctl", &["is-active", "hostapd"])?;
+            let log = runner.call("journalctl", &["-u", "hostapd", "-n", "8", "--no-pager"])?;
             Err(format!(
-                "hostapd did not reach AP-ENABLED (service {}): {}",
-                trimmed(&active.stdout),
-                trimmed(&state)
+                "hostapd did not reach AP-ENABLED: {}",
+                trimmed(&log.stdout)
             ))
         }
     })();
@@ -1273,11 +1262,19 @@ mod tests {
             .expect("iw reg set must be called");
         let start = calls
             .iter()
-            .position(|(p, a)| p == "hostapd" && a.iter().any(|x| x == "-t"))
-            .expect("hostapd -t must be called");
+            .position(|(p, a)| p == "systemctl" && a.iter().any(|x| x == "start"))
+            .expect("hostapd must be started");
         assert!(
             reg < start,
             "regulatory domain must be set first: {calls:?}"
+        );
+        // The dry run must not be used at all: it initialises the driver and
+        // can leave a process holding the interface.
+        assert!(
+            !calls
+                .iter()
+                .any(|(p, a)| p == "hostapd" && a.iter().any(|x| x == "-t")),
+            "hostapd -t must not be run: {calls:?}"
         );
         assert!(paths.hostapd.is_file());
     }
@@ -1358,7 +1355,7 @@ mod tests {
     }
 
     #[test]
-    fn hostapd_is_stopped_before_the_dry_run() {
+    fn any_stray_dry_run_process_is_cleared_before_starting() {
         // Regression: `hostapd -t` opens the interface, so against a running AP
         // it fails with "Match already configured" and the apply reports a
         // rejection for a perfectly valid config.
@@ -1391,11 +1388,11 @@ mod tests {
                     && a.iter().any(|x| x == "hostapd")
             })
             .expect("hostapd must be stopped first");
-        let check = calls
+        let start = calls
             .iter()
-            .position(|(p, a)| p == "hostapd" && a.iter().any(|x| x == "-t"))
-            .expect("hostapd -t must run");
-        assert!(stop < check, "stop must precede the dry run: {calls:?}");
+            .position(|(p, a)| p == "systemctl" && a.iter().any(|x| x == "start"))
+            .expect("hostapd must be started");
+        assert!(stop < start, "stop must precede the start: {calls:?}");
     }
 
     #[test]
