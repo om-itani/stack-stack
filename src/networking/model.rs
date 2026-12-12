@@ -161,6 +161,14 @@ pub struct FirewallConfig {
     /// themselves out of SSH or the web UI.
     #[serde(default = "default_management_ports")]
     pub management_ports: Vec<u16>,
+    /// Sources allowed to reach `management_ports` over the WAN side.
+    ///
+    /// Empty means "anywhere", which is the safe default for a plain router:
+    /// a wrong guess here is a lockout. Set it to a CIDR list to pin the web UI
+    /// (or any management service) to specific networks, e.g. only the router's
+    /// own LAN, while SSH stays open on the WAN for recovery.
+    #[serde(default)]
+    pub management_sources: Vec<String>,
     #[serde(default)]
     pub rules: Vec<FirewallRule>,
 }
@@ -173,6 +181,7 @@ impl Default for FirewallConfig {
             allow_icmp: true,
             lan_interface: None,
             management_ports: default_management_ports(),
+            management_sources: Vec::new(),
             rules: Vec::new(),
         }
     }

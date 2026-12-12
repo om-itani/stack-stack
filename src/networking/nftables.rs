@@ -94,8 +94,6 @@ fn render_input(
         );
     }
 
-    let management = port_set(&firewall.management_ports);
-
     if let Some(lan_match) = lan_interface_match(lan_interfaces) {
         // DHCP and DNS are what the LAN needs from the router itself.
         let _ = writeln!(out, "    iifname {lan_match} udp dport 67 accept");
@@ -107,11 +105,45 @@ fn render_input(
     // routinely administered from its WAN side (SSH from the home LAN while
     // the appliance serves a separate LAN), and scoping them to the LAN is a
     // one-way lockout: the ruleset applies, the session dies with it, and
-    // there is no way back in short of a console. They stay open to any
-    // source and are protected by the service's own authentication.
-    if let Some(ports) = &management {
-        let _ = writeln!(out, "    # management stays reachable from any interface");
-        let _ = writeln!(out, "    tcp dport {{ {ports} }} accept");
+    // there is no way back in short of a console.
+    //
+    // ssh(22) is therefore always open, because it is the recovery path. The
+    // rest honour `management_sources` when set, so the web UI can be pinned to
+    // the router's own networks while SSH stays reachable from the WAN.
+    let ssh_open = firewall.management_ports.contains(&22);
+    let scoped: Vec<u16> = firewall
+        .management_ports
+        .iter()
+        .copied()
+        .filter(|port| *port != 22)
+        .collect();
+
+    if ssh_open {
+        let _ = writeln!(
+            out,
+            "    # ssh stays reachable from any interface (recovery path)"
+        );
+        let _ = writeln!(out, "    tcp dport 22 accept");
+    }
+
+    if let Some(ports) = &port_set(&scoped) {
+        match management_source_match(&firewall.management_sources) {
+            Some(sources) => {
+                let _ = writeln!(
+                    out,
+                    "    # management pinned to {}",
+                    firewall.management_sources.join(", ")
+                );
+                let _ = writeln!(
+                    out,
+                    "    ip saddr {{ {sources} }} tcp dport {{ {ports} }} accept"
+                );
+            }
+            None => {
+                let _ = writeln!(out, "    # management stays reachable from any interface");
+                let _ = writeln!(out, "    tcp dport {{ {ports} }} accept");
+            }
+        }
     }
 
     let _ = writeln!(out, "    # Samba file sharing");
@@ -265,6 +297,20 @@ fn render_rule(rule: &FirewallRule, lan_set: Option<&str>) -> String {
     rendered
 }
 
+/// Render the `management_sources` CIDRs, or `None` when management is open.
+fn management_source_match(sources: &[String]) -> Option<String> {
+    let parsed: Vec<String> = sources
+        .iter()
+        .filter_map(|source| Ipv4Net::parse(source).ok())
+        .map(|net| net.network_cidr())
+        .collect();
+    if parsed.is_empty() {
+        None
+    } else {
+        Some(parsed.join(", "))
+    }
+}
+
 /// `{ 22, 8553 }`, or `None` when the list is empty.
 fn port_set(ports: &[u16]) -> Option<String> {
     if ports.is_empty() {
@@ -366,16 +412,54 @@ mod tests {
     #[test]
     fn management_ports_are_not_scoped_to_the_lan() {
         // Regression: scoping management to the LAN interface locks the
-        // operator out of a box administered from its WAN side. The rule must
-        // match any interface, and must appear before the LAN-only rules.
+        // operator out of a box administered from its WAN side. Neither port
+        // may carry an iifname, and ssh is always emitted on its own.
         let ruleset = render(&router_config());
+        assert!(ruleset.contains("tcp dport 22 accept"), "{ruleset}");
+        assert!(ruleset.contains("tcp dport { 8553 } accept"), "{ruleset}");
         assert!(
-            ruleset.contains("tcp dport { 22, 8553 } accept"),
-            "{ruleset}"
+            !ruleset.contains("iifname \"br0\" tcp dport 22"),
+            "management ports must not be scoped to the LAN interface: {ruleset}"
         );
         assert!(
-            !ruleset.contains("iifname \"br0\" tcp dport { 22, 8553 } accept"),
+            !ruleset.contains("iifname \"br0\" tcp dport { 8553 }"),
             "management ports must not be scoped to the LAN interface: {ruleset}"
+        );
+    }
+
+    #[test]
+    fn ssh_stays_open_while_other_management_ports_are_pinned() {
+        // SSH is the recovery path and must never be source-scoped. The web UI
+        // can be, so the home LAN reaches ssh but not the UI.
+        let mut config = router_config();
+        config.firewall.management_ports = vec![22, 8553];
+        config.firewall.management_sources = vec!["10.0.0.0/24".to_string()];
+
+        let ruleset = render(&config);
+        assert!(
+            ruleset.contains("tcp dport 22 accept"),
+            "ssh must be unconditional: {ruleset}"
+        );
+        assert!(
+            !ruleset.contains("ip saddr { 10.0.0.0/24 } tcp dport { 22"),
+            "ssh must not be pinned: {ruleset}"
+        );
+        assert!(
+            ruleset.contains("ip saddr { 10.0.0.0/24 } tcp dport { 8553 } accept"),
+            "the UI should be pinned to the LAN: {ruleset}"
+        );
+    }
+
+    #[test]
+    fn management_is_open_when_no_sources_are_set() {
+        let mut config = router_config();
+        config.firewall.management_ports = vec![22, 8553];
+        config.firewall.management_sources.clear();
+
+        let ruleset = render(&config);
+        assert!(
+            ruleset.contains("tcp dport { 8553 } accept"),
+            "without sources management stays open: {ruleset}"
         );
     }
 
