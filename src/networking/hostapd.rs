@@ -70,13 +70,17 @@ pub fn render(config: &NetworkConfig) -> String {
         if let Some(center) = vht_center_segment(wifi.channel) {
             let _ = writeln!(out, "vht_oper_centr_freq_seg0_idx={center}");
         }
+        // Only capabilities the driver actually reports: hostapd refuses to
+        // start outright if `ht_capab`/`vht_capab` asks for something the
+        // hardware lacks, so over-advertising here is a hard failure rather
+        // than a silent downgrade.
         let _ = writeln!(
             out,
-            "vht_capab=[MAX-MPDU-11454][MAX-A-MPDU-LEN-EXP7][RXLDPC][SHORT-GI-80][TX-STBC-2BY1][RX-STBC-1]"
+            "vht_capab=[RXLDPC][SHORT-GI-80][TX-STBC-2BY1][RX-STBC-1]"
         );
-        let _ = writeln!(out, "ht_capab=[HT40+][SHORT-GI-40][MAX-AMSDU-7935][LDPC]");
+        let _ = writeln!(out, "ht_capab=[HT40+][SHORT-GI-40][LDPC]");
     } else {
-        let _ = writeln!(out, "ht_capab=[HT40+][SHORT-GI-40][MAX-AMSDU-7935][LDPC]");
+        let _ = writeln!(out, "ht_capab=[HT40+][SHORT-GI-40][LDPC]");
     }
 
     // Bridging: the AP joins the LAN bridge so wireless clients land on the same
@@ -213,7 +217,7 @@ mod tests {
         let rendered = render(&config_with(wifi));
         assert!(!rendered.contains("vht_oper_chwidth"), "{rendered}");
         assert!(!rendered.contains("vht_oper_centr"), "{rendered}");
-        assert!(rendered.contains("HT40+"), "{rendered}");
+        assert!(rendered.contains("ht_capab=[HT40+"), "{rendered}");
     }
 
     #[test]
