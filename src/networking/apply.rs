@@ -513,6 +513,24 @@ fn apply_cloudflared(
         }
 
         let rendered = cloudflared::render(config);
+
+        // Only restart the tunnel when its config actually changed. A restart
+        // drops every connection through it — including the browser session that
+        // asked for this apply when the UI is reached over the tunnel — and a
+        // WiFi or firewall change has no reason to interrupt it.
+        let unchanged = std::fs::read_to_string(&paths.cloudflared)
+            .map(|current| current == rendered)
+            .unwrap_or(false);
+        if unchanged {
+            let active = runner.call("systemctl", &["is-active", "cloudflared"])?;
+            if active.success() {
+                return Ok(format!(
+                    "{} hostnames, unchanged",
+                    config.tunnel.ingress.len()
+                ));
+            }
+        }
+
         crate::networking::store::write_atomic(&paths.cloudflared, rendered.as_bytes())
             .map_err(|err| format!("cannot write {}: {err}", paths.cloudflared.display()))?;
 
@@ -1480,6 +1498,50 @@ mod tests {
         assert!(nomaster < down, "detach before the bounce: {calls:?}");
         assert!(down < up, "down before up: {calls:?}");
         assert!(up < start, "bounce before the start: {calls:?}");
+    }
+
+    #[test]
+    fn an_unchanged_tunnel_config_is_not_restarted() {
+        // Restarting the tunnel drops every connection through it, including
+        // the browser session that requested the apply when the UI is reached
+        // over the tunnel. A WiFi or firewall change must not interrupt it.
+        let paths = temp_paths("tunnel-same");
+        let runner = FakeRunner::new()
+            .respond("nft", Some(0), "", "")
+            .respond("cloudflared", Some(0), "", "")
+            .respond(
+                "systemctl",
+                Some(0),
+                "active
+",
+                "",
+            );
+
+        let config = example_config();
+        // First apply writes the file.
+        apply_sync(&config, &paths, &runner);
+        let before = runner
+            .calls()
+            .iter()
+            .filter(|(p, a)| {
+                p == "systemctl"
+                    && a.iter().any(|x| x == "restart")
+                    && a.iter().any(|x| x == "cloudflared")
+            })
+            .count();
+
+        // Second apply, identical config: no further restart.
+        apply_sync(&config, &paths, &runner);
+        let after = runner
+            .calls()
+            .iter()
+            .filter(|(p, a)| {
+                p == "systemctl"
+                    && a.iter().any(|x| x == "restart")
+                    && a.iter().any(|x| x == "cloudflared")
+            })
+            .count();
+        assert_eq!(before, after, "an unchanged tunnel must not restart");
     }
 
     #[test]
