@@ -577,34 +577,36 @@ fn apply_hostapd(
             return Err("wpa2/wpa3 needs a passphrase of at least 8 characters".to_string());
         }
 
-        // Apply the regulatory domain first: the channel list depends on it.
+        let iface = &config.wifi.interface;
+
+        // Order matters, and every step here exists because of a real failure:
+        //
+        // 1. Stop hostapd first. `hostapd -t` does not merely parse a file — it
+        //    opens the interface, so against a running AP it fails with
+        //    "nl80211: kernel reports: Match already configured".
+        // 2. Detach from the bridge. Bridge membership belongs to hostapd's
+        //    `bridge=` directive. An interface we enslaved ourselves stays in
+        //    managed mode, and the next start dies with
+        //    "Could not configure driver mode".
+        // 3. Bounce the link. Stopping hostapd leaves the radio in managed
+        //    mode; only a down/up cycle returns it to a state nl80211 will
+        //    accept for AP operation.
+        // 4. Set the regulatory domain before validating, so the channel the
+        //    config asks for is actually permitted at validation time.
+        let _ = runner.call("systemctl", &["stop", "hostapd"]);
+        let _ = runner.call("ip", &["link", "set", iface, "nomaster"]);
+        let _ = runner.call("ip", &["link", "set", iface, "down"]);
+        let _ = runner.call("ip", &["link", "set", iface, "up"]);
+
         if !config.wifi.country.is_empty() {
             let _ = runner.call("iw", &["reg", "set", &config.wifi.country]);
-        }
-
-        let link_up = runner.call("ip", &["link", "set", "up", "dev", &config.wifi.interface])?;
-        if !link_up.success() {
-            return Err(format!(
-                "cannot bring up {}: {}",
-                config.wifi.interface,
-                trimmed(&link_up.combined())
-            ));
         }
 
         let rendered = hostapd::render(config);
         crate::networking::store::write_atomic(&paths.hostapd, rendered.as_bytes())
             .map_err(|err| format!("cannot write {}: {err}", paths.hostapd.display()))?;
 
-        // Dry run first: hostapd -t parses the whole config and exits non-zero
-        // on anything it would refuse to start with.
-        //
-        // It must run against a stopped interface. `hostapd -t` does not merely
-        // parse: it opens the interface, so with an AP already up it fails with
-        // "nl80211: kernel reports: Match already configured". That made every
-        // re-apply report a rejection and left the previous AP quietly running,
-        // which looks exactly like a config that will not save.
         let path = paths.hostapd.to_string_lossy().to_string();
-        let _ = runner.call("systemctl", &["stop", "hostapd"]);
         let check = runner.call("hostapd", &["-t", &path])?;
         if !check.success() {
             return Err(format!(
@@ -613,31 +615,36 @@ fn apply_hostapd(
             ));
         }
 
-        let restart = runner.call("systemctl", &["restart", "hostapd"])?;
-        if !restart.success() {
+        let start = runner.call("systemctl", &["start", "hostapd"])?;
+        if !start.success() {
             return Err(format!(
-                "systemctl restart hostapd: {}",
-                trimmed(&restart.combined())
+                "systemctl start hostapd: {}",
+                trimmed(&start.combined())
             ));
         }
 
-        // Bridge membership belongs to hostapd, not to us. Its `bridge=`
-        // directive attaches the interface when the AP comes up; doing it here
-        // first leaves the radio enslaved and in managed mode, so the next
-        // start fails with "Could not configure driver mode". Detach instead —
-        // an interface that is already a member would otherwise block it.
-        if !config.wifi.bridge.is_empty() {
-            let _ = runner.call("ip", &["link", "set", &config.wifi.interface, "nomaster"]);
+        // Confirm the AP actually reached ENABLED. `systemctl start` returning 0
+        // only means the process forked; hostapd exits after logging the reason
+        // when nl80211 refuses the interface, and that must not be reported as
+        // a successful apply.
+        let state = runner.call("hostapd_cli", &["-p", hostapd::CONTROL_DIR, "status"])?;
+        let state = state.stdout;
+        if state.contains("state=ENABLED") {
+            Ok(format!(
+                "{} on {} ch{}",
+                config.wifi.ssid, config.wifi.band, config.wifi.channel
+            ))
+        } else {
+            let active = runner.call("systemctl", &["is-active", "hostapd"])?;
+            Err(format!(
+                "hostapd did not reach AP-ENABLED (service {}): {}",
+                trimmed(&active.stdout),
+                trimmed(&state)
+            ))
         }
-
-        Ok(format!(
-            "{} on {} ch{}",
-            config.wifi.ssid, config.wifi.band, config.wifi.channel
-        ))
     })();
     step(steps, "wifi", result);
 }
-
 fn apply_sqm(config: &NetworkConfig, runner: &dyn Runner, steps: &mut Vec<StepResult>) {
     let result = (|| -> Result<String, String> {
         if !config.sqm.enabled {
@@ -1236,7 +1243,14 @@ mod tests {
         let runner = FakeRunner::new()
             .respond("nft", Some(0), "", "")
             .respond("hostapd", Some(0), "", "")
-            .respond("ip", Some(0), "", "");
+            .respond("ip", Some(0), "", "")
+            .respond(
+                "hostapd_cli",
+                Some(0),
+                "state=ENABLED
+",
+                "",
+            );
         let mut config = example_config();
         config.wifi.enabled = true;
         config.wifi.interface = "wlan0".to_string();
@@ -1352,7 +1366,14 @@ mod tests {
         let runner = FakeRunner::new()
             .respond("nft", Some(0), "", "")
             .respond("hostapd", Some(0), "", "")
-            .respond("ip", Some(0), "", "");
+            .respond("ip", Some(0), "", "")
+            .respond(
+                "hostapd_cli",
+                Some(0),
+                "state=ENABLED
+",
+                "",
+            );
         let mut config = example_config();
         config.wifi.enabled = true;
         config.wifi.interface = "wlan0".to_string();
@@ -1375,6 +1396,93 @@ mod tests {
             .position(|(p, a)| p == "hostapd" && a.iter().any(|x| x == "-t"))
             .expect("hostapd -t must run");
         assert!(stop < check, "stop must precede the dry run: {calls:?}");
+    }
+
+    #[test]
+    fn an_ap_that_never_reaches_enabled_is_reported_as_failed() {
+        // Regression: `systemctl start` succeeding only means the daemon forked.
+        // hostapd exits with the reason when nl80211 refuses the interface, and
+        // reporting that as a successful apply is how the AP was left down
+        // while the UI said the change had been saved.
+        let paths = temp_paths("wifi-noenable");
+        let runner = FakeRunner::new()
+            .respond("nft", Some(0), "", "")
+            .respond("hostapd", Some(0), "", "")
+            .respond("ip", Some(0), "", "")
+            .respond(
+                "hostapd_cli",
+                Some(0),
+                "state=DISABLED
+",
+                "",
+            )
+            .respond(
+                "systemctl",
+                Some(0),
+                "failed
+",
+                "",
+            );
+        let mut config = example_config();
+        config.wifi.enabled = true;
+        config.wifi.interface = "wlan0".to_string();
+        config.wifi.ssid = "Fujitsu".to_string();
+        config.wifi.passphrase = "long enough passphrase".to_string();
+
+        let applied = apply_sync(&config, &paths, &runner);
+        let step = applied
+            .steps
+            .iter()
+            .find(|s| s.subsystem == "wifi")
+            .expect("wifi step");
+        assert!(!step.ok, "an AP that is not ENABLED must fail: {step:?}");
+        assert!(step.detail.contains("AP-ENABLED"), "{step:?}");
+    }
+
+    #[test]
+    fn the_radio_is_detached_and_bounced_before_hostapd_starts() {
+        // All three exist because of a distinct real failure: a running AP
+        // breaks `-t`, our own bridge membership breaks driver mode, and a
+        // stopped hostapd leaves the radio in managed mode.
+        let paths = temp_paths("wifi-order");
+        let runner = FakeRunner::new()
+            .respond("nft", Some(0), "", "")
+            .respond("hostapd", Some(0), "", "")
+            .respond("ip", Some(0), "", "")
+            .respond(
+                "hostapd_cli",
+                Some(0),
+                "state=ENABLED
+",
+                "",
+            );
+        let mut config = example_config();
+        config.wifi.enabled = true;
+        config.wifi.interface = "wlan0".to_string();
+        config.wifi.ssid = "Fujitsu".to_string();
+        config.wifi.passphrase = "long enough passphrase".to_string();
+        config.wifi.bridge = "br0".to_string();
+
+        apply_sync(&config, &paths, &runner);
+
+        let calls = runner.calls();
+        // Scoped to the wifi interface: the bridge step issues its own
+        // `link set up dev br0` earlier and must not be mistaken for this.
+        let idx = |arg: &str| {
+            calls.iter().position(|(p, a)| {
+                p == "ip" && a.iter().any(|x| x == arg) && a.iter().any(|x| x == "wlan0")
+            })
+        };
+        let nomaster = idx("nomaster").expect("must detach from the bridge");
+        let down = idx("down").expect("must bounce the link");
+        let up = idx("up").expect("must bring the link back");
+        let start = calls
+            .iter()
+            .position(|(p, a)| p == "systemctl" && a.iter().any(|x| x == "start"))
+            .expect("must start hostapd");
+        assert!(nomaster < down, "detach before the bounce: {calls:?}");
+        assert!(down < up, "down before up: {calls:?}");
+        assert!(up < start, "bounce before the start: {calls:?}");
     }
 
     #[test]
