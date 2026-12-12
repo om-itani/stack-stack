@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tokio::sync::Mutex;
 
-use crate::networking::model::NetworkConfig;
+use crate::networking::model::{InterfaceRole, NetworkConfig};
 use crate::networking::runner::Runner;
 use crate::networking::{cloudflared, dnsmasq, nftables, sqm, unbound};
 use crate::notify::{NotificationRequest, Notifier, event};
@@ -85,6 +85,7 @@ fn apply_sync(config: &NetworkConfig, paths: &ApplyPaths, runner: &dyn Runner) -
     // 10.0.0.1 otherwise, and the firewall would be filtering an interface
     // that is not there.
     apply_interfaces(config, runner, &mut steps);
+    apply_forwarding(config, runner, &mut steps);
     let rollback = apply_firewall(config, paths, runner, &mut steps);
     apply_dnsmasq(config, paths, runner, &mut steps);
     apply_unbound(config, paths, runner, &mut steps);
@@ -176,6 +177,68 @@ fn ensure_address(runner: &dyn Runner, name: &str, address: &str) -> Result<(), 
         ));
     }
     Ok(())
+}
+
+/// Let the LAN be routed to the WAN.
+///
+/// The nftables ruleset already carries `ip saddr @lan_nets accept` in its own
+/// forward chain, but that table only decides its own verdict: when Docker or
+/// UFW has installed an `iptables` FORWARD chain with policy DROP — which is the
+/// default on any host running Docker — every forwarded packet is dropped before
+/// it ever reaches the nft rule. Clients then get DHCP and DNS from the router
+/// but no internet, which looks like a broken DHCP setup rather than a firewall.
+///
+/// This installs the narrow rule that is missing: LAN source, out the WAN. It is
+/// idempotent (checked before adding) and scoped to one direction, so it does
+/// not weaken the host's own filtering.
+fn apply_forwarding(config: &NetworkConfig, runner: &dyn Runner, steps: &mut Vec<StepResult>) {
+    let outcome = (|| -> Result<String, String> {
+        let Some(wan) = config
+            .interfaces
+            .iter()
+            .find(|iface| iface.role == InterfaceRole::Wan)
+            .map(|iface| iface.name.clone())
+        else {
+            return Ok("no WAN interface; forwarding not required".to_string());
+        };
+        let networks = config.lan_networks();
+        if networks.is_empty() {
+            return Ok("no LAN networks; forwarding not required".to_string());
+        }
+
+        let mut added = Vec::new();
+        for net in networks {
+            let source = net.to_string();
+            // Already present? `iptables -C` exits 0 only for an exact match.
+            let exists = runner.call(
+                "iptables",
+                &["-C", "FORWARD", "-s", &source, "-o", &wan, "-j", "ACCEPT"],
+            )?;
+            if exists.success() {
+                continue;
+            }
+            let insert = runner.call(
+                "iptables",
+                &[
+                    "-I", "FORWARD", "1", "-s", &source, "-o", &wan, "-j", "ACCEPT",
+                ],
+            )?;
+            if !insert.success() {
+                return Err(format!(
+                    "cannot permit forwarding for {source}: {}",
+                    trimmed(&insert.combined())
+                ));
+            }
+            added.push(source);
+        }
+
+        Ok(if added.is_empty() {
+            "forwarding already permitted".to_string()
+        } else {
+            format!("permitted {} out {wan}", added.join(", "))
+        })
+    })();
+    step(steps, "forwarding", outcome);
 }
 
 fn step(steps: &mut Vec<StepResult>, subsystem: &str, result: Result<String, String>) {
@@ -918,6 +981,63 @@ mod tests {
                     && args.iter().any(|a| a == "vlan")
             }),
             "expected an `ip link add ... type vlan` call: {:?}",
+            runner.calls()
+        );
+    }
+
+    #[test]
+    fn forwarding_step_permits_lan_to_wan_through_iptables() {
+        // Regression: with Docker installed the host has `iptables -P FORWARD
+        // DROP`, so the nft ruleset's own forward chain never gets a say and
+        // LAN clients get DHCP/DNS but no internet.
+        let paths = temp_paths("fwd");
+        let runner = FakeRunner::new()
+            .respond("nft", Some(0), "", "")
+            .respond("ip", Some(0), "", "")
+            .respond_when("iptables", "-C", Some(1), "", "") // not present yet
+            .respond("iptables", Some(0), "", "");
+
+        let applied = apply_sync(&example_config(), &paths, &runner);
+
+        let step = applied
+            .steps
+            .iter()
+            .find(|s| s.subsystem == "forwarding")
+            .expect("forwarding step must exist");
+        assert!(step.ok, "{step:?}");
+        assert!(
+            runner.calls().iter().any(|(prog, args)| {
+                prog == "iptables"
+                    && args.iter().any(|a| a == "-I")
+                    && args.iter().any(|a| a == "192.168.1.1/24")
+                    && args.iter().any(|a| a == "eth0")
+            }),
+            "expected an iptables insert for the LAN out the WAN: {:?}",
+            runner.calls()
+        );
+    }
+
+    #[test]
+    fn forwarding_is_skipped_when_the_rule_already_exists() {
+        let paths = temp_paths("fwd-dup");
+        let runner = FakeRunner::new()
+            .respond("nft", Some(0), "", "")
+            .respond("ip", Some(0), "", "")
+            .respond("iptables", Some(0), "", ""); // -C succeeds: already there
+
+        let applied = apply_sync(&example_config(), &paths, &runner);
+        let step = applied
+            .steps
+            .iter()
+            .find(|s| s.subsystem == "forwarding")
+            .expect("forwarding step");
+        assert!(step.ok, "{step:?}");
+        assert!(
+            !runner
+                .calls()
+                .iter()
+                .any(|(p, a)| p == "iptables" && a.iter().any(|x| x == "-I")),
+            "must not add a duplicate rule: {:?}",
             runner.calls()
         );
     }
