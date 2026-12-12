@@ -635,9 +635,28 @@ fn apply_hostapd(
             return Err(format!("hostapd failed to start: {}", trimmed(&log.stdout)));
         }
 
-        let state = runner.call("hostapd_cli", &["-p", hostapd::CONTROL_DIR, "status"])?;
-        let state = state.stdout;
-        if state.contains("state=ENABLED") {
+        // The AP does not reach ENABLED the instant the unit starts: hostapd
+        // moves through COUNTRY_UPDATE and HT_SCAN first, which takes around
+        // twelve seconds on this radio (5 GHz, 80 MHz). Poll for it instead of
+        // reading the state once and calling a healthy AP a failure.
+        let mut verified = false;
+        for _ in 0..30 {
+            let state = runner.call("hostapd_cli", &["-p", hostapd::CONTROL_DIR, "status"])?;
+            if state.stdout.contains("state=ENABLED") {
+                verified = true;
+                break;
+            }
+            // A unit that has already exited will never become ENABLED.
+            let active = runner.call("systemctl", &["is-active", "hostapd"])?;
+            if !active.success() {
+                break;
+            }
+            // apply_sync already runs on a blocking task, so sleeping here
+            // does not stall the async runtime.
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+
+        if verified {
             Ok(format!(
                 "{} on {} ch{}",
                 config.wifi.ssid, config.wifi.band, config.wifi.channel
@@ -1431,13 +1450,17 @@ mod tests {
 ",
                 "",
             )
-            .respond(
+            // The unit is dead, so the poll must give up immediately rather
+            // than waiting out the whole loop.
+            .respond_when(
                 "systemctl",
-                Some(0),
+                "is-active",
+                Some(1),
                 "failed
 ",
                 "",
-            );
+            )
+            .respond("systemctl", Some(0), "", "");
         let mut config = example_config();
         config.wifi.enabled = true;
         config.wifi.interface = "wlan0".to_string();
