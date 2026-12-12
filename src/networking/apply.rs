@@ -110,8 +110,16 @@ fn apply_interfaces(config: &NetworkConfig, runner: &dyn Runner, steps: &mut Vec
                 let made = runner.call(
                     "ip",
                     &[
-                        "link", "add", "link", &vlan.parent, "name", &vlan.name,
-                        "type", "vlan", "id", &id,
+                        "link",
+                        "add",
+                        "link",
+                        &vlan.parent,
+                        "name",
+                        &vlan.name,
+                        "type",
+                        "vlan",
+                        "id",
+                        &id,
                     ],
                 )?;
                 if !made.success() {
@@ -126,7 +134,11 @@ fn apply_interfaces(config: &NetworkConfig, runner: &dyn Runner, steps: &mut Vec
 
             let up = runner.call("ip", &["link", "set", "up", "dev", &vlan.name])?;
             if !up.success() {
-                return Err(format!("cannot bring up {}: {}", vlan.name, trimmed(&up.combined())));
+                return Err(format!(
+                    "cannot bring up {}: {}",
+                    vlan.name,
+                    trimmed(&up.combined())
+                ));
             }
 
             if let Some(address) = &vlan.address {
@@ -901,7 +913,9 @@ mod tests {
         assert_eq!(subsystems.first(), Some(&"interfaces"), "{subsystems:?}");
         assert!(
             runner.calls().iter().any(|(prog, args)| {
-                prog == "ip" && args.iter().any(|a| a == "eth1.20") && args.iter().any(|a| a == "vlan")
+                prog == "ip"
+                    && args.iter().any(|a| a == "eth1.20")
+                    && args.iter().any(|a| a == "vlan")
             }),
             "expected an `ip link add ... type vlan` call: {:?}",
             runner.calls()

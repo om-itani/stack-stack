@@ -25,7 +25,10 @@ pub fn render(config: &NetworkConfig) -> String {
     // what we want; when dnsmasq is the resolver this file overrides it, and
     // being read later it wins.
     if config.dns.enabled {
-        let _ = writeln!(out, "# DNS is served by unbound; dnsmasq is DHCP-only (port=0 set in 00-stack-stack-base.conf).");
+        let _ = writeln!(
+            out,
+            "# DNS is served by unbound; dnsmasq is DHCP-only (port=0 set in 00-stack-stack-base.conf)."
+        );
     } else {
         let _ = writeln!(out, "port=53");
         if !config.dns.upstreams.is_empty() {

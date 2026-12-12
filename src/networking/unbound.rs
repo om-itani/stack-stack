@@ -14,9 +14,6 @@ use std::fmt::Write;
 
 use crate::networking::model::NetworkConfig;
 
-/// Default DNSSEC trust anchor maintained by unbound itself.
-
-
 pub fn render(config: &NetworkConfig) -> String {
     let dns = &config.dns;
     let mut out = String::with_capacity(2048);
