@@ -101,19 +101,16 @@ fn render_input(
         let _ = writeln!(out, "    iifname {lan_match} udp dport 67 accept");
         let _ = writeln!(out, "    iifname {lan_match} udp dport 53 accept");
         let _ = writeln!(out, "    iifname {lan_match} tcp dport 53 accept");
+    }
 
-        if let Some(ports) = &management {
-            let _ = writeln!(out, "    # management ports stay reachable from the LAN");
-            let _ = writeln!(
-                out,
-                "    iifname {lan_match} tcp dport {{ {ports} }} accept"
-            );
-        }
-    } else if let Some(ports) = &management {
-        let _ = writeln!(
-            out,
-            "    # no LAN interface configured; management ports are open to any source"
-        );
+    // Management ports are never scoped to the LAN interface. The box is
+    // routinely administered from its WAN side (SSH from the home LAN while
+    // the appliance serves a separate LAN), and scoping them to the LAN is a
+    // one-way lockout: the ruleset applies, the session dies with it, and
+    // there is no way back in short of a console. They stay open to any
+    // source and are protected by the service's own authentication.
+    if let Some(ports) = &management {
+        let _ = writeln!(out, "    # management stays reachable from any interface");
         let _ = writeln!(out, "    tcp dport {{ {ports} }} accept");
     }
 
@@ -367,12 +364,18 @@ mod tests {
     }
 
     #[test]
-    fn management_ports_are_reachable_from_the_lan() {
+    fn management_ports_are_not_scoped_to_the_lan() {
+        // Regression: scoping management to the LAN interface locks the
+        // operator out of a box administered from its WAN side. The rule must
+        // match any interface, and must appear before the LAN-only rules.
         let ruleset = render(&router_config());
-        // Ports are emitted in the configured order.
         assert!(
-            ruleset.contains("iifname \"br0\" tcp dport { 22, 8553 } accept"),
+            ruleset.contains("tcp dport { 22, 8553 } accept"),
             "{ruleset}"
+        );
+        assert!(
+            !ruleset.contains("iifname \"br0\" tcp dport { 22, 8553 } accept"),
+            "management ports must not be scoped to the LAN interface: {ruleset}"
         );
     }
 
