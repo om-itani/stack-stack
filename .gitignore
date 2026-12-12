@@ -10,3 +10,14 @@ npm-debug.log*
 
 .dev-data/
 dev-config.json
+
+# Secrets. `deploy-stack-stack.sh` and the service read .env from the repo root,
+# so it has to live here — but it must never be committed. Anything holding an
+# API token, password, or private key belongs in this list.
+.env
+.env.*
+!.env.example
+*.secrets.json
+
+# Cloudflare snapshots taken before changes (rollback source)
+.cf-backup/

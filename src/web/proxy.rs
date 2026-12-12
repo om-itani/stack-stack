@@ -388,15 +388,14 @@ async fn upsert(state: &AppState, config: ProxyConfig) -> Result<RouteReport, Ap
 /// at this box, then apply only the DNS subsystem.
 async fn reconcile_dns(state: &AppState, proxy_config: &ProxyConfig) -> StepResult {
     let network_path = PathBuf::from(&state.config.network_path);
-    let ip = crate::containers::host::detect().ip;
+    let (network, _) = store::load(&network_path);
+    let ip = front_door_address(&network);
     let wanted: Vec<String> = proxy_config
         .routes
         .iter()
         .filter(|route| route.enabled)
         .map(|route| proxy::normalise_host(&route.hostname))
         .collect();
-
-    let (network, _) = store::load(&network_path);
 
     if ip == "0.0.0.0" && !wanted.is_empty() {
         return StepResult {
@@ -452,6 +451,57 @@ async fn reconcile_dns(state: &AppState, proxy_config: &ProxyConfig) -> StepResu
             detail: err.to_string(),
         },
     }
+}
+
+/// The address LAN clients should be sent to for a proxied hostname.
+///
+/// This is deliberately **not** the host's default-route address. On a
+/// router-on-a-stick the default route goes out the WAN (here `192.168.0.3`),
+/// but the front door listens on the LAN bridge (`10.0.0.1`). A rewrite
+/// pointing at the WAN address sends LAN clients to an interface the router
+/// firewall does not accept them on, which presents as the whole host being
+/// unreachable rather than as a DNS bug.
+///
+/// Preference order: the configured LAN interface address (what the firewall
+/// and DHCP already agree is "the LAN"), then a bridge address, then whatever
+/// the default route suggests.
+fn front_door_address(network: &crate::networking::model::NetworkConfig) -> String {
+    let from_interface = network
+        .firewall
+        .lan_interface
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .and_then(|name| {
+            network
+                .interfaces
+                .iter()
+                .find(|iface| iface.name == name)
+                .and_then(|iface| iface.address.clone())
+                .or_else(|| {
+                    network
+                        .vlans
+                        .iter()
+                        .find(|vlan| vlan.name == name)
+                        .and_then(|vlan| vlan.address.clone())
+                })
+        })
+        .or_else(|| {
+            network
+                .bridges
+                .iter()
+                .find_map(|bridge| bridge.address.clone())
+        });
+
+    // An address in CIDR form; the rewrite wants the bare host address.
+    if let Some(address) = from_interface {
+        if let Some((host, _)) = address.split_once('/') {
+            return host.to_string();
+        }
+        return address;
+    }
+
+    crate::containers::host::detect().ip
 }
 
 /// Write `tls_enabled` back to the config file so the choice survives a restart.
@@ -521,4 +571,67 @@ fn invalid(problems: Vec<Problem>) -> Response {
         }),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::networking::model::{BridgeConfig, InterfaceConfig, InterfaceRole, VlanConfig};
+
+    fn router_with(lan_interface: Option<&str>) -> crate::networking::model::NetworkConfig {
+        crate::networking::model::NetworkConfig {
+            interfaces: vec![
+                InterfaceConfig {
+                    name: "enp1s0".to_string(),
+                    role: InterfaceRole::Wan,
+                    address: Some("192.168.0.3/24".to_string()),
+                },
+                InterfaceConfig {
+                    name: "enp1s0.20".to_string(),
+                    role: InterfaceRole::Lan,
+                    address: Some("10.0.0.1/24".to_string()),
+                },
+            ],
+            vlans: vec![VlanConfig {
+                name: "enp1s0.20".to_string(),
+                parent: "enp1s0".to_string(),
+                id: 20,
+                address: Some("10.0.0.1/24".to_string()),
+                comment: String::new(),
+            }],
+            bridges: vec![BridgeConfig {
+                name: "br0".to_string(),
+                members: vec!["enp1s0.20".to_string()],
+                address: Some("10.0.0.1/24".to_string()),
+                stp: false,
+                comment: String::new(),
+            }],
+            firewall: crate::networking::model::FirewallConfig {
+                lan_interface: lan_interface.map(str::to_string),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn front_door_uses_the_lan_address_not_the_wan() {
+        // The default route here is the WAN (192.168.0.3). Rewriting hostnames
+        // to it sends LAN clients at an interface the firewall drops them on.
+        let address = front_door_address(&router_with(Some("enp1s0.20")));
+        assert_eq!(address, "10.0.0.1", "must be the LAN bridge address");
+    }
+
+    #[test]
+    fn front_door_falls_back_to_the_bridge_when_no_lan_interface_is_set() {
+        let address = front_door_address(&router_with(None));
+        assert_eq!(address, "10.0.0.1");
+    }
+
+    #[test]
+    fn front_door_falls_back_to_default_route_with_no_topology() {
+        let empty = crate::networking::model::NetworkConfig::default();
+        let address = front_door_address(&empty);
+        assert!(!address.is_empty(), "always yields something usable");
+    }
 }
