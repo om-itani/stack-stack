@@ -97,17 +97,29 @@ fn apply_sync(config: &NetworkConfig, paths: &ApplyPaths, runner: &dyn Runner) -
     Applied { steps, rollback }
 }
 
-/// Bring declared VLAN and LAN devices up with their addresses.
+/// Bring declared VLAN, bridge and LAN devices up with their addresses.
 ///
-/// Idempotent: an interface that already exists with a link-local address is
-/// only given its configured address if the address is missing. Nothing is
-/// torn down, so a failed run leaves the previous state intact.
+/// Idempotent: an interface that already exists is only given its configured
+/// address if the address is missing. Nothing is torn down, so a failed run
+/// leaves the previous state intact.
 fn apply_interfaces(config: &NetworkConfig, runner: &dyn Runner, steps: &mut Vec<StepResult>) {
     let outcome = (|| -> Result<String, String> {
         let mut created = Vec::new();
 
         // VLANs ride a parent that must already exist.
         for vlan in &config.vlans {
+            // A VLAN that is a bridge member must not carry an address: the
+            // address belongs on the bridge, and `ip link set master` refuses
+            // while the member still has one. Clear it before enslaving rather
+            // than after, so the move is atomic enough to survive a retry.
+            let enslaved = config
+                .bridges
+                .iter()
+                .any(|bridge| bridge.members.contains(&vlan.name));
+            if enslaved {
+                let _ = runner.call("ip", &["addr", "flush", "dev", &vlan.name]);
+            }
+
             let link = runner.call("ip", &["link", "show", "dev", &vlan.name])?;
             if !link.success() {
                 let id = vlan.id.to_string();
@@ -145,8 +157,60 @@ fn apply_interfaces(config: &NetworkConfig, runner: &dyn Runner, steps: &mut Vec
                 ));
             }
 
-            if let Some(address) = &vlan.address {
+            if !enslaved && let Some(address) = &vlan.address {
                 ensure_address(runner, &vlan.name, address)?;
+            }
+        }
+
+        // Bridges come after their members exist. A member that carries an
+        // address of its own must give it up first: an enslaved interface
+        // cannot hold an L3 address, and the address belongs on the bridge.
+        for bridge in &config.bridges {
+            let exists = runner
+                .call("ip", &["link", "show", "dev", &bridge.name])?
+                .success();
+            if !exists {
+                let created_bridge = runner.call(
+                    "ip",
+                    &["link", "add", "name", &bridge.name, "type", "bridge"],
+                )?;
+                if !created_bridge.success() {
+                    return Err(format!(
+                        "cannot create bridge {}: {}",
+                        bridge.name,
+                        trimmed(&created_bridge.combined())
+                    ));
+                }
+                created.push(bridge.name.clone());
+            }
+
+            for member in &bridge.members {
+                // Move any address off the member. `ip link set master` refuses
+                // otherwise, and leaving it would put two interfaces on one
+                // subnet.
+                let _ = runner.call("ip", &["addr", "flush", "dev", member]);
+                let enslave =
+                    runner.call("ip", &["link", "set", member, "master", &bridge.name])?;
+                if !enslave.success() {
+                    return Err(format!(
+                        "cannot attach {member} to {}: {}",
+                        bridge.name,
+                        trimmed(&enslave.combined())
+                    ));
+                }
+            }
+
+            let up = runner.call("ip", &["link", "set", "up", "dev", &bridge.name])?;
+            if !up.success() {
+                return Err(format!(
+                    "cannot bring up bridge {}: {}",
+                    bridge.name,
+                    trimmed(&up.combined())
+                ));
+            }
+
+            if let Some(address) = &bridge.address {
+                ensure_address(runner, &bridge.name, address)?;
             }
         }
 
@@ -1196,6 +1260,62 @@ mod tests {
             .find(|s| s.subsystem == "wifi")
             .expect("wifi step");
         assert!(!step.ok, "a short WPA2 passphrase must be rejected");
+    }
+
+    #[test]
+    fn a_bridged_vlan_gives_up_its_address_to_the_bridge() {
+        // Regression: `ip link set master` fails while the member still has an
+        // address, and two interfaces on one subnet is wrong anyway.
+        let paths = temp_paths("bridge");
+        let runner =
+            FakeRunner::new()
+                .respond("nft", Some(0), "", "")
+                .respond("ip", Some(0), "", "");
+        let mut config = example_config();
+        config.vlans.push(VlanConfig {
+            name: "eth1.20".to_string(),
+            parent: "eth1".to_string(),
+            id: 20,
+            address: Some("10.0.0.1/24".to_string()),
+            comment: String::new(),
+        });
+        config.bridges = vec![BridgeConfig {
+            name: "br0".to_string(),
+            members: vec!["eth1.20".to_string()],
+            address: Some("10.0.0.1/24".to_string()),
+            stp: false,
+            comment: String::new(),
+        }];
+
+        let applied = apply_sync(&config, &paths, &runner);
+        let step = applied
+            .steps
+            .iter()
+            .find(|s| s.subsystem == "interfaces")
+            .expect("interfaces step");
+        assert!(step.ok, "{step:?}");
+
+        let calls = runner.calls();
+        // The VLAN is flushed, and enslaved to the bridge.
+        assert!(
+            calls.iter().any(|(p, a)| p == "ip"
+                && a.iter().any(|x| x == "flush")
+                && a.iter().any(|x| x == "eth1.20")),
+            "the bridged vlan must be flushed: {calls:?}"
+        );
+        assert!(
+            calls.iter().any(|(p, a)| p == "ip"
+                && a.iter().any(|x| x == "master")
+                && a.iter().any(|x| x == "br0")),
+            "the vlan must be attached to the bridge: {calls:?}"
+        );
+        // Its address is assigned to the bridge, never back to the VLAN.
+        assert!(
+            calls.iter().any(|(p, a)| p == "ip"
+                && a.iter().any(|x| x == "10.0.0.1/24")
+                && a.iter().any(|x| x == "br0")),
+            "the address belongs on the bridge: {calls:?}"
+        );
     }
 
     #[test]
