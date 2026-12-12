@@ -536,7 +536,16 @@ fn apply_cloudflared(
             ));
         }
 
-        Ok(format!("{} hostnames", config.tunnel.ingress.len()))
+        // A tunnel restart is a fresh outbound connection to Cloudflare's edge.
+        // Report its state but never let it hold the whole apply: every other
+        // step has already succeeded, and a slow edge handshake here used to
+        // burn the API's request budget and surface as a blanket timeout.
+        let state = runner.call("systemctl", &["is-active", "cloudflared"])?;
+        let state = trimmed(&state.stdout);
+        Ok(format!(
+            "{} hostnames, cloudflared {state}",
+            config.tunnel.ingress.len()
+        ))
     })();
     step(steps, "tunnel", result);
 }
@@ -588,7 +597,14 @@ fn apply_hostapd(
 
         // Dry run first: hostapd -t parses the whole config and exits non-zero
         // on anything it would refuse to start with.
+        //
+        // It must run against a stopped interface. `hostapd -t` does not merely
+        // parse: it opens the interface, so with an AP already up it fails with
+        // "nl80211: kernel reports: Match already configured". That made every
+        // re-apply report a rejection and left the previous AP quietly running,
+        // which looks exactly like a config that will not save.
         let path = paths.hostapd.to_string_lossy().to_string();
+        let _ = runner.call("systemctl", &["stop", "hostapd"]);
         let check = runner.call("hostapd", &["-t", &path])?;
         if !check.success() {
             return Err(format!(
@@ -1336,6 +1352,40 @@ mod tests {
                 && a.iter().any(|x| x == "br0")),
             "the address belongs on the bridge: {calls:?}"
         );
+    }
+
+    #[test]
+    fn hostapd_is_stopped_before_the_dry_run() {
+        // Regression: `hostapd -t` opens the interface, so against a running AP
+        // it fails with "Match already configured" and the apply reports a
+        // rejection for a perfectly valid config.
+        let paths = temp_paths("wifi-t");
+        let runner = FakeRunner::new()
+            .respond("nft", Some(0), "", "")
+            .respond("hostapd", Some(0), "", "")
+            .respond("ip", Some(0), "", "");
+        let mut config = example_config();
+        config.wifi.enabled = true;
+        config.wifi.interface = "wlan0".to_string();
+        config.wifi.ssid = "Fujitsu".to_string();
+        config.wifi.passphrase = "long enough passphrase".to_string();
+
+        apply_sync(&config, &paths, &runner);
+
+        let calls = runner.calls();
+        let stop = calls
+            .iter()
+            .position(|(p, a)| {
+                p == "systemctl"
+                    && a.iter().any(|x| x == "stop")
+                    && a.iter().any(|x| x == "hostapd")
+            })
+            .expect("hostapd must be stopped first");
+        let check = calls
+            .iter()
+            .position(|(p, a)| p == "hostapd" && a.iter().any(|x| x == "-t"))
+            .expect("hostapd -t must run");
+        assert!(stop < check, "stop must precede the dry run: {calls:?}");
     }
 
     #[test]
