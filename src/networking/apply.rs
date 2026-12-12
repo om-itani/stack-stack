@@ -19,7 +19,7 @@ use tokio::sync::Mutex;
 
 use crate::networking::model::{InterfaceRole, NetworkConfig};
 use crate::networking::runner::Runner;
-use crate::networking::{cloudflared, dnsmasq, nftables, sqm, unbound};
+use crate::networking::{cloudflared, dnsmasq, hostapd, nftables, sqm, unbound};
 use crate::notify::{NotificationRequest, Notifier, event};
 
 /// How long a fresh firewall ruleset stays reversible.
@@ -32,6 +32,7 @@ pub struct ApplyPaths {
     pub dnsmasq: PathBuf,
     pub unbound: PathBuf,
     pub cloudflared: PathBuf,
+    pub hostapd: PathBuf,
 }
 
 impl Default for ApplyPaths {
@@ -42,6 +43,7 @@ impl Default for ApplyPaths {
             dnsmasq: PathBuf::from("/etc/dnsmasq.d/stack-stack.conf"),
             unbound: PathBuf::from("/etc/unbound/unbound.conf.d/stack-stack.conf"),
             cloudflared: PathBuf::from("/etc/cloudflared/config.yml"),
+            hostapd: PathBuf::from("/etc/hostapd/stack-stack.conf"),
         }
     }
 }
@@ -90,6 +92,7 @@ fn apply_sync(config: &NetworkConfig, paths: &ApplyPaths, runner: &dyn Runner) -
     apply_dnsmasq(config, paths, runner, &mut steps);
     apply_unbound(config, paths, runner, &mut steps);
     apply_cloudflared(config, paths, runner, &mut steps);
+    apply_hostapd(config, paths, runner, &mut steps);
     apply_sqm(config, runner, &mut steps);
     Applied { steps, rollback }
 }
@@ -474,6 +477,78 @@ fn apply_cloudflared(
     step(steps, "tunnel", result);
 }
 
+/// Write the hostapd config and bring the access point up.
+///
+/// The regulatory domain is part of the contract: without it the kernel reports
+/// every 5 GHz channel as usable-for-scan only, and hostapd exits before
+/// beaconing. It is set here rather than relying on the operator, because the
+/// failure (`AP-ENABLED` never appears) is silent otherwise.
+fn apply_hostapd(
+    config: &NetworkConfig,
+    paths: &ApplyPaths,
+    runner: &dyn Runner,
+    steps: &mut Vec<StepResult>,
+) {
+    let result = (|| -> Result<String, String> {
+        if !config.wifi.enabled {
+            let _ = runner.call("systemctl", &["stop", "hostapd"]);
+            return Ok("wifi disabled".to_string());
+        }
+        if config.wifi.interface.trim().is_empty() {
+            return Err("wifi is enabled but no interface is set".to_string());
+        }
+        if config.wifi.ssid.trim().is_empty() {
+            return Err("wifi is enabled but no SSID is set".to_string());
+        }
+        if config.wifi.security != "open" && config.wifi.passphrase.len() < 8 {
+            return Err("wpa2/wpa3 needs a passphrase of at least 8 characters".to_string());
+        }
+
+        // Apply the regulatory domain first: the channel list depends on it.
+        if !config.wifi.country.is_empty() {
+            let _ = runner.call("iw", &["reg", "set", &config.wifi.country]);
+        }
+
+        let link_up = runner.call("ip", &["link", "set", "up", "dev", &config.wifi.interface])?;
+        if !link_up.success() {
+            return Err(format!(
+                "cannot bring up {}: {}",
+                config.wifi.interface,
+                trimmed(&link_up.combined())
+            ));
+        }
+
+        let rendered = hostapd::render(config);
+        crate::networking::store::write_atomic(&paths.hostapd, rendered.as_bytes())
+            .map_err(|err| format!("cannot write {}: {err}", paths.hostapd.display()))?;
+
+        // Dry run first: hostapd -t parses the whole config and exits non-zero
+        // on anything it would refuse to start with.
+        let path = paths.hostapd.to_string_lossy().to_string();
+        let check = runner.call("hostapd", &["-t", &path])?;
+        if !check.success() {
+            return Err(format!(
+                "hostapd rejected the config: {}",
+                trimmed(&check.combined())
+            ));
+        }
+
+        let restart = runner.call("systemctl", &["restart", "hostapd"])?;
+        if !restart.success() {
+            return Err(format!(
+                "systemctl restart hostapd: {}",
+                trimmed(&restart.combined())
+            ));
+        }
+
+        Ok(format!(
+            "{} on {} ch{}",
+            config.wifi.ssid, config.wifi.band, config.wifi.channel
+        ))
+    })();
+    step(steps, "wifi", result);
+}
+
 fn apply_sqm(config: &NetworkConfig, runner: &dyn Runner, steps: &mut Vec<StepResult>) {
     let result = (|| -> Result<String, String> {
         if !config.sqm.enabled {
@@ -765,6 +840,7 @@ mod tests {
             dnsmasq: dir.join("dnsmasq.conf"),
             unbound: dir.join("unbound.conf"),
             cloudflared: dir.join("cloudflared.yml"),
+            hostapd: dir.join("hostapd.conf"),
         }
     }
 
@@ -1040,6 +1116,86 @@ mod tests {
             "must not add a duplicate rule: {:?}",
             runner.calls()
         );
+    }
+
+    #[test]
+    fn wifi_disabled_stops_hostapd_and_writes_nothing() {
+        let paths = temp_paths("wifi-off");
+        let runner = FakeRunner::new().respond("nft", Some(0), "", "");
+        let mut config = example_config();
+        config.wifi.enabled = false;
+
+        let applied = apply_sync(&config, &paths, &runner);
+        let step = applied
+            .steps
+            .iter()
+            .find(|s| s.subsystem == "wifi")
+            .expect("wifi step must exist");
+        assert!(step.ok, "{step:?}");
+        assert_eq!(step.detail, "wifi disabled");
+        assert!(!paths.hostapd.exists(), "no config written when disabled");
+        assert!(runner.calls().iter().any(|(p, a)| p == "systemctl"
+            && a.iter().any(|x| x == "stop")
+            && a.iter().any(|x| x == "hostapd")));
+    }
+
+    #[test]
+    fn wifi_enabled_sets_the_regulatory_domain_before_hostapd() {
+        // Without the country the kernel marks 5 GHz channels `(no IR)` and the
+        // AP never beacons, so this ordering is part of the contract.
+        let paths = temp_paths("wifi-on");
+        let runner = FakeRunner::new()
+            .respond("nft", Some(0), "", "")
+            .respond("hostapd", Some(0), "", "")
+            .respond("ip", Some(0), "", "");
+        let mut config = example_config();
+        config.wifi.enabled = true;
+        config.wifi.interface = "wlan0".to_string();
+        config.wifi.ssid = "Fujitsu".to_string();
+        config.wifi.passphrase = "long enough passphrase".to_string();
+        config.wifi.country = "AU".to_string();
+
+        let applied = apply_sync(&config, &paths, &runner);
+        let step = applied
+            .steps
+            .iter()
+            .find(|s| s.subsystem == "wifi")
+            .expect("wifi step");
+        assert!(step.ok, "{step:?}");
+
+        let calls = runner.calls();
+        let reg = calls
+            .iter()
+            .position(|(p, a)| p == "iw" && a.iter().any(|x| x == "reg"))
+            .expect("iw reg set must be called");
+        let start = calls
+            .iter()
+            .position(|(p, a)| p == "hostapd" && a.iter().any(|x| x == "-t"))
+            .expect("hostapd -t must be called");
+        assert!(
+            reg < start,
+            "regulatory domain must be set first: {calls:?}"
+        );
+        assert!(paths.hostapd.is_file());
+    }
+
+    #[test]
+    fn wifi_rejects_a_short_passphrase() {
+        let paths = temp_paths("wifi-short");
+        let runner = FakeRunner::new().respond("nft", Some(0), "", "");
+        let mut config = example_config();
+        config.wifi.enabled = true;
+        config.wifi.interface = "wlan0".to_string();
+        config.wifi.ssid = "Fujitsu".to_string();
+        config.wifi.passphrase = "short".to_string();
+
+        let applied = apply_sync(&config, &paths, &runner);
+        let step = applied
+            .steps
+            .iter()
+            .find(|s| s.subsystem == "wifi")
+            .expect("wifi step");
+        assert!(!step.ok, "a short WPA2 passphrase must be rejected");
     }
 
     #[test]

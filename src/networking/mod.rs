@@ -19,6 +19,7 @@ pub mod blocklists;
 pub mod certs;
 pub mod cloudflared;
 pub mod dnsmasq;
+pub mod hostapd;
 pub mod interfaces;
 pub mod ipmath;
 pub mod model;
