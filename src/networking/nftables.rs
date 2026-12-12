@@ -183,6 +183,22 @@ fn render_forward(
         let _ = writeln!(out, "    iifname {match_expr} accept");
     }
 
+    // Container networks. Docker creates a bridge per compose network
+    // (172.17.0.0/16 for the default, 172.18–172.31.0.0/16 for user-defined
+    // ones) and relies on its OWN forward chain for policy. Ours sits at the
+    // same hook priority and runs first, so a `policy drop` here silently
+    // blocks every container's egress: images cannot update, indexers cannot
+    // be reached, and the failure looks like an upstream outage rather than a
+    // firewall. Both Docker's and our own container management need this.
+    //
+    // Scoped to RFC1918 space Docker actually uses, so it grants no more than
+    // the host's own outbound policy already does.
+    let _ = writeln!(
+        out,
+        "    # container bridge networks (Docker's 172.16.0.0/12 pool)"
+    );
+    let _ = writeln!(out, "    ip saddr 172.16.0.0/12 accept");
+
     // Inbound connections we DNAT'ed are legitimate, and already scoped to the
     // ports the operator chose to forward.
     let forwards_enabled = config.port_forwards.iter().any(|forward| forward.enabled);
@@ -492,6 +508,31 @@ mod tests {
             "{ruleset}"
         );
         assert!(ruleset.contains("iifname \"eth0\" ct status dnat accept"));
+    }
+
+    #[test]
+    fn container_bridge_networks_may_forward() {
+        // The forward chain is `policy drop` and hooks the same point Docker's
+        // own chain does, ours running first. Without this rule every
+        // container's egress is dropped: images stop updating, Prowlarr cannot
+        // reach indexers, and it presents as an upstream outage. Docker's
+        // default bridge is 172.17.0.0/16 and user-defined networks take
+        // 172.18-172.31.0.0/16, so the whole 172.16.0.0/12 pool is covered.
+        let ruleset = render(&router_config());
+        assert!(
+            ruleset.contains("ip saddr 172.16.0.0/12 accept"),
+            "{ruleset}"
+        );
+        // It must be in the forward chain, not input: this governs traffic the
+        // host routes, not traffic addressed to it.
+        let forward = ruleset
+            .split("chain forward {")
+            .nth(1)
+            .expect("forward chain present");
+        assert!(
+            forward.contains("ip saddr 172.16.0.0/12 accept"),
+            "{forward}"
+        );
     }
 
     #[test]
