@@ -1,0 +1,130 @@
+# Media core: Jellyfin + the *arr family + request apps.
+# No download client and no indexers are defined on purpose — nothing here can
+# fetch content until a download path is explicitly added later.
+name: media
+
+networks:
+  media:
+    external: true
+
+services:
+  jellyfin:
+    image: lscr.io/linuxserver/jellyfin:latest
+    container_name: jellyfin
+    restart: unless-stopped
+    networks: [media]
+    environment:
+      PUID: 1000
+      PGID: 1000
+      TZ: Australia/Melbourne
+      JELLYFIN_PublishedServerUrl: http://192.168.0.3:8096
+    ports:
+      - "8096:8096"
+    devices:
+      - /dev/dri/renderD128:/dev/dri/renderD128
+    group_add:
+      - "992"   # render
+      - "44"    # video
+    volumes:
+      - /srv/appdata/jellyfin:/config
+      - /srv/appdata/jellyfin-cache:/cache
+      - /srv/media:/media
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8096/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+
+  sonarr:
+    image: lscr.io/linuxserver/sonarr:latest
+    container_name: sonarr
+    restart: unless-stopped
+    networks: [media]
+    environment: { PUID: 1000, PGID: 1000, TZ: Australia/Melbourne }
+    ports: ["8989:8989"]
+    volumes:
+      - /srv/appdata/sonarr:/config
+      - /srv/media:/media
+
+  radarr:
+    image: lscr.io/linuxserver/radarr:latest
+    container_name: radarr
+    restart: unless-stopped
+    networks: [media]
+    environment: { PUID: 1000, PGID: 1000, TZ: Australia/Melbourne }
+    ports: ["7878:7878"]
+    volumes:
+      - /srv/appdata/radarr:/config
+      - /srv/media:/media
+
+  prowlarr:
+    image: lscr.io/linuxserver/prowlarr:latest
+    container_name: prowlarr
+    restart: unless-stopped
+    networks: [media]
+    environment: { PUID: 1000, PGID: 1000, TZ: Australia/Melbourne }
+    ports: ["9696:9696"]
+    volumes:
+      - /srv/appdata/prowlarr:/config
+
+  bazarr:
+    image: lscr.io/linuxserver/bazarr:latest
+    container_name: bazarr
+    restart: unless-stopped
+    networks: [media]
+    environment: { PUID: 1000, PGID: 1000, TZ: Australia/Melbourne }
+    ports: ["6767:6767"]
+    volumes:
+      - /srv/appdata/bazarr:/config
+      - /srv/media:/media
+
+  lidarr:
+    image: lscr.io/linuxserver/lidarr:latest
+    container_name: lidarr
+    restart: unless-stopped
+    networks: [media]
+    environment: { PUID: 1000, PGID: 1000, TZ: Australia/Melbourne }
+    ports: ["8686:8686"]
+    volumes:
+      - /srv/appdata/lidarr:/config
+      - /srv/media:/media
+
+  seerr:
+    image: seerr/seerr:latest
+    container_name: seerr
+    restart: unless-stopped
+    networks: [media]
+    environment: { TZ: Australia/Melbourne, LOG_LEVEL: info }
+    ports: ["5055:5055"]
+    volumes:
+      - /srv/appdata/seerr:/app/config
+
+  shelfarr:
+    image: ghcr.io/pedro-revez-silva/shelfarr:latest
+    container_name: shelfarr
+    restart: unless-stopped
+    networks: [media]
+    environment:
+      PUID: 1000
+      PGID: 1000
+      TZ: Australia/Melbourne
+      SOLID_QUEUE_IN_PUMA: 1
+    ports: ["5056:80"]
+    volumes:
+      - /srv/appdata/shelfarr:/rails/storage
+      - /srv/media/books:/ebooks
+      - /srv/media/audiobooks:/audiobooks
+      - /srv/media/downloads:/downloads
+
+  aurral:
+    image: ghcr.io/lklynet/aurral:latest
+    container_name: aurral
+    restart: unless-stopped
+    networks: [media]
+    environment: { PUID: 1000, PGID: 1000, TZ: Australia/Melbourne }
+    ports: ["3001:3001"]
+    volumes:
+      - /srv/appdata/aurral:/config
+      - /srv/media/music:/data
+      - /srv/media/downloads:/downloads

@@ -93,20 +93,30 @@ async function boot(): Promise<void> {
   startShell();
 }
 
-/** A centred card used by the setup/login/error screens. */
-function gateCard(title: string, subtitle: string): { card: HTMLElement; body: HTMLElement } {
-  const card = el("div", {
-    class:
-      "mx-auto mt-[12vh] w-full max-w-md border border-white/5 bg-[#0e0e0e] p-6 shadow-lg",
-  });
-  card.append(
-    el("div", { class: "mb-1 text-lg font-bold tracking-[0.2em] text-emerald-400", text: "STACK-STACK" }),
-    el("div", { class: "mb-4 text-sm text-neutral-300", text: title }),
-    el("div", { class: "mb-4 text-xs text-neutral-500", text: subtitle }),
-  );
-  const body = el("div", { class: "flex flex-col gap-3" });
-  card.append(body);
-  return { card, body };
+/**
+ * The front panel of the machine: a single centred plate used by the setup,
+ * sign-in and error screens. Taller than it is wide, with a lit status rail
+ * and a ruled head, so the first screen and the last share an identity.
+ */
+function gateCard(title: string, subtitle: string): {
+  card: HTMLElement;
+  body: HTMLElement;
+} {
+  const wrap = el("div", { class: "gate" });
+  const card = el("div", { class: "gate-plate" });
+  const rail = el("div", { class: "gate-rail" });
+  const head = el("div", { class: "gate-head" }, [
+    el("div", { class: "gate-mark" }, [
+      el("span", { class: "gate-wordmark", text: "stack-stack" }),
+    ]),
+  ]);
+  const body = el("div", { class: "gate-body" }, [
+    el("h1", { class: "gate-title", text: title }),
+    el("p", { class: "gate-sub", text: subtitle }),
+  ]);
+  card.append(rail, head, body);
+  wrap.append(card);
+  return { card: wrap, body };
 }
 
 function renderSetup(): void {
@@ -131,7 +141,7 @@ function renderSetup(): void {
 
   const submit = button(
     "Create password",
-    "w-full border-emerald-700 text-emerald-300 hover:border-emerald-400",
+    "gate-submit",
     async () => {
       error.textContent = "";
       if (password.length < 12) {
@@ -171,7 +181,7 @@ function renderLogin(): void {
 
   const submit = button(
     "Sign in",
-    "w-full border-emerald-700 text-emerald-300 hover:border-emerald-400",
+    "gate-submit",
     async () => {
       error.textContent = "";
       submit.disabled = true;
@@ -198,7 +208,7 @@ function renderLogin(): void {
 
 function renderGateMessage(title: string, detail: string): void {
   const { card, body } = gateCard(title, detail);
-  const retry = button("Retry", "w-full", () => location.reload());
+  const retry = button("Retry", "gate-submit", () => location.reload());
   body.append(retry);
   app.replaceChildren(card);
 }
@@ -229,11 +239,11 @@ const ICONS: Record<string, string> = {
   settings: `<svg class="size-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>`,
 };
 
-/** Modern nav item styling with clean hover highlight and active indicator. */
+/** Nav items read as legend lines on a panel: quiet, thin, and lit when open. */
 const NAV_IDLE =
-  "group relative flex items-center gap-3 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-neutral-400 transition-colors duration-150 hover:bg-white/[0.06] hover:text-white";
+  "group relative flex items-center gap-2.5 rounded-[7px] px-2 py-1.5 text-left text-[12px] text-neutral-400 transition-colors duration-130 hover:bg-white/[0.035] hover:text-neutral-100";
 const NAV_ACTIVE =
-  "group relative flex items-center gap-3 rounded-lg bg-white/[0.08] px-2.5 py-2 text-left text-[12.5px] font-medium text-white ring-1 ring-white/10 before:absolute before:left-0 before:top-2 before:bottom-2 before:w-0.5 before:rounded-r-full before:bg-emerald-400";
+  "group relative flex items-center gap-2.5 rounded-[7px] bg-emerald-500/[0.12] px-2 py-1.5 text-left text-[12px] font-medium text-emerald-200 before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-[2px] before:rounded-full before:bg-emerald-400";
 
 function startShell(): void {
   if (shellStarted) {
@@ -242,33 +252,34 @@ function startShell(): void {
   shellStarted = true;
 
   app.innerHTML = `
-<div class="flex h-screen bg-[#0b0d13]">
-  <aside data-ref="sidebar" class="flex w-56 shrink-0 flex-col border-r border-white/10 bg-[#0f1219]/95 backdrop-blur-md transition-[width] duration-200 ease-out">
-    <div class="flex items-center gap-2 border-b border-white/10 bg-white/[0.02] px-3.5 py-3">
+<div class="flex h-screen bg-neutral-950">
+  <aside data-ref="sidebar" class="flex w-56 shrink-0 flex-col border-r border-neutral-800 bg-neutral-900 transition-[width] duration-200 ease-out">
+    <div data-ref="sidehead" class="flex h-[42px] items-center gap-2 border-b border-neutral-800 px-3">
       <div class="flex min-w-0 items-center gap-2.5">
-        <span class="inline-block size-2 shrink-0 rounded-full bg-emerald-500"></span>
-        <span data-ref="brand" class="min-w-0 truncate text-xs font-bold tracking-[0.18em] text-white">STACK-STACK</span>
+        <span data-ref="brand" class="min-w-0 truncate text-[11px] font-semibold uppercase tracking-[0.18em] text-neutral-100">stack<span class="text-emerald-400">·</span>stack</span>
       </div>
-      <button data-ref="collapse" type="button" class="ml-auto shrink-0 rounded-lg border border-white/10 bg-white/5 px-2 py-0.5 text-[11px] text-neutral-400 transition-colors duration-150 hover:border-white/20 hover:bg-white/10 hover:text-white" title="Collapse sidebar">&laquo;</button>
+      <button data-ref="collapse" type="button" class="ml-auto shrink-0 rounded-md border border-neutral-800 px-1.5 py-0.5 text-[10px] text-neutral-500 transition-colors duration-150 hover:border-neutral-700 hover:text-neutral-200" title="Collapse sidebar">&laquo;</button>
     </div>
-    <nav data-ref="nav" class="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-2 py-3"></nav>
+    <nav data-ref="nav" class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-1.5 py-3"></nav>
   </aside>
   <div class="flex min-w-0 flex-1 flex-col">
-    <header class="z-20 flex items-center gap-x-3 border-b border-white/10 bg-[#0f1219]/95 backdrop-blur-md px-4 py-2.5 shadow-sm">
-      <span data-ref="host" class="font-semibold text-white tracking-wide">—</span>
-      <span data-ref="uptime" class="tabular text-xs text-neutral-400">up —</span>
-      <span data-ref="load" class="tabular text-xs text-neutral-400">load —</span>
+    <header class="z-20 flex h-[42px] items-center gap-x-3 border-b border-neutral-800 bg-neutral-900 px-4">
+      <span data-ref="page" class="text-[13px] font-semibold text-neutral-50">—</span>
+      <span data-ref="host" class="label-micro hidden sm:inline">—</span>
+      <span data-ref="uptime" class="tabular hidden text-[11px] text-neutral-500 md:inline">up —</span>
+      <span data-ref="load" class="tabular hidden text-[11px] text-neutral-500 lg:inline">load —</span>
       <span data-ref="actions" class="ml-auto flex shrink-0 items-center gap-3">
-        <span data-ref="clock" class="tabular text-[11px] font-mono text-neutral-400"></span>
-        <span data-ref="frame" class="tabular text-xs text-neutral-500"></span>
-        <span data-ref="version" class="text-xs text-neutral-500"></span>
-        <span data-ref="dot" class="inline-block size-2 rounded-full bg-neutral-600"></span>
-        <span data-ref="link" class="text-xs font-medium text-neutral-400">connecting</span>
-        <span data-ref="userbadge" class="hidden items-center gap-1.5 rounded-full border border-purple-500/30 bg-purple-500/10 px-2.5 py-0.5 text-xs text-purple-300 font-mono"></span>
-        <button data-ref="logout" type="button" class="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs font-medium text-neutral-300 transition-all duration-150 hover:border-rose-500/50 hover:bg-rose-500/10 hover:text-rose-400 shadow-xs">sign out</button>
+        <span data-ref="clock" class="tabular hidden text-[11px] text-neutral-500 sm:inline"></span>
+        <span data-ref="version" class="hidden text-[11px] text-neutral-600 md:inline"></span>
+        <span class="flex items-center gap-1.5 rounded-md border border-neutral-800 bg-neutral-950/60 px-2 py-0.5">
+          <span data-ref="dot" class="lamp"></span>
+          <span data-ref="link" class="text-[11px] font-medium text-neutral-400">connecting</span>
+        </span>
+        <span data-ref="userbadge" class="hidden items-center rounded-md border border-neutral-800 px-1.5 py-0.5 text-[10px] text-neutral-400 tabular"></span>
+        <button data-ref="logout" type="button" class="rounded-md border border-neutral-800 px-2 py-0.5 text-[11px] font-medium text-neutral-400 transition-colors duration-150 hover:border-rose-900 hover:bg-rose-950/40 hover:text-rose-400">sign out</button>
       </span>
     </header>
-    <main data-ref="view" class="min-h-0 flex-1 overflow-auto bg-[#0b0d13]"></main>
+    <main data-ref="view" class="min-h-0 flex-1 overflow-auto bg-neutral-950"></main>
   </div>
 </div>
 `;
@@ -277,10 +288,10 @@ function startShell(): void {
   telemetry = tl;
 
   const ref = <T extends Element>(name: string): T => must<T>(`[data-ref="${name}"]`, app);
+  const pageEl = ref<HTMLElement>("page");
   const hostEl = ref<HTMLElement>("host");
   const uptimeEl = ref<HTMLElement>("uptime");
   const loadEl = ref<HTMLElement>("load");
-  const frameEl = ref<HTMLElement>("frame");
   const versionEl = ref<HTMLElement>("version");
   const dotEl = ref<HTMLElement>("dot");
   const linkEl = ref<HTMLElement>("link");
@@ -291,6 +302,7 @@ function startShell(): void {
   const actionsEl = ref<HTMLElement>("actions");
   const sidebarEl = ref<HTMLElement>("sidebar");
   const brandEl = ref<HTMLElement>("brand");
+  const headEl = ref<HTMLElement>("sidehead");
   const collapseEl = ref<HTMLButtonElement>("collapse");
 
   // A wall clock in the global header, the way an OS menu bar has one.
@@ -329,37 +341,44 @@ function startShell(): void {
     }
   });
 
+  // Grouped by what the operator is doing, not by subsystem. Each subsystem
+  // keeps one colour, used only on its icon, so the rail is scannable by shape
+  // and by hue at the same time.
   const pages: PageDef[] = [
-    { id: "system", label: "System", group: "Overview", icon: ICONS.system, color: "text-cyan-400", badgeBg: "bg-cyan-500/10", badgeBorder: "border-cyan-500/25", create: () => createSystemPage(tl) },
-    { id: "containers", label: "Containers", group: "Compute", icon: ICONS.containers, color: "text-blue-400", badgeBg: "bg-blue-500/10", badgeBorder: "border-blue-500/25", create: () => createContainersPage() },
-    { id: "apps", label: "App Store", group: "Compute", icon: ICONS.apps, color: "text-amber-400", badgeBg: "bg-amber-500/10", badgeBorder: "border-amber-500/25", create: () => createAppsPage() },
-    { id: "virtualization", label: "Virtualization", group: "Compute", icon: ICONS.virtualization, color: "text-purple-400", badgeBg: "bg-purple-500/10", badgeBorder: "border-purple-500/25", create: () => createVirtualizationPage() },
-    { id: "files", label: "Files", group: "Storage", icon: ICONS.files, color: "text-yellow-400", badgeBg: "bg-yellow-500/10", badgeBorder: "border-yellow-500/25", create: () => createFilesPage() },
-    { id: "storage", label: "Storage", group: "Storage", icon: ICONS.storage, color: "text-teal-400", badgeBg: "bg-teal-500/10", badgeBorder: "border-teal-500/25", create: () => createStoragePage() },
-    { id: "shares", label: "Shares", group: "Storage", icon: ICONS.shares, color: "text-indigo-400", badgeBg: "bg-indigo-500/10", badgeBorder: "border-indigo-500/25", create: () => createSharesPage() },
-    { id: "backups", label: "Backups", group: "Storage", icon: ICONS.backups, color: "text-emerald-400", badgeBg: "bg-emerald-500/10", badgeBorder: "border-emerald-500/25", create: () => createBackupsPage() },
-    { id: "network", label: "Network", group: "Network", icon: ICONS.network, color: "text-sky-400", badgeBg: "bg-sky-500/10", badgeBorder: "border-sky-500/25", create: () => createNetworkPage() },
-    { id: "vpn", label: "VPN", group: "Network", icon: ICONS.vpn, color: "text-rose-400", badgeBg: "bg-rose-500/10", badgeBorder: "border-rose-500/25", create: () => createVpnPage() },
-    { id: "services", label: "Services", group: "System", icon: ICONS.services, color: "text-amber-400", badgeBg: "bg-amber-500/10", badgeBorder: "border-amber-500/25", create: () => createServicesPage() },
-    { id: "logs", label: "Logs", group: "System", icon: ICONS.logs, color: "text-slate-400", badgeBg: "bg-slate-500/10", badgeBorder: "border-slate-500/25", create: () => createLogsPage() },
-    { id: "terminal", label: "Terminal", group: "System", icon: ICONS.terminal, color: "text-emerald-400", badgeBg: "bg-emerald-500/10", badgeBorder: "border-emerald-500/25", create: () => createTerminalPage(() => hostEl.textContent ?? "") },
-    { id: "tasks", label: "Tasks", group: "System", icon: ICONS.tasks, color: "text-violet-400", badgeBg: "bg-violet-500/10", badgeBorder: "border-violet-500/25", create: () => createTasksPage() },
-    { id: "users", label: "Users & RBAC", group: "System", icon: ICONS.users, color: "text-purple-400", badgeBg: "bg-purple-500/10", badgeBorder: "border-purple-500/25", create: () => createUsersPage() },
-    { id: "alerts", label: "Alerts", group: "System", icon: ICONS.alerts, color: "text-amber-400", badgeBg: "bg-amber-500/10", badgeBorder: "border-amber-500/25", create: () => createAlertsPage() },
-    { id: "developer", label: "Developer", group: "System", icon: ICONS.developer, color: "text-pink-400", badgeBg: "bg-pink-500/10", badgeBorder: "border-pink-500/25", create: () => createDeveloperPage() },
-    { id: "settings", label: "Settings", group: "System", icon: ICONS.settings, color: "text-zinc-400", badgeBg: "bg-zinc-500/10", badgeBorder: "border-zinc-500/25", create: () => createSettingsPage() },
+    { id: "system", label: "System", group: "Overview", icon: ICONS.system, color: "text-sky-400", badgeBg: "", badgeBorder: "", create: () => createSystemPage(tl) },
+    { id: "containers", label: "Containers", group: "Compute", icon: ICONS.containers, color: "text-blue-400", badgeBg: "", badgeBorder: "", create: () => createContainersPage() },
+    { id: "apps", label: "App Store", group: "Compute", icon: ICONS.apps, color: "text-amber-400", badgeBg: "", badgeBorder: "", create: () => createAppsPage() },
+    { id: "virtualization", label: "Virtualization", group: "Compute", icon: ICONS.virtualization, color: "text-violet-400", badgeBg: "", badgeBorder: "", create: () => createVirtualizationPage() },
+    { id: "files", label: "Files", group: "Storage", icon: ICONS.files, color: "text-yellow-400", badgeBg: "", badgeBorder: "", create: () => createFilesPage() },
+    { id: "storage", label: "Storage", group: "Storage", icon: ICONS.storage, color: "text-teal-400", badgeBg: "", badgeBorder: "", create: () => createStoragePage() },
+    { id: "shares", label: "Shares", group: "Storage", icon: ICONS.shares, color: "text-indigo-400", badgeBg: "", badgeBorder: "", create: () => createSharesPage() },
+    { id: "backups", label: "Backups", group: "Storage", icon: ICONS.backups, color: "text-emerald-400", badgeBg: "", badgeBorder: "", create: () => createBackupsPage() },
+    { id: "network", label: "Network", group: "Network", icon: ICONS.network, color: "text-cyan-400", badgeBg: "", badgeBorder: "", create: () => createNetworkPage() },
+    { id: "vpn", label: "VPN", group: "Network", icon: ICONS.vpn, color: "text-rose-400", badgeBg: "", badgeBorder: "", create: () => createVpnPage() },
+    { id: "services", label: "Services", group: "System", icon: ICONS.services, color: "text-amber-400", badgeBg: "", badgeBorder: "", create: () => createServicesPage() },
+    { id: "logs", label: "Logs", group: "System", icon: ICONS.logs, color: "text-slate-400", badgeBg: "", badgeBorder: "", create: () => createLogsPage() },
+    { id: "terminal", label: "Terminal", group: "System", icon: ICONS.terminal, color: "text-emerald-400", badgeBg: "", badgeBorder: "", create: () => createTerminalPage(() => hostEl.textContent ?? "") },
+    { id: "tasks", label: "Tasks", group: "System", icon: ICONS.tasks, color: "text-violet-400", badgeBg: "", badgeBorder: "", create: () => createTasksPage() },
+    { id: "users", label: "Users & RBAC", group: "System", icon: ICONS.users, color: "text-purple-400", badgeBg: "", badgeBorder: "", create: () => createUsersPage() },
+    { id: "alerts", label: "Alerts", group: "System", icon: ICONS.alerts, color: "text-amber-400", badgeBg: "", badgeBorder: "", create: () => createAlertsPage() },
+    { id: "developer", label: "Developer", group: "System", icon: ICONS.developer, color: "text-pink-400", badgeBg: "", badgeBorder: "", create: () => createDeveloperPage() },
+    { id: "settings", label: "Settings", group: "System", icon: ICONS.settings, color: "text-zinc-400", badgeBg: "", badgeBorder: "", create: () => createSettingsPage() },
   ];
 
   const built = new Map<string, PageHandle>();
   const navButtons = new Map<string, HTMLButtonElement>();
   let activeId = "";
 
-  // Grouped sidebar: a hairline-separated section per group, each item an icon
-  // plus label. Group names are hidden when the sidebar is collapsed to icons.
+  // Grouped sidebar: a quiet legend per group, separated by a hairline rule.
+  // The rules and group names both disappear when the sidebar is collapsed.
+  let firstGroup = true;
   for (const group of [...new Set(pages.map((page) => page.group))]) {
-    const section = el("div", { class: "flex flex-col gap-1" });
+    const section = el("div", {
+      class: firstGroup ? "flex flex-col gap-0.5" : "flex flex-col gap-0.5 border-t border-neutral-800/70 pt-2",
+    });
+    firstGroup = false;
     const header = el("span", {
-      class: "px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-neutral-500",
+      class: "label-micro px-2 pb-1 pt-1.5 text-[9px]",
       text: group,
     });
     header.setAttribute("data-group-header", "");
@@ -370,11 +389,14 @@ function startShell(): void {
       navButton.type = "button";
       navButton.title = def.label;
       navButton.className = NAV_IDLE;
+      // Each subsystem keeps one colour, carried on its icon only. The label
+      // stays neutral so the rail reads as a list, not a rainbow.
       const iconWrap = document.createElement("span");
-      iconWrap.className = `flex size-6 shrink-0 items-center justify-center rounded-md border ${def.badgeBorder} ${def.badgeBg} ${def.color} transition-colors duration-150`;
+      iconWrap.className = `flex size-4 shrink-0 items-center justify-center ${def.color || "text-neutral-500"}`;
+      iconWrap.setAttribute("data-nav-icon", "");
       iconWrap.innerHTML = def.icon;
 
-      const label = el("span", { class: "truncate font-medium", text: def.label });
+      const label = el("span", { class: "truncate", text: def.label });
       label.setAttribute("data-nav-label", "");
       navButton.append(iconWrap, label);
       navButton.addEventListener("click", () => show(def.id));
@@ -384,7 +406,8 @@ function startShell(): void {
     navEl.append(section);
   }
 
-  // Collapse to icons only; the choice survives a reload.
+  // Collapse to a rail of icons; the choice survives a reload. The rail keeps
+  // a two-letter mark so the sidebar is still identifiable when closed.
   let collapsed = localStorage.getItem("stack-stack:sidebar") === "collapsed";
   const applyCollapse = (): void => {
     sidebarEl.classList.toggle("w-56", !collapsed);
@@ -399,9 +422,18 @@ function startShell(): void {
       const isActive = id === activeId;
       btn.className = `${isActive ? NAV_ACTIVE : NAV_IDLE}${collapsed ? " justify-center px-0" : ""}`;
     }
-    brandEl.style.display = collapsed ? "none" : "";
+    for (const node of navEl.querySelectorAll<HTMLElement>("[data-nav-icon]")) {
+      node.classList.toggle("size-4", !collapsed);
+      node.classList.toggle("size-[18px]", collapsed);
+    }
+    brandEl.textContent = collapsed ? "s·s" : "stack-stack";
+    brandEl.classList.toggle("tracking-[0.18em]", !collapsed);
+    brandEl.classList.toggle("tracking-[0.02em]", collapsed);
     collapseEl.textContent = collapsed ? "»" : "«";
     collapseEl.title = collapsed ? "Expand sidebar" : "Collapse sidebar";
+    collapseEl.classList.toggle("ml-auto", !collapsed);
+    collapseEl.classList.toggle("mx-auto", collapsed);
+    headEl.classList.toggle("justify-center", collapsed);
   };
   collapseEl.addEventListener("click", () => {
     collapsed = !collapsed;
@@ -448,8 +480,12 @@ function startShell(): void {
     // 4. Update sidebar navigation state
     for (const [navId, navButton] of navButtons.entries()) {
       const isActive = navId === resolved;
-      navButton.className = `${isActive ? NAV_ACTIVE : NAV_IDLE}${collapsed ? " justify-center px-0" : ""}`;
+      navButton.className = `${isActive ? NAV_ACTIVE : NAV_IDLE}${collapsed ? "justify-center px-0" : ""}`;
     }
+    // The header names where you are; the wordmark stays in the rail.
+    const activeDef = pages.find((page) => page.id === resolved);
+    pageEl.textContent = activeDef?.label ?? "—";
+    document.title = activeDef ? `${activeDef.label} · stack-stack` : "stack-stack";
 
     const target = `#/${resolved}`;
     if (updateHash && location.hash !== target) {
@@ -479,19 +515,18 @@ function startShell(): void {
     hostEl.textContent = snapshot.hostname;
     uptimeEl.textContent = `up ${uptime(snapshot.uptime_s)}`;
     loadEl.textContent = `load ${snapshot.load.map((value) => value.toFixed(2)).join(" ")}`;
-    frameEl.textContent = new Date(snapshot.ts_ms).toLocaleTimeString();
   }
 
+  // The connection is a status reading, so it is a lamp — one of the only three
+  // colours in the interface, and the only place it appears in the chrome.
   function setLinkState(state: LinkState): void {
     linkEl.textContent = state === "polling" ? "polling" : state;
     dotEl.className =
       state === "live"
-        ? "inline-block size-2 rounded-full bg-emerald-400"
-        : state === "connecting"
-          ? "inline-block size-2 rounded-full bg-amber-400"
-          : state === "polling"
-            ? "inline-block size-2 rounded-full bg-amber-400"
-            : "inline-block size-2 rounded-full bg-rose-500";
+        ? "lamp lamp-live"
+        : state === "connecting" || state === "polling"
+          ? "lamp lamp-warn"
+          : "lamp lamp-fault";
   }
 
   tl.onSnapshot(renderHeader);
@@ -531,7 +566,7 @@ window.addEventListener("stack-stack:unauthorized", () => {
 function installGlobalErrorHandlers(): void {
   window.addEventListener("error", (event) => {
     // Resource-load errors (e.g. a missing image) arrive without an Error and
-    // carry a useless "Script error." message; skip those.
+    // carry a useless "Script error."message; skip those.
     if (!event.error && (!event.message || event.message === "Script error.")) {
       return;
     }

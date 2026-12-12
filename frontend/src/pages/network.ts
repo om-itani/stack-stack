@@ -3,8 +3,8 @@
  *
  * The page keeps a mutable *draft* of the configuration. Text fields write
  * straight into the draft (so typing never loses focus); only structural
- * changes — adding or removing a row — re-render. "Save" persists, "Preview"
- * renders every generated file, and "Apply" pushes it to the system.
+ * changes — adding or removing a row — re-render. "Save"persists, "Preview"
+ * renders every generated file, and "Apply"pushes it to the system.
  *
  * The firewall is reversible: after an apply the server holds the previous
  * ruleset for a short window and a countdown is shown until it is confirmed.
@@ -381,7 +381,7 @@ export function createNetworkPage(): PageHandle {
         el("span", { text: "firewall change is live and reversible: " }),
         el("span", { class: "tabular font-semibold", text: `${remaining}s` }),
         el("span", {
-          text: " remaining before the previous ruleset is restored. Confirm if the box is still reachable.",
+          text: "remaining before the previous ruleset is restored. Confirm if the box is still reachable.",
         }),
       );
       if (remaining === 0 && !busy) {
@@ -533,7 +533,7 @@ export function createNetworkPage(): PageHandle {
       ? structuredClone(existing)
       : {
           id: "",
-          action: "accept" as FirewallAction,
+          action: "accept"as FirewallAction,
           protocol: "tcp",
           port: 22,
           source: null,
@@ -928,7 +928,7 @@ export function createNetworkPage(): PageHandle {
                   if (!config.interfaces.some((existing) => existing.name === p.name)) {
                     config.interfaces.push({
                       name: p.name,
-                      role: "lan" as InterfaceRole,
+                      role: "lan"as InterfaceRole,
                       address: null,
                     });
                   }
@@ -978,7 +978,7 @@ export function createNetworkPage(): PageHandle {
               }),
           },
         ],
-        () => ({ name: "", role: "unused" as InterfaceRole, address: null }),
+        () => ({ name: "", role: "unused"as InterfaceRole, address: null }),
         rerender,
         "add interface",
       ),
@@ -2027,13 +2027,49 @@ export function createNetworkPage(): PageHandle {
     const layout = el("div", { class: "grid gap-4 xl:grid-cols-2" });
 
     const main = el("section", { class: "panel" });
-    const mainTitle = el("div", { class: "flex items-center justify-between border-b border-white/5 px-3 py-1.5" }, [
-      el("span", { class: "panel-title text-[10px]", text: "cloudflare tunnel" }),
+    const isConnected = tunnel.enabled && Boolean(tunnel.tunnel_id.trim());
+    const statusBadge = isConnected
+      ? el("span", {
+          class: "ml-2 px-1.5 py-0.5 rounded text-[10px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-medium inline-flex items-center gap-1",
+          text: "● active",
+        })
+      : tunnel.enabled
+        ? el("span", {
+            class: "ml-2 px-1.5 py-0.5 rounded text-[10px] bg-amber-500/10 text-amber-400 border border-amber-500/20 font-medium inline-flex items-center gap-1",
+            text: "◐ awaiting token",
+          })
+        : el("span", {
+            class: "ml-2 px-1.5 py-0.5 rounded text-[10px] bg-neutral-800 text-neutral-400 border border-neutral-700 font-medium inline-flex items-center gap-1",
+            text: "○ disabled",
+          });
+
+    const headerActions = el("div", { class: "flex items-center gap-2" });
+    headerActions.append(
       button("edit as YAML", "text-[10px] text-neutral-400 hover:text-white", () => {
         tunnelYamlMode = true;
         tunnelYamlError = null;
         rerender();
       }),
+    );
+    if (tunnel.enabled || tunnel.tunnel_id) {
+      headerActions.append(
+        button("remove tunnel", "text-[10px] text-rose-400 hover:text-rose-300 hover:border-rose-500/30", () => {
+          if (window.confirm("Disconnect and remove this Cloudflare Tunnel? This will disable cloudflared and clear the tunnel ID.")) {
+            tunnel.enabled = false;
+            tunnel.tunnel_id = "";
+            markDirty();
+            rerender();
+          }
+        }),
+      );
+    }
+
+    const mainTitle = el("div", { class: "flex items-center justify-between border-b border-white/5 px-3 py-1.5" }, [
+      el("div", { class: "flex items-center" }, [
+        el("span", { class: "panel-title text-[10px]", text: "cloudflare tunnel" }),
+        statusBadge,
+      ]),
+      headerActions,
     ]);
     main.append(mainTitle);
 
@@ -2048,8 +2084,95 @@ export function createNetworkPage(): PageHandle {
     exposeCheckbox.title =
       "When enabled, unmapped hostnames routed through this tunnel forward to http://127.0.0.1:8553 (the stack-stack web UI) instead of returning HTTP 404.";
 
+    const tokenInput = document.createElement("input");
+    tokenInput.type = "password";
+    tokenInput.className =
+      "w-full rounded border border-white/10 bg-black/40 px-2 py-1 text-xs font-mono text-neutral-200 placeholder-neutral-600 focus:border-sky-500 focus:outline-none";
+    tokenInput.placeholder = "Paste tunnel token (eyJh...) or 'cloudflared service install <token>'";
+    tokenInput.autocomplete = "off";
+
+    const parseAndApplyToken = (raw: string) => {
+      const trimmed = raw.trim();
+      const match = trimmed.match(/eyJh[A-Za-z0-9_-]+/);
+      const token = match ? match[0] : (trimmed.startsWith("eyJh") ? trimmed : null);
+      if (token) {
+        try {
+          const b64 = token.includes(".") ? token.split(".")[1] : token;
+          const normalized = b64.replace(/-/g, "+").replace(/_/g, "/");
+          const padded = normalized.padEnd(normalized.length + (4 - normalized.length % 4) % 4, "=");
+          const payload = JSON.parse(atob(padded));
+          if (payload.t) {
+            tunnel.tunnel_id = payload.t;
+            tunnel.enabled = true;
+            tunnel.credentials_file = "/etc/cloudflared/credentials.json";
+            tokenInput.value = "";
+            markDirty();
+            rerender();
+            return;
+          }
+        } catch {
+          // ignore parsing error
+        }
+      }
+      if (trimmed) {
+        tunnel.tunnel_id = trimmed;
+        tunnel.enabled = true;
+        markDirty();
+        rerender();
+      }
+    };
+
+    tokenInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        parseAndApplyToken(tokenInput.value);
+      }
+    });
+
+    tokenInput.addEventListener("paste", () => {
+      setTimeout(() => parseAndApplyToken(tokenInput.value), 50);
+    });
+
+    const tokenRow = el("div", { class: "col-span-2 flex flex-col gap-1.5 p-2.5 rounded-lg border border-sky-500/20 bg-sky-950/20" }, [
+      el("div", { class: "flex items-center justify-between" }, [
+        el("span", { class: "text-[11px] font-semibold text-sky-300", text: "Tunnel Token / Key (Instant Connect)" }),
+        button("Apply Token", "text-[10px] text-sky-400 border-sky-500/30 hover:bg-sky-500/20 px-2 py-0.5", () => {
+          parseAndApplyToken(tokenInput.value);
+        }),
+      ]),
+      tokenInput,
+      el("div", {
+        class: "text-[10px] text-neutral-400",
+        text: "Paste your Cloudflare Tunnel Token or 'cloudflared service install <token>' command to automatically configure credentials.",
+      }),
+    ]);
+
+    const activeInfo = isConnected
+      ? el("div", { class: "col-span-2 flex items-center justify-between p-2 rounded bg-white/[0.03] border border-white/5 font-mono text-[11px]" }, [
+          el("div", { class: "flex flex-col gap-0.5" }, [
+            el("div", { class: "flex items-center gap-1.5 text-neutral-300" }, [
+              el("span", { class: "text-neutral-500 font-sans text-[10px] uppercase tracking-wider", text: "active id:" }),
+              el("span", { class: "text-sky-300 font-semibold select-all", text: tunnel.tunnel_id }),
+            ]),
+            el("div", { class: "flex items-center gap-1.5 text-[10px] text-neutral-500 font-sans" }, [
+              el("span", { text: `Creds: ${tunnel.credentials_file}` }),
+              el("span", { text: "·" }),
+              el("span", { class: "text-emerald-400", text: "Connected via Cloudflare Edge" }),
+            ]),
+          ]),
+          button("Disconnect", "text-rose-400 hover:text-rose-300 text-xs border-rose-500/20 hover:bg-rose-500/10 px-2 py-1", () => {
+            if (window.confirm("Disconnect and clear this tunnel configuration?")) {
+              tunnel.enabled = false;
+              tunnel.tunnel_id = "";
+              markDirty();
+              rerender();
+            }
+          }),
+        ])
+      : null;
+
     const grid = el("div", { class: "grid grid-cols-2 gap-2 p-3" });
-    grid.append(
+    const gridItems: HTMLElement[] = [
       el("div", { class: "col-span-2 flex flex-col gap-1" }, [
         el("div", { class: "flex gap-4" }, [
           checkbox(
@@ -2057,6 +2180,7 @@ export function createNetworkPage(): PageHandle {
             (value) => {
               tunnel.enabled = value;
               markDirty();
+              rerender();
             },
             "enable cloudflared",
           ),
@@ -2067,9 +2191,19 @@ export function createNetworkPage(): PageHandle {
           text: "When 'fall back to stack-stack UI' is enabled, any hostname routed to this tunnel that does not match a public rule above routes to the stack-stack web UI (:8553) rather than returning 404.",
         }),
       ]),
+      tokenRow,
+    ];
+
+    if (activeInfo) {
+      gridItems.push(activeInfo);
+    }
+
+    gridItems.push(
       field("tunnel id or name", textInput(tunnel.tunnel_id, (value) => { tunnel.tunnel_id = value; markDirty(); })),
       field("credentials file", textInput(tunnel.credentials_file, (value) => { tunnel.credentials_file = value; markDirty(); })),
     );
+
+    grid.append(...gridItems);
     main.append(grid);
     main.append(
       el("div", {
@@ -2081,19 +2215,47 @@ export function createNetworkPage(): PageHandle {
 
     const ingress = el("section", { class: "panel" });
     const ingHeader = el("div", { class: "flex items-center justify-between px-3 py-2 border-b border-white/5" });
+    const ingHeaderActions = el("div", { class: "flex items-center gap-2" });
+    ingHeaderActions.append(
+      button("+ Add Public Hostname", "border-sky-600 bg-sky-500/20 text-sky-300 font-semibold hover:bg-sky-500/30 px-2.5 py-1 text-xs shadow-sm", () => {
+        openTunnelIngressModal();
+      }),
+    );
+    if (tunnel.ingress.length > 0) {
+      ingHeaderActions.append(
+        button("Clear All", "text-rose-400 hover:text-rose-300 text-[11px] px-2 py-1 hover:border-rose-500/30", () => {
+          if (window.confirm("Remove all public tunnel hostnames?")) {
+            tunnel.ingress = [];
+            markDirty();
+            rerender();
+          }
+        }),
+      );
+    }
     ingHeader.append(
       el("div", { class: "flex items-center gap-2" }, [
         el("span", { class: "font-semibold text-xs text-neutral-200", text: "Cloudflare Public Hostnames (Ingress)" }),
         el("span", { class: "text-[11px] text-neutral-500", text: "· Map external domains to local services without opening WAN ports" }),
       ]),
-      button("+ Add Public Hostname", "border-sky-600 bg-sky-500/20 text-sky-300 font-semibold hover:bg-sky-500/30 px-2.5 py-1 text-xs shadow-sm", () => {
-        openTunnelIngressModal();
-      }),
+      ingHeaderActions,
     );
     ingress.append(ingHeader);
 
     if (tunnel.ingress.length === 0) {
-      ingress.append(el("div", { class: "p-3" }, [emptyNote("No public tunnel hostnames yet. Click '+ Add Public Hostname' above to publish a local app.")]));
+      const emptyContainer = el("div", { class: "flex flex-col items-center justify-center p-6 gap-3 text-center" });
+      emptyContainer.append(
+        emptyNote("No public tunnel hostnames yet. Click '+ Add Public Hostname' above to publish a local app."),
+        button("+ Quick-Add hk.omaritani.dev (Hollow Knight Relay :28889)", "border-sky-600/40 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20 text-xs px-3 py-1.5 rounded", () => {
+          tunnel.ingress.push({
+            hostname: "hk.omaritani.dev",
+            service: "http://localhost:28889",
+            comment: "Hollow Knight Multiplayer WebSocket Relay",
+          });
+          markDirty();
+          rerender();
+        }),
+      );
+      ingress.append(emptyContainer);
     } else {
       const ingTable = el("table", { class: "w-full text-xs text-left" });
       ingTable.append(

@@ -122,7 +122,7 @@ export function createAppsPage(): PageHandle {
     setStatus(note, "muted");
     try {
       await action();
-      setStatus(note.replace("…", " done"), "ok");
+      setStatus(note.replace("…", "done"), "ok");
     } catch (err) {
       setStatus(errorText(err), "error");
     } finally {
@@ -228,7 +228,7 @@ export function createAppsPage(): PageHandle {
 
     const stats = document.createElement("span");
     stats.className = "tabular text-[10px] text-neutral-600";
-    stats.textContent = `★ ${compact(repo.star_count)} · ${compact(repo.pull_count)} pulls`;
+    stats.textContent = ` ${compact(repo.star_count)} · ${compact(repo.pull_count)} pulls`;
 
     const description = document.createElement("span");
     description.className = "w-full truncate text-neutral-500";
@@ -369,8 +369,23 @@ export function createAppsPage(): PageHandle {
       const ports = document.createElement("div");
       ports.className = "tabular mt-1 flex flex-wrap gap-x-3 text-[10px] text-neutral-600";
       for (const port of app.ports) {
-        const span = document.createElement("span");
-        span.textContent = `${port.host}:${port.container}/${port.protocol}`;
+        // A published TCP port is the app's front door, so make it one: the
+        // label reads as the port pair, the target is the address it answers on.
+        const label = `${port.host}:${port.container}/${port.protocol}`;
+        if (port.protocol !== "tcp") {
+          const plain = document.createElement("span");
+          plain.textContent = label;
+          ports.append(plain);
+          continue;
+        }
+        const span = document.createElement("a");
+        span.href = `http://${location.hostname}:${port.host}/`;
+        span.target = "_blank";
+        span.rel = "noreferrer";
+        span.textContent = label;
+        span.className =
+          "underline decoration-neutral-700 decoration-dotted underline-offset-2 transition-colors duration-150 hover:text-emerald-400 hover:decoration-emerald-500";
+        span.title = `Open ${app.name} on port ${port.host}`;
         ports.append(span);
       }
       body.append(ports);
@@ -440,7 +455,7 @@ export function createAppsPage(): PageHandle {
   category.addEventListener("change", render);
   installedBox.addEventListener("change", render);
 
-  // The shell calls `onShow` as soon as the page is first displayed.
+  // The shell calls `onShow`as soon as the page is first displayed.
   return {
     root,
     onShow: () => void load(),

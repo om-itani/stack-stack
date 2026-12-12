@@ -218,8 +218,8 @@ export function panel(title: string, extraClass = ""): { root: HTMLElement; body
 type AttrValue = string | number | boolean | EventListener | null | undefined;
 
 /**
- * `attrs` keys: `class`, `text`, `value`, `checked`, `disabled`, any other
- * attribute verbatim, and `on<event>` for listeners.
+ * `attrs`keys: `class`, `text`, `value`, `checked`, `disabled`, any other
+ * attribute verbatim, and `on<event>`for listeners.
  */
 export function el(
   tag: string,

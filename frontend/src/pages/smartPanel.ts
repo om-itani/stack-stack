@@ -117,7 +117,7 @@ export function buildSmartPanel(): HTMLElement {
     if (!state || selected === ADD_PLACEHOLDER) return;
     const device = selected;
     // The picker only offers unscheduled disks, so this cannot duplicate an
-    // entry (which is what made the old hardcoded `/dev/sda` fail validation).
+    // entry (which is what made the old hardcoded `/dev/sda`fail validation).
     state.config.devices.push({
       device,
       device_type: null,

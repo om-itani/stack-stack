@@ -3,7 +3,7 @@
  *
  * Three jobs, mirroring how Proxmox splits them:
  *  - "guests": every VM and container with live status and lifecycle actions,
- *  - "new vm" / "new container": pick an image from the catalog, then set the
+ *  - "new vm"/ "new container": pick an image from the catalog, then set the
  *    essentials (hostname, password, IP, DNS) and create,
  *  - "host": what this box can actually run (KVM, QEMU accelerators, hugepages).
  *
@@ -53,11 +53,11 @@ export interface PageHandle {
 }
 
 /**
- * The host's LAN network in `<a.b.c>.` form, used as the placeholder prefix for a
+ * The host's LAN network in `<a.b.c>.`form, used as the placeholder prefix for a
  * guest's static address so the form never suggests the wrong subnet (a
- * hardcoded `192.168.1.0/24` is wrong on a `192.168.0.0/24` host).
+ * hardcoded `192.168.1.0/24`is wrong on a `192.168.0.0/24`host).
  *
- * Fetched once and cached; `null` until it resolves so callers fall back to a
+ * Fetched once and cached; `null`until it resolves so callers fall back to a
  * generic hint rather than guessing a network.
  */
 let lanPrefix: string | null = null;
@@ -83,7 +83,7 @@ function lanAddressPrefix(): string | null {
   return lanPrefix;
 }
 
-/** `192.168.0.50/24` shaped hint from the host's own network, else a generic one. */
+/** `192.168.0.50/24`shaped hint from the host's own network, else a generic one. */
 function addressHint(): string {
   return `${lanAddressPrefix() ?? "192.168.?.?"}.50/24`;
 }
@@ -655,7 +655,7 @@ export function createVirtualizationPage(): PageHandle {
             const cardHeader = el("div", { class: "flex w-full items-center justify-between" });
             const titleGroup = el("div", { class: "flex items-center gap-2" });
             titleGroup.append(
-              el("span", { class: "text-base", text: img.icon || "💿" }),
+ el("span", { class: "text-base", text: img.icon || "" }),
               el("span", { class: "font-semibold text-neutral-100 text-xs", text: img.name }),
             );
             cardHeader.append(titleGroup);
@@ -1813,7 +1813,7 @@ export function createVirtualizationPage(): PageHandle {
     });
     const top = el("div", { class: "flex w-full items-baseline gap-2" });
     top.append(
-      el("span", { text: image.icon || "💿", title: "image icon" }),
+ el("span", { text: image.icon || "", title: "image icon" }),
       el("span", { class: "font-semibold text-neutral-200", text: image.name }),
       el("span", { class: "tabular ml-auto text-[10px] text-neutral-600", text: image.category }),
     );

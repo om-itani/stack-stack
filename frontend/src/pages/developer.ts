@@ -1,7 +1,7 @@
 /**
  * Developer / diagnostics page.
  *
- * Lives under System. It exists to answer "what is actually broken" without an
+ * Lives under System. It exists to answer "what is actually broken"without an
  * SSH session: ping every read route from the server, read back the config
  * documents the backend saved, tail this service's own journal, and fire the
  * force-error buttons that exercise the toast pipeline.
@@ -78,7 +78,7 @@ export function createDeveloperPage(): PageHandle {
     });
 
     const runTestBtn = button(
-      "⚡ Run AI Diagnostic Self-Test",
+ "Run AI Diagnostic Self-Test",
       "border-emerald-600 bg-emerald-500/20 text-emerald-300 font-semibold text-xs px-3 py-1.5 hover:bg-emerald-500/30",
       async () => {
         runTestBtn.disabled = true;
@@ -93,7 +93,7 @@ export function createDeveloperPage(): PageHandle {
           showToast({ tone: "error", title: "Self-Test Error", message: errorText(err) });
         } finally {
           runTestBtn.disabled = false;
-          runTestBtn.textContent = "⚡ Run AI Diagnostic Self-Test";
+          runTestBtn.textContent = "Run AI Diagnostic Self-Test";
         }
       },
     );
@@ -242,7 +242,7 @@ export function createDeveloperPage(): PageHandle {
       pre.textContent = "loading…";
       try {
         const body = await debugApi.config(selectedConfig);
-        // Lead with where the values came from, so "defaults (no file)" is
+        // Lead with where the values came from, so "defaults (no file)"is
         // obvious when the document was never written.
         const header = [
           `// ${body.path}`,
@@ -309,7 +309,7 @@ export function createDeveloperPage(): PageHandle {
     button("refresh configs", "", () => void loadConfigs()),
     el("span", { class: "ml-auto" }),
     button("force frontend error", "text-rose-400 hover:border-rose-500", () => {
-      // Thrown from a timer so it surfaces as a window `error` event, which is
+      // Thrown from a timer so it surfaces as a window `error`event, which is
       // exactly what the global boundary must catch.
       window.setTimeout(() => {
         throw new Error("Forced frontend error (Developer page)");

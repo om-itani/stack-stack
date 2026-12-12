@@ -145,7 +145,7 @@ export function createStoragePage(): PageHandle {
         }
       });
 
-      const sleepBtn = button("🌙 spin down now", "text-[10px] text-sky-400 border border-sky-500/20 hover:bg-sky-500/10", async () => {
+      const sleepBtn = button("spin down now", "text-[10px] text-sky-400 border border-sky-500/20 hover:bg-sky-500/10", async () => {
         try {
           const res = await storageApi.standby(disk.path);
           setStatus(res.message, "ok");
@@ -248,7 +248,7 @@ export function createStoragePage(): PageHandle {
       el("div", {
         class: "border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-300",
         text:
-          `This erases everything on ${device.path} (${bytes(device.size_bytes)}` +
+          `This erases everything on ${device.path} (${bytes(device.size_bytes)}`+
           `${device.model ? `, ${device.model}` : ""}). There is no undo.`,
       }),
     );

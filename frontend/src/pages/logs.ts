@@ -248,7 +248,7 @@ export function createLogsPage(): PageHandle {
   root.append(header, quickPills, tableHost);
 
   function renderChrome(): void {
-    statusLine.textContent = status + (follow ? " · 🔴 live follow" : "");
+    statusLine.textContent = status + (follow ? " ·  live follow" : "");
     followButton.textContent = follow ? "Stop Follow" : "Follow Live";
     followButton.className = follow
       ? "px-3 py-1 font-sans text-xs font-semibold rounded border border-rose-500/40 bg-rose-500/20 text-rose-300 hover:bg-rose-500/30"

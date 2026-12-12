@@ -34,7 +34,7 @@ export function createTasksPage(): PageHandle {
 
   const warning = el("div", {
     class: "border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-300",
-    text: "Commands run through `sh -c` as the service user — root on a standard deployment. Treat this page like a root shell.",
+    text: "Commands run through `sh -c`as the service user — root on a standard deployment. Treat this page like a root shell.",
   });
 
   const form = el("section", { class: "panel flex flex-col gap-3 p-3" });

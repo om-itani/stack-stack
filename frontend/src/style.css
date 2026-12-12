@@ -1,47 +1,169 @@
 @import "tailwindcss";
 
+/* Self-hosted so the panel renders identically offline, on a locked-down LAN,
+   and before any network round trip. IBM Plex is the right face for a machine
+   console: it was drawn for technical interfaces, and its mono companion is
+   what the readouts are set in. */
+@import "@fontsource-variable/ibm-plex-sans";
+@import "@fontsource/ibm-plex-mono/400.css";
+@import "@fontsource/ibm-plex-mono/500.css";
+
 /*
- * Cinematic dark theme.
+ * Palette remap.
  *
- * Neutral greys only: no blue or purple tint in the surfaces. Cards are flat
- * solid surfaces with a hairline border and a tight shadow rather than
- * gradients and glows, so hierarchy comes from spacing and contrast.
+ * The pages were written against Tailwind's stock palette. Rather than rewrite
+ * a thousand class names, the same names are redefined here so the whole app
+ * moves to this palette at once:
+ *
+ *   neutral -> cool graphite   (housing, ink, dividers)
+ *   emerald -> signal green    (interaction: focus, active, primary action)
+ *   rose    -> fault           (stopped, failed, over threshold)
+ *   amber   -> caution         (warning only)
+ *   sky     -> signal blue     (rx/tx and links)
+ *   the rest (purple, indigo, pink, teal, yellow ...) -> graphite, because a
+ *   row of rainbow icons on a machine panel is decoration, not information.
+ *
+ * Colour is used where it does work: a green lamp means a thing is running,
+ * a blue lamp means data is moving, amber means look, red means broken. The
+ * interface is graphite, and the signal green is the one accent it earns —
+ * that is what makes it feel alive without turning into a toy.
  */
+@theme {
+  --color-white: #eef0f2;
+  --color-black: #08090b;
+
+  /* Near-neutral graphite with the faintest cool cast: enough to read as
+     metal, not enough to read as a blue theme. The colour lives in the status
+     and category hues, not in the housing. */
+  --color-neutral-50: #f1f3f5;
+  --color-neutral-100: #e3e6e9;
+  --color-neutral-200: #c9ced4;
+  --color-neutral-300: #a8afb7;
+  --color-neutral-400: #8b929b;
+  --color-neutral-500: #6e757e;
+  --color-neutral-600: #545b64;
+  --color-neutral-700: #3e444c;
+  --color-neutral-800: #2a2f36;
+  --color-neutral-900: #1b1f25;
+  --color-neutral-950: #12151a;
+
+  /* Signal green: the one accent. Used for live, primary action and focus. */
+  --color-emerald-50: #eaf6ec;
+  --color-emerald-100: #d3ecd8;
+  --color-emerald-200: #a9d8b3;
+  --color-emerald-300: #7cc08c;
+  --color-emerald-400: #57a96c;
+  --color-emerald-500: #3f8d55;
+  --color-emerald-600: #337447;
+  --color-emerald-700: #2a5c3a;
+  --color-emerald-800: #234a30;
+  --color-emerald-900: #1b3824;
+  --color-emerald-950: #0f2318;
+
+  --color-rose-200: #e7b3a8;
+  --color-rose-300: #e0927f;
+  --color-rose-400: #d26954;
+  --color-rose-500: #bd5340;
+  --color-rose-600: #9c4130;
+  --color-rose-700: #7a3326;
+  --color-rose-800: #5a271e;
+  --color-rose-900: #3e1c16;
+  --color-rose-950: #26110d;
+
+  --color-amber-200: #ead9a6;
+  --color-amber-300: #ddc272;
+  --color-amber-400: #cfa63a;
+  --color-amber-500: #b58c26;
+  --color-amber-600: #916f1e;
+  --color-amber-950: #241d08;
+
+  --color-sky-200: #bcd6e6;
+  --color-sky-300: #92bdd8;
+  --color-sky-400: #6fa3c4;
+  --color-sky-500: #5587a8;
+  --color-sky-600: #446e8a;
+  --color-sky-700: #36576d;
+  --color-sky-900: #1d3240;
+  --color-sky-950: #14242e;
+
+  /* Categorical hues, restored: each subsystem and each chart series gets a
+     distinct colour, so the panel is scannable by colour as well as shape. */
+  --color-purple-300: #c4a8e8;
+  --color-purple-400: #a981d6;
+  --color-purple-500: #8f63bf;
+  --color-purple-600: #744ea0;
+  --color-violet-300: #b6a9ec;
+  --color-violet-400: #9a86dc;
+  --color-violet-500: #7d68c4;
+  --color-indigo-300: #9fb0ea;
+  --color-indigo-400: #8095dc;
+  --color-indigo-500: #6479c4;
+  --color-indigo-600: #4f61a3;
+  --color-pink-300: #e8a6c6;
+  --color-pink-400: #d980a9;
+  --color-pink-500: #bf608d;
+  --color-pink-600: #9e4a72;
+  --color-blue-300: #93b8e6;
+  --color-blue-400: #6f9bd6;
+  --color-blue-500: #5580bc;
+  --color-cyan-300: #8fd0dc;
+  --color-cyan-400: #66b5c6;
+  --color-cyan-500: #4c96a8;
+  --color-teal-300: #8fd6c4;
+  --color-teal-400: #61bda6;
+  --color-teal-500: #479c87;
+  --color-yellow-300: #e6d477;
+  --color-yellow-400: #d4bb45;
+  --color-yellow-500: #b39c2e;
+  --color-slate-300: #a8afb7;
+  --color-slate-400: #8b929b;
+  --color-slate-500: #6e757e;
+  --color-zinc-300: #a8afb7;
+  --color-zinc-400: #8b929b;
+  --color-zinc-500: #6e757e;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Tokens                                                                    */
+/* ------------------------------------------------------------------------- */
+
 :root {
   color-scheme: dark;
 
-  --bg: #0b0d13; /* deep obsidian slate */
-  --surface: #131722; /* rich layered card surface */
-  --surface-hover: #1b2130; /* hover wash */
-  --line: rgba(255, 255, 255, 0.08); /* crisp border */
-  --line-strong: rgba(255, 255, 255, 0.18);
+  --bg: #12151a;
+  --surface: #1b1f25;
+  --surface-2: #21262d;
+  --surface-3: #292f37;
+  --line: #2e343c;
+  --line-strong: #414852;
 
-  --text: #f8fafc;
-  --text-dim: #94a3b8;
+  --text: #eaecef;
+  --text-dim: #969ca4;
+  --text-faint: #6f767e;
 
-  --accent: #10b981;
+  /* Status. These are the colours that carry meaning. */
+  --live: #5fb37a;
+  --warn: #d6b043;
+  --fault: #db7460;
+  --signal: #79aed0;
 
-  --radius-card: 12px;
-  --radius-control: 8px;
-  /* Multi-layered shadow giving natural 3D depth and slight ambient rim */
-  --shadow-card: 0 4px 20px -2px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.06);
-  --shadow-float: 0 16px 40px -4px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255, 255, 255, 0.12);
+  /* Rounded, but not bubbly: a modern control surface, still industrial. */
+  --radius-card: 10px;
+  --radius-control: 7px;
 
-  /* Smooth ease-out for all transitions */
-  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 
-  --ui-font: Inter, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
-  --mono-font: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas,
-    monospace;
+  --ui-font: "IBM Plex Sans Variable", "IBM Plex Sans", system-ui, sans-serif;
+  --mono-font: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-html,
-body {
+html {
   height: 100%;
 }
 
 body {
   margin: 0;
+  min-height: 100%;
   background: var(--bg);
   color: var(--text);
   font-family: var(--ui-font);
@@ -51,51 +173,72 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* Numbers, logs and code stay monospaced so digits do not reflow as they tick. */
+/* The app root owns the whole viewport. Without this, a child's top margin
+   collapses through it and the gate screen scrolls. */
+#app {
+  min-height: 100%;
+}
+
+/* Numbers stay monospaced so a ticking reading never shifts its neighbours. */
 .tabular {
   font-family: var(--mono-font);
   font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
 }
 
-/* A headline figure: stark white, large, tight tracking. */
 .stat {
-  color: #ffffff;
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  color: var(--text);
+  font-family: var(--mono-font);
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A micro-label: the engraved legend under a meter. Monospaced, spaced, quiet.
+   It is the single strongest cue that this is a machine panel and not a SaaS
+   dashboard, so it is used consistently on panel heads and field captions. */
+.label-micro {
+  font-family: var(--mono-font);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-faint);
 }
 
 /* ------------------------------------------------------------------------- */
 /* Surfaces                                                                  */
 /* ------------------------------------------------------------------------- */
 
+/* A panel is a raised plate: one step lighter than the housing, a hairline
+   border, and a single top edge highlight as if milled. No glow, no blur. */
 .panel {
+  position: relative;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius-card);
-  box-shadow: var(--shadow-card);
-  backdrop-filter: blur(12px);
+  box-shadow: inset 0 1px 0 0 rgb(255 255 255 / 0.025);
   transition:
-    border-color 200ms var(--ease),
-    background-color 200ms var(--ease),
-    box-shadow 200ms var(--ease);
+    border-color 160ms var(--ease),
+    background-color 160ms var(--ease);
 }
 
-/* Subtle lift and border brightening */
 .panel:hover {
   border-color: var(--line-strong);
-  box-shadow: 0 6px 28px -2px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.1);
 }
 
-/* Floating elements (modals, dropdowns, drawers) get the deeper shadow. */
 .shadow-float {
-  box-shadow: var(--shadow-float);
+  box-shadow:
+    0 24px 60px -20px rgb(0 0 0 / 0.9),
+    0 0 0 1px var(--line-strong);
 }
 
 .panel-title {
-  color: #cbd5e1;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
+  color: var(--text-faint);
+  font-family: var(--mono-font);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
 }
 
@@ -109,136 +252,318 @@ select,
 textarea {
   border-radius: var(--radius-control);
   transition:
-    background-color 150ms var(--ease),
-    border-color 150ms var(--ease),
-    color 150ms var(--ease),
-    box-shadow 150ms var(--ease),
-    transform 120ms var(--ease);
+    background-color 130ms var(--ease),
+    border-color 130ms var(--ease),
+    color 130ms var(--ease),
+    box-shadow 130ms var(--ease);
 }
 
 button:not(:disabled) {
   cursor: pointer;
 }
 
-/* Tactile brightening on hover; a small press on click. */
-button:not(:disabled):hover {
-  filter: brightness(1.1);
-}
-
 button:not(:disabled):active {
-  transform: scale(0.97);
+  transform: translateY(0.5px);
 }
 
+/* An input is a recess: darker than its panel, with a shadow along the top
+   edge so it reads as cut into the surface rather than laid on it. */
 input,
 select,
 textarea {
-  background-color: #141722;
+  background-color: var(--bg);
   border: 1px solid var(--line);
+  box-shadow: inset 0 1px 2px 0 rgb(0 0 0 / 0.45);
   color: var(--text);
   color-scheme: dark;
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+  border-color: var(--line-strong);
+  box-shadow:
+    inset 0 1px 2px 0 rgb(0 0 0 / 0.45),
+    0 0 0 2px rgb(231 233 235 / 0.08);
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-faint);
 }
 
 select {
   padding-right: 2rem !important;
   appearance: none;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 20 20'%3E%3Cpath stroke='%2394a3b8' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5' d='m6 8 4 4 4-4'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 20 20'%3E%3Cpath stroke='%23868d96' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5' d='m6 8 4 4 4-4'/%3E%3C/svg%3E");
   background-position: right 0.5rem center;
   background-repeat: no-repeat;
   background-size: 1.2em 1.2em;
   cursor: pointer;
 }
 
-/* Explicit dark styling for select options across Chromium, Gecko, and WebKit */
 select option,
 select optgroup {
-  background-color: #141722 !important;
-  color: #f1f5f9 !important;
+  background-color: var(--surface-2) !important;
+  color: var(--text) !important;
   padding: 6px 10px;
 }
 
 select option:checked {
-  background-color: #1e293b !important;
-  color: #34d399 !important;
+  background-color: var(--surface-3) !important;
+  color: var(--text) !important;
   font-weight: 600;
 }
 
-select option:hover,
-select option:focus {
-  background-color: #1e293b !important;
-  color: #ffffff !important;
-}
-
-/* Dark scrollbars throughout the application */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 10px;
+  height: 10px;
 }
 ::-webkit-scrollbar-track {
-  background: rgba(0, 0, 0, 0.2);
+  background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.15);
+  background: var(--line-strong);
   border-radius: 9999px;
+  border: 3px solid transparent;
+  background-clip: content-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.3);
+  background: var(--text-faint);
+  background-clip: content-box;
 }
 
+/* Keyboard focus is a bright ring, unmistakable and colourless. */
 :focus-visible {
-  outline: 2px solid rgb(16 185 129 / 0.6);
-  outline-offset: 1px;
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
 }
 
 /* ------------------------------------------------------------------------- */
-/* Status badges                                                             */
+/* Indicators                                                                */
 /* ------------------------------------------------------------------------- */
 
 .badge {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
-  padding: 0.1rem 0.6rem;
+  gap: 0.3rem;
+  padding: 0.05rem 0.45rem;
   border: 1px solid transparent;
-  border-radius: 9999px;
+  border-radius: 2px;
+  font-family: var(--mono-font);
   font-size: 10px;
   font-weight: 500;
-  line-height: 1.6;
+  letter-spacing: 0.02em;
+  line-height: 1.7;
   white-space: nowrap;
 }
 
 .badge-ok {
-  background: rgba(16, 185, 129, 0.12);
-  color: #34d399;
-  border-color: rgba(16, 185, 129, 0.25);
+  background: color-mix(in srgb, var(--live) 13%, transparent);
+  color: var(--live);
+  border-color: color-mix(in srgb, var(--live) 30%, transparent);
 }
 
 .badge-warn {
-  background: rgba(245, 158, 11, 0.12);
-  color: #fbbf24;
-  border-color: rgba(245, 158, 11, 0.25);
+  background: color-mix(in srgb, var(--warn) 13%, transparent);
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 30%, transparent);
 }
 
 .badge-err {
-  background: rgba(239, 68, 68, 0.12);
-  color: #f87171;
-  border-color: rgba(239, 68, 68, 0.25);
+  background: color-mix(in srgb, var(--fault) 13%, transparent);
+  color: var(--fault);
+  border-color: color-mix(in srgb, var(--fault) 30%, transparent);
 }
 
 .badge-muted {
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--surface-2);
   color: var(--text-dim);
-  border-color: rgba(255, 255, 255, 0.1);
+  border-color: var(--line);
+}
+
+/* A status square, not a pulsing dot: solid, static, and only ever one of the
+   three meanings. Nothing in this interface blinks. */
+.lamp {
+  display: inline-block;
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: 1px;
+  background: var(--text-faint);
+  flex: none;
+}
+
+.lamp-live {
+  background: var(--live);
+}
+
+.lamp-warn {
+  background: var(--warn);
+}
+
+.lamp-fault {
+  background: var(--fault);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Entry gate (setup / sign in)                                              */
+/* ------------------------------------------------------------------------- */
+
+/* A single plate, centred on the housing. It is the first thing anyone sees,
+   so it carries the machine's whole identity: a lit status rail, a ruled head,
+   a quiet legend, and one lit primary control. */
+.gate {
+  display: flex;
+  min-height: 100vh;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background:
+    radial-gradient(1200px 600px at 50% -10%, rgb(87 169 108 / 0.07), transparent 60%),
+    radial-gradient(900px 500px at 100% 110%, rgb(111 163 196 / 0.06), transparent 60%),
+    var(--bg);
+}
+
+.gate-plate {
+  width: 100%;
+  max-width: 348px;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow:
+    inset 0 1px 0 0 rgb(255 255 255 / 0.04),
+    0 30px 70px -34px rgb(0 0 0 / 0.9);
+}
+
+/* The status rail: one lamp per subsystem, lit, because the machine is up and
+   waiting for you. It is the first colour on screen. */
+.gate-rail {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 3px;
+  background: linear-gradient(90deg, var(--live), var(--signal) 60%, var(--warn));
+  opacity: 0.75;
+}
+
+.gate-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 22px 14px;
+}
+
+.gate-mark {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+
+
+.gate-wordmark {
+  font-family: var(--mono-font);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--text);
+}
+
+.gate-head-note {
+  font-family: var(--mono-font);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+.gate-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 10px 22px 26px;
+}
+
+/* A taller panel needs air, not a bigger title. */
+.gate-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 550;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+
+.gate-sub {
+  margin: -10px 0 4px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-dim);
+  text-wrap: pretty;
+}
+
+/* Inputs on the gate are full-width bays with a taller touch target, so the
+   form reads as a machine's front panel rather than a web form. */
+.gate-body label {
+  gap: 7px;
+}
+
+/* The error row only takes space once it has something to say. */
+.gate-body > .min-h-4:empty {
+  display: none;
+}
+
+.gate-body label > div:first-child {
+  font-family: var(--mono-font);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.gate-body input {
+  height: 38px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+
+/* The primary control of the gate is the one lit switch on the plate. */
+.gate-submit {
+  width: 100%;
+  margin-top: 6px;
+  padding: 13px 12px;
+  border: 1px solid color-mix(in srgb, var(--live) 65%, #000);
+  border-radius: var(--radius-control);
+  background: var(--live);
+  color: #07130b;
+  font-family: var(--ui-font);
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  box-shadow: inset 0 1px 0 0 rgb(255 255 255 / 0.22);
+}
+
+.gate-submit:hover:not(:disabled) {
+  background: #6fc287;
+}
+
+.gate-submit:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 /* ------------------------------------------------------------------------- */
 /* Motion                                                                    */
 /* ------------------------------------------------------------------------- */
 
-/* Crossfade with a short rise; no bounce. */
-@keyframes page-in {
+/* One short settle on arrival. No bounce, no staggered reveals. */
+@keyframes plate-in {
   from {
     opacity: 0;
-    transform: translateY(4px);
+    transform: translateY(2px);
   }
   to {
     opacity: 1;
@@ -247,7 +572,7 @@ select option:focus {
 }
 
 .page-enter {
-  animation: page-in 240ms var(--ease);
+  animation: plate-in 160ms var(--ease);
 }
 
 @keyframes shimmer {
@@ -262,12 +587,12 @@ select option:focus {
 .skeleton {
   background: linear-gradient(
     90deg,
-    rgb(255 255 255 / 0.04) 25%,
-    rgb(255 255 255 / 0.08) 37%,
-    rgb(255 255 255 / 0.04) 63%
+    var(--surface-2) 25%,
+    var(--surface-3) 37%,
+    var(--surface-2) 63%
   );
   background-size: 200% 100%;
-  animation: shimmer 1.4s linear infinite;
+  animation: shimmer 1.6s linear infinite;
   border-radius: var(--radius-control);
 }
 

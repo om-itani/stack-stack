@@ -77,7 +77,7 @@ const MARKUP = `
         <span data-ref="services-count" class="rounded-full bg-emerald-500/10 border border-emerald-500/25 px-1.5 py-0.2 text-[10px] text-emerald-400">0 active</span>
       </div>
       <div class="flex items-center gap-2">
-        <input data-ref="services-filter" type="text" placeholder="filter..." class="h-5 w-24 rounded border border-white/10 bg-white/5 px-1.5 text-[10px] text-white placeholder-neutral-500 focus:w-36 focus:border-white/20 focus:outline-none transition-all duration-150" />
+        <input data-ref="services-filter" type="text" placeholder="filter..." class="h-5 w-24 rounded border border-white/10 bg-white/5 px-1.5 text-[10px] text-white placeholder-neutral-500 focus:w-36 focus:border-white/20 focus:outline-none transition-all duration-150"/>
         <button data-ref="add-bookmark-btn" type="button" class="rounded border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] text-neutral-300 hover:border-emerald-500/40 hover:bg-emerald-500/10 hover:text-emerald-400 transition-colors">+ bookmark</button>
       </div>
     </div>
@@ -153,12 +153,12 @@ const MARKUP = `
 
   <section class="panel">
     <div class="panel-title border-b border-white/5 px-3 py-1.5 text-[10px]">filesystems</div>
-    <div data-ref="disks"></div>
+    <div data-ref="disks"><div class="px-4 py-6 text-center text-neutral-500">reading mounted filesystems…</div></div>
   </section>
 
   <section class="panel">
     <div class="panel-title border-b border-white/5 px-3 py-1.5 text-[10px]">smart</div>
-    <div data-ref="smart"></div>
+    <div data-ref="smart"><div class="px-4 py-6 text-center text-neutral-500">reading drive health…</div></div>
   </section>
 `;
 
@@ -231,9 +231,9 @@ export function createSystemPage(telemetry: Telemetry): PageHandle {
 
   type PowerProfile = "quiet" | "balanced" | "performance";
   const POWER_PROFILES: Array<{ id: PowerProfile; label: string; icon: string }> = [
-    { id: "quiet", label: "quiet", icon: "🌿" },
-    { id: "balanced", label: "balanced", icon: "⚖️" },
-    { id: "performance", label: "turbo", icon: "⚡" },
+    { id: "quiet", label: "quiet", icon: "" },
+    { id: "balanced", label: "balanced", icon: "" },
+    { id: "performance", label: "turbo", icon: "" },
   ];
 
   let currentPowerProfile: PowerProfile = "balanced";
@@ -355,7 +355,7 @@ export function createSystemPage(telemetry: Telemetry): PageHandle {
       cpuCoresEl.replaceChildren();
       for (let index = 0; index < perCore.length; index++) {
         const cell = document.createElement("div");
-        // `flex: 1 1 0` with a hard minimum keeps every core legible instead of
+        // `flex: 1 1 0`with a hard minimum keeps every core legible instead of
         // letting a high core count squeeze the bars into hairlines.
         cell.className = "min-w-[8px] flex-1 basis-0";
         const label = document.createElement("div");

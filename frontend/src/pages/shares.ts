@@ -335,7 +335,7 @@ export function createSharesPage(): PageHandle {
         dirList.replaceChildren();
 
         if (fileState.listing.parent) {
-          const parentBtn = button("📁 .. (parent directory)", "w-full justify-start text-left text-neutral-400 hover:text-white text-xs py-1 px-1.5", () => {
+          const parentBtn = button(".. (parent directory)", "w-full justify-start text-left text-neutral-400 hover:text-white text-xs py-1 px-1.5", () => {
             void navigateTo(fileState.listing.parent!);
           });
           dirList.append(parentBtn);
@@ -346,7 +346,7 @@ export function createSharesPage(): PageHandle {
           dirList.append(el("span", { class: "p-2 italic text-neutral-500 text-xs", text: "no subdirectories" }));
         } else {
           for (const d of dirs) {
-            const btn = button(`📁 ${d.name}/`, "w-full justify-start text-left text-emerald-400 hover:underline text-xs py-1 px-1.5", () => {
+            const btn = button(` ${d.name}/`, "w-full justify-start text-left text-emerald-400 hover:underline text-xs py-1 px-1.5", () => {
               void navigateTo(d.path);
             });
             dirList.append(btn);
@@ -478,7 +478,7 @@ export function createSharesPage(): PageHandle {
 
     const nameInput = textInput(s.name, (v) => { s.name = v; }, { placeholder: "e.g. media, backups, docs" });
     const pathInput = textInput(s.path, (v) => { s.path = v; }, { placeholder: "/srv/media or /home/omar/share" });
-    const browseBtn = button("📁 Browse…", "border-white/10 hover:border-white/30 text-xs px-2.5", () => {
+    const browseBtn = button("Browse…", "border-white/10 hover:border-white/30 text-xs px-2.5", () => {
       openFolderPicker("Choose Share Directory", (chosen) => {
         s.path = chosen;
         pathInput.value = chosen;
@@ -578,7 +578,7 @@ export function createSharesPage(): PageHandle {
     const errorEl = el("div", { class: "text-xs text-rose-400 min-h-4" });
 
     const pathInput = textInput(path, (v) => { path = v; }, { placeholder: "/srv/nfs/share" });
-    const browseBtn = button("📁 Browse…", "border-white/10 hover:border-white/30 text-xs px-2.5", () => {
+    const browseBtn = button("Browse…", "border-white/10 hover:border-white/30 text-xs px-2.5", () => {
       openFolderPicker("Choose NFS Export Directory", (chosen) => {
         path = chosen;
         pathInput.value = chosen;
@@ -683,7 +683,7 @@ export function createSharesPage(): PageHandle {
       );
 
       const pathTd = el("td", { class: "py-2 px-3 text-emerald-400" }, [
-        el("span", { text: `📁 ${share.path}` }),
+        el("span", { text: ` ${share.path}` }),
       ]);
 
       const accessTd = el("td", { class: "py-2 px-3 font-sans" });
@@ -767,7 +767,7 @@ export function createSharesPage(): PageHandle {
       const tr = el("tr", { class: "hover:bg-white/[0.02] transition-colors" });
       tr.append(
         el("td", { class: "py-2 px-3 font-semibold text-neutral-200 flex items-center gap-2" }, [
-          el("span", { text: "👤" }),
+ el("span", { text: "" }),
           el("span", { text: user.username }),
         ]),
         el("td", { class: "py-2 px-3 text-neutral-500 font-mono", text: user.uid ? String(user.uid) : "—" }),
@@ -844,7 +844,7 @@ export function createSharesPage(): PageHandle {
     nfs.config.exports.forEach((exp, idx) => {
       const tr = el("tr", { class: "hover:bg-white/[0.02] transition-colors" });
       tr.append(
-        el("td", { class: "py-2 px-3 text-sky-300 font-mono", text: `📁 ${exp.path}` }),
+        el("td", { class: "py-2 px-3 text-sky-300 font-mono", text: ` ${exp.path}` }),
         el("td", { class: "py-2 px-3 text-neutral-300", text: exp.clients.join(", ") }),
         el("td", { class: "py-2 px-3 text-neutral-400 text-[10px]" }, [
           el("span", { text: `${exp.ro ? "ro" : "rw"}, ${exp.sync ? "sync" : "async"}${exp.root_squash ? ", root_squash" : ", no_root_squash"}` }),

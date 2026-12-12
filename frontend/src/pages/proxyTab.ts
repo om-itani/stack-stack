@@ -1,7 +1,7 @@
 /**
  * Reverse-proxy tab (mounted inside the Network page).
  *
- * Self-contained: it talks only to `/api/proxy` and `/api/ca`, so the Network
+ * Self-contained: it talks only to `/api/proxy`and `/api/ca`, so the Network
  * page's draft/apply machinery is untouched. Route edits go through the
  * dedicated create/update/delete endpoints so the backend can issue a
  * certificate and rewrite DNS as part of the same operation.

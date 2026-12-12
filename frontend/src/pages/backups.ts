@@ -215,7 +215,7 @@ export function createBackupsPage(): PageHandle {
       el("div", { class: "flex flex-col" }, [
         el("span", { class: "text-[10px] uppercase text-neutral-500 tracking-wider", text: "Last Run" }),
         el("span", { class: run?.ok ? "text-emerald-400" : run ? "text-rose-400" : "text-neutral-400" }, [
-          el("span", { text: run ? (run.ok ? "✔ Succeeded" : "✖ Failed") : "Never" }),
+ el("span", { text: run ? (run.ok ? "Succeeded" : "Failed") : "Never" }),
           run ? el("span", { class: "text-[10px] text-neutral-500 ml-1", text: `(${formatTime(run.ts_ms)})` }) : el("span"),
         ]),
       ]),
@@ -324,7 +324,7 @@ export function createBackupsPage(): PageHandle {
 
         if (fileState.listing.parent) {
           const parentBtn = button(
-            "📁 .. (parent directory)",
+ ".. (parent directory)",
             "w-full justify-start text-left text-neutral-400 hover:text-white text-xs py-1 px-1.5",
             () => {
               void navigateTo(fileState.listing.parent!);
@@ -339,7 +339,7 @@ export function createBackupsPage(): PageHandle {
         } else {
           for (const d of dirs) {
             const btn = button(
-              `📁 ${d.name}/`,
+ ` ${d.name}/`,
               "w-full justify-start text-left text-emerald-400 hover:underline text-xs py-1 px-1.5",
               () => {
                 void navigateTo(d.path);
@@ -580,7 +580,7 @@ export function createBackupsPage(): PageHandle {
           if (dirPath !== "/") {
             const parent = dirPath.replace(/\/[^/]*$/, "") || "/";
             const upBtn = button(
-              "📁 .. (parent directory)",
+ ".. (parent directory)",
               "text-left text-neutral-400 hover:text-white text-xs py-1 px-2",
               () => {
                 void openBrowseView(snapId, parent);
@@ -600,7 +600,7 @@ export function createBackupsPage(): PageHandle {
               const row = el("div", { class: "flex items-center justify-between py-1 px-2 hover:bg-white/[0.03]" });
               if (item.kind === "dir") {
                 const openDirBtn = button(
-                  `📁 ${item.name}/`,
+ ` ${item.name}/`,
                   "text-sky-300 hover:underline text-xs p-0 text-left",
                   () => {
                     void openBrowseView(snapId, item.path);
@@ -612,7 +612,7 @@ export function createBackupsPage(): PageHandle {
                   href: backupApi.downloadUrl(job.id, snapId, item.path),
                   class: "text-emerald-400 hover:underline flex items-center gap-1",
                   target: "_blank",
-                  text: `📄 ${item.name}`,
+                  text: ` ${item.name}`,
                 });
                 row.append(
                   downloadLink,
@@ -787,7 +787,7 @@ export function createBackupsPage(): PageHandle {
         for (let i = 0; i < job.sources.custom.length; i++) {
           const path = job.sources.custom[i];
           const badgeEl = el("div", { class: "flex items-center gap-1.5 px-2 py-1 rounded bg-sky-950/40 border border-sky-800/50 text-sky-300 text-xs" }, [
-            el("span", { text: `📁 ${path}` }),
+            el("span", { text: ` ${path}` }),
             button("✕", "text-sky-400 hover:text-white text-[10px] p-0 font-bold ml-1", () => {
               job.sources.custom.splice(i, 1);
               renderCustomPaths();
@@ -928,7 +928,7 @@ export function createBackupsPage(): PageHandle {
 
       const securityBox = el("div", { class: "flex flex-col gap-2 p-3 bg-black/30 rounded border border-white/5 text-xs" }, [
         el("div", { class: "flex items-center gap-2 text-emerald-400 font-semibold" }, [
-          el("span", { text: "🔒 AES-256 Client-Side Encryption" }),
+ el("span", { text: "AES-256 Client-Side Encryption" }),
         ]),
         el("span", {
           class: "text-neutral-400 text-[11px] leading-relaxed",
@@ -1076,7 +1076,7 @@ export function createBackupsPage(): PageHandle {
         el("tr", { class: "hover:bg-white/[0.02]" }, [
           el("td", { class: "py-2 px-3 text-neutral-400 font-sans", text: formatTime(run.ts_ms) }),
           el("td", { class: "py-2 px-3 text-neutral-200 font-medium", text: run.name }),
-          el("td", { class: `py-2 px-3 font-semibold ${run.ok ? "text-emerald-400" : "text-rose-400"}`, text: run.ok ? "✔ OK" : "✖ Failed" }),
+          el("td", { class: `py-2 px-3 font-semibold ${run.ok ? "text-emerald-400" : "text-rose-400"}`, text: run.ok ? "OK" : "Failed" }),
           el("td", { class: "py-2 px-3 text-right text-neutral-400 tabular", text: run.bytes ? bytes(run.bytes) : "—" }),
           el("td", { class: "py-2 px-3 text-neutral-400 font-sans truncate max-w-sm", text: run.detail }),
         ]),

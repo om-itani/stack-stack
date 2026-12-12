@@ -1,6 +1,6 @@
 /**
  * Containers page: one card per Docker container with lifecycle actions, log
- * and terminal viewers, and "Open Web UI" links for published ports.
+ * and terminal viewers, and "Open Web UI"links for published ports.
  *
  * Also hosts operator-authored compose "stacks": the Create Stack button writes
  * YAML under the stacks directory and brings it up under an explicit project
@@ -15,7 +15,7 @@ import { api, secretsApi, stacksApi } from "../api";
 import type { Container, StackInfo } from "../api";
 import { HARDENING_FRAGMENT, composeForImage, serviceName, takeStackDraft } from "../stackdraft";
 // xterm is by far the largest dependency; it is imported on demand so it stays
-// out of the initial bundle (see `openTerminal`/`openLogs` below).
+// out of the initial bundle (see `openTerminal`/`openLogs`below).
 const loadTerminal = () => import("../terminal");
 import {
   badge,
@@ -150,7 +150,7 @@ export function createContainersPage(): PageHandle {
     setStatus(note, "muted");
     try {
       await action();
-      setStatus(note.replace("…", " done"), "ok");
+      setStatus(note.replace("…", "done"), "ok");
     } catch (err) {
       setStatus(errorText(err), "error");
     } finally {
@@ -511,10 +511,25 @@ export function createContainersPage(): PageHandle {
       portsContainer.replaceChildren();
       if (ports.length === 0) return;
       for (const port of ports) {
-        const span = document.createElement("span");
-        span.textContent = port.public
+        // Published TCP ports are reachable front doors; show them as links so
+        // the list is a launcher, not just an inventory.
+        const label = port.public
           ? `${port.public}→${port.private}/${port.protocol}`
           : `${port.private}/${port.protocol}`;
+        if (port.public && port.protocol === "tcp") {
+          const anchor = document.createElement("a");
+          anchor.href = `http://${location.hostname}:${port.public}/`;
+          anchor.target = "_blank";
+          anchor.rel = "noreferrer";
+          anchor.textContent = label;
+          anchor.className =
+            "underline decoration-neutral-700 decoration-dotted underline-offset-2 transition-colors duration-150 hover:text-emerald-400 hover:decoration-emerald-500";
+          anchor.title = `Open port ${port.public}`;
+          portsContainer.append(anchor);
+          continue;
+        }
+        const span = document.createElement("span");
+        span.textContent = label;
         portsContainer.append(span);
         if (!port.public) {
           const unpublished = document.createElement("span");
@@ -676,9 +691,9 @@ export function createContainersPage(): PageHandle {
     }
   };
 
-  // The shell calls `onShow` as soon as the page is first displayed, so the
+  // The shell calls `onShow`as soon as the page is first displayed, so the
   // initial load happens there rather than eagerly here. A draft staged by the
-  // App Store's "Deploy" button opens the editor pre-filled instead.
+  // App Store's "Deploy"button opens the editor pre-filled instead.
   return {
     root,
     onShow: () => {
@@ -718,7 +733,7 @@ interface StackEditorDeps {
 
 /**
  * The Create Stack modal. Writes the YAML and runs `docker compose -p <name> up
- * -d` through the API; the page reloads afterwards so the stack panel and the
+ * -d`through the API; the page reloads afterwards so the stack panel and the
  * container list both reflect the result.
  */
 function openStackEditor(deps: StackEditorDeps, prefill: StackEditorPrefill = {}): void {

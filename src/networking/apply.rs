@@ -299,7 +299,7 @@ fn apply_cloudflared(
         let config_path = paths.cloudflared.to_string_lossy().to_string();
         let check = runner.call(
             "cloudflared",
-            &["tunnel", "ingress", "validate", "--config", &config_path],
+            &["tunnel", "--config", &config_path, "ingress", "validate"],
         )?;
         if !check.success() {
             return Err(format!(

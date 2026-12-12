@@ -41,12 +41,12 @@ const CONDITIONS: [AlertComparison, string][] = [
 ];
 
 /** Continuous metrics are sampled floats, so only `container_status` (1/0) gets
- * equality; the backend rejects `==`/`!=` for anything else. */
+ * equality; the backend rejects `==`/`!=`for anything else. */
 const CONTINUOUS_CONDITIONS: [AlertComparison, string][] = CONDITIONS.filter(
   ([condition]) => condition !== "==" && condition !== "!=",
 );
 
-/** Base metric names; `disk_usage` and `container_status` take a target. */
+/** Base metric names; `disk_usage`and `container_status`take a target. */
 const METRICS: [string, string][] = [
   ["cpu_usage", "CPU usage (%)"],
   ["memory_usage", "Memory usage (%)"],

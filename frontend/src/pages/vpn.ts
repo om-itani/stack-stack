@@ -3,7 +3,7 @@
  *
  * Interface card with the server key lifecycle (generate once, never shown
  * again), the peer table, and a one-time client export with a QR code when
- * `qrencode` is installed.
+ * `qrencode`is installed.
  */
 
 import { remoteAccessApi, wireguardApi } from "../api";
@@ -693,7 +693,7 @@ export function createVpnPage(): PageHandle {
           peer.enabled ? badge("Active", "ok") : badge("Disabled", "muted"),
         ]),
         el("td", { class: "py-2 px-3 text-right font-sans flex items-center justify-end gap-1" }, [
-          button("📱 Client Conf", "border-sky-600 bg-sky-500/20 text-sky-300 font-semibold px-2 py-0.5 text-xs hover:bg-sky-500/30", () => {
+          button("Client Conf", "border-sky-600 bg-sky-500/20 text-sky-300 font-semibold px-2 py-0.5 text-xs hover:bg-sky-500/30", () => {
             void exportClient(peer);
           }),
           button("Edit", "text-neutral-300 hover:text-white px-2 py-0.5 text-xs", () => openPeerModal(peer, idx)),
@@ -815,7 +815,7 @@ export function createVpnPage(): PageHandle {
     });
     modal.body.append(confBox);
 
-    const copyBtn = button("📋 Copy Config", "border-neutral-600 bg-white/5 text-neutral-200 hover:text-white px-3 py-1.5 text-xs", async () => {
+    const copyBtn = button("Copy Config", "border-neutral-600 bg-white/5 text-neutral-200 hover:text-white px-3 py-1.5 text-xs", async () => {
       try {
         await navigator.clipboard.writeText(exported.config);
         showToast({ tone: "ok", title: "Copied", message: "WireGuard configuration copied to clipboard" });
@@ -824,7 +824,7 @@ export function createVpnPage(): PageHandle {
       }
     });
 
-    const downloadBtn = button("💾 Download .conf", "border-sky-600 bg-sky-500/20 text-sky-300 font-semibold hover:bg-sky-500/30 px-3 py-1.5 text-xs shadow-sm", () => {
+    const downloadBtn = button("Download .conf", "border-sky-600 bg-sky-500/20 text-sky-300 font-semibold hover:bg-sky-500/30 px-3 py-1.5 text-xs shadow-sm", () => {
       downloadConf(`wg0-${name}.conf`, exported.config);
       showToast({ tone: "ok", title: "File Downloaded", message: `Downloaded wg0-${name}.conf` });
     });
