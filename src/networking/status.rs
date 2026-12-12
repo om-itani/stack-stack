@@ -9,7 +9,12 @@ use crate::networking::model::NetworkConfig;
 use crate::networking::runner::Runner;
 
 /// Daemons the network page reports on.
-const UNITS: [&str; 3] = ["dnsmasq", "unbound", "cloudflared"];
+///
+/// `hostapd` belongs here even when no radio is configured: the WiFi panel asks
+/// whether it is installed and running before offering to serve a hotspot, and
+/// omitting it made that check permanently false — the "hostapd is required"
+/// hint then showed on hosts where the AP was up and beaconing.
+const UNITS: [&str; 4] = ["dnsmasq", "unbound", "cloudflared", "hostapd"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ServiceStatus {
@@ -185,6 +190,25 @@ mod tests {
         assert_eq!(dnsmasq.state, "active");
         assert!(!unbound.active);
         assert_eq!(unbound.state, "inactive");
+    }
+
+    #[test]
+    fn hostapd_is_reported_so_the_wifi_panel_can_see_it() {
+        // The WiFi panel decides whether to show "hostapd is required" by
+        // looking for this entry. When hostapd was absent from UNITS the lookup
+        // always failed, so that hint showed even with the AP running.
+        let runner = FakeRunner::new()
+            .respond("systemctl", Some(0), "active\n", "")
+            .respond_when("systemctl", "is-active hostapd", Some(3), "inactive\n", "");
+
+        let status = probe(&config(), &runner);
+        let hostapd = status
+            .services
+            .iter()
+            .find(|s| s.unit == "hostapd.service")
+            .expect("hostapd must be reported");
+        assert_eq!(hostapd.state, "inactive");
+        assert!(!hostapd.active);
     }
 
     #[test]

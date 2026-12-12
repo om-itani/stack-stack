@@ -1115,12 +1115,22 @@ export function createNetworkPage(): PageHandle {
       );
     }
 
+    // hostapd is reported alongside the other daemons, so this is a real
+    // answer rather than a lookup that always misses. "Not installed" and
+    // "installed but stopped" are different problems and get different advice.
     const hostapdService = status?.services.find((s) => s.unit.startsWith("hostapd"));
-    if (!hostapdService || (!hostapdService.active && hostapdService.state !== "active")) {
+    if (!hostapdService || hostapdService.state === "unavailable") {
       wifiGrid.append(
         el("div", {
           class: "col-span-2 text-[10px] text-neutral-400",
           text: "ℹ hostapd is required to serve a Wi-Fi hotspot (run 'apt install hostapd iw').",
+        }),
+      );
+    } else if (!hostapdService.active) {
+      wifiGrid.append(
+        el("div", {
+          class: "col-span-2 text-[10px] text-amber-400/90",
+          text: "⚠ hostapd is installed but not running — applying this section will start it.",
         }),
       );
     }
@@ -1128,7 +1138,7 @@ export function createNetworkPage(): PageHandle {
     wifiGrid.append(
       field("ssid", textInput(wifi.ssid, (value) => { wifi.ssid = value; markDirty(); })),
       field("passphrase", textInput(wifi.passphrase, (value) => { wifi.passphrase = value; markDirty(); }, { type: "password" })),
-      field("security", select(wifi.security, [["wpa2", "wpa2"], ["wpa3", "wpa3"], ["open", "open"]], (value) => { wifi.security = value; markDirty(); })),
+      field("security", select(wifi.security, [["wpa2", "wpa2"], ["wpa2wpa3", "wpa2 + wpa3 (transition)"], ["wpa3", "wpa3"], ["open", "open"]], (value) => { wifi.security = value; markDirty(); })),
       field("band", select(wifi.band, [["2g", "2.4 GHz"], ["5g", "5 GHz"]], (value) => { wifi.band = value; markDirty(); })),
       field("channel (0 = auto)", numberInput(wifi.channel, (value) => { wifi.channel = value; markDirty(); }, { min: 0, max: 196 })),
       field("country", textInput(wifi.country, (value) => { wifi.country = value; markDirty(); })),
