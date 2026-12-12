@@ -19,6 +19,19 @@ use crate::error::ErrorResponse;
 /// short enough that a wedged dependency cannot hold a connection open.
 const API_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Applying a network config restarts several systemd units in sequence and
+/// waits on each. That legitimately exceeds the general request deadline, and
+/// cutting it off mid-apply returns a 504 to a client whose change is still in
+/// flight — the worst of both outcomes. Routes that own a long, serial,
+/// side-effecting operation get their own budget.
+fn request_timeout(path: &str) -> Duration {
+    if path.ends_with("/network/apply") {
+        Duration::from_secs(180)
+    } else {
+        API_TIMEOUT
+    }
+}
+
 /// True when the request is a WebSocket upgrade. Those outlive the request
 /// deadline by design (terminals, logs, telemetry) and must be exempt.
 fn is_websocket_upgrade(request: &Request) -> bool {
@@ -57,10 +70,11 @@ pub async fn timeout_requests(request: Request, next: Next) -> Response {
     }
 
     let path = request.uri().path().to_string();
-    match tokio::time::timeout(API_TIMEOUT, next.run(request)).await {
+    let budget = request_timeout(&path);
+    match tokio::time::timeout(budget, next.run(request)).await {
         Ok(response) => response,
         Err(_) => {
-            tracing::warn!(%path, timeout_s = API_TIMEOUT.as_secs(), "api request timed out");
+            tracing::warn!(%path, timeout_s = budget.as_secs(), "api request timed out");
             (
                 StatusCode::GATEWAY_TIMEOUT,
                 Json(ErrorResponse::new("Timeout", "request timed out")),
@@ -97,5 +111,20 @@ pub async fn catch_panics(request: Request, next: Next) -> Response {
             )
                 .into_response()
         }
+    }
+}
+
+#[cfg(test)]
+mod timeout_tests {
+    use super::*;
+
+    #[test]
+    fn network_apply_gets_a_longer_budget_than_other_routes() {
+        assert_eq!(
+            request_timeout("/api/network/apply"),
+            Duration::from_secs(180)
+        );
+        assert_eq!(request_timeout("/api/containers"), API_TIMEOUT);
+        assert_eq!(request_timeout("/api/network/preview"), API_TIMEOUT);
     }
 }
