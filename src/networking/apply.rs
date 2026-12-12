@@ -605,6 +605,26 @@ fn apply_hostapd(
             ));
         }
 
+        // A bridged AP only joins the bridge if the bridge already exists when
+        // hostapd initialises. On the apply that creates the bridge, hostapd
+        // can come up before it, leaving the AP outside the bridge and every
+        // client without DHCP. Re-attach it once the bridge is present.
+        if !config.wifi.bridge.is_empty() {
+            let members = runner.call(
+                "ip",
+                &[
+                    "link",
+                    "set",
+                    &config.wifi.interface,
+                    "master",
+                    &config.wifi.bridge,
+                ],
+            );
+            // Best effort: an interface that already joined reports EEXIST,
+            // which is not a failure worth surfacing.
+            let _ = members;
+        }
+
         Ok(format!(
             "{} on {} ch{}",
             config.wifi.ssid, config.wifi.band, config.wifi.channel
