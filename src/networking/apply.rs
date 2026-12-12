@@ -80,12 +80,90 @@ struct Applied {
 
 fn apply_sync(config: &NetworkConfig, paths: &ApplyPaths, runner: &dyn Runner) -> Applied {
     let mut steps = Vec::new();
+    // Interfaces first. Everything below binds to (or filters on) addresses
+    // that only exist once the VLAN and LAN devices are up: unbound cannot bind
+    // 10.0.0.1 otherwise, and the firewall would be filtering an interface
+    // that is not there.
+    apply_interfaces(config, runner, &mut steps);
     let rollback = apply_firewall(config, paths, runner, &mut steps);
     apply_dnsmasq(config, paths, runner, &mut steps);
     apply_unbound(config, paths, runner, &mut steps);
     apply_cloudflared(config, paths, runner, &mut steps);
     apply_sqm(config, runner, &mut steps);
     Applied { steps, rollback }
+}
+
+/// Bring declared VLAN and LAN devices up with their addresses.
+///
+/// Idempotent: an interface that already exists with a link-local address is
+/// only given its configured address if the address is missing. Nothing is
+/// torn down, so a failed run leaves the previous state intact.
+fn apply_interfaces(config: &NetworkConfig, runner: &dyn Runner, steps: &mut Vec<StepResult>) {
+    let outcome = (|| -> Result<String, String> {
+        let mut created = Vec::new();
+
+        // VLANs ride a parent that must already exist.
+        for vlan in &config.vlans {
+            let link = runner.call("ip", &["link", "show", "dev", &vlan.name])?;
+            if !link.success() {
+                let id = vlan.id.to_string();
+                let made = runner.call(
+                    "ip",
+                    &[
+                        "link", "add", "link", &vlan.parent, "name", &vlan.name,
+                        "type", "vlan", "id", &id,
+                    ],
+                )?;
+                if !made.success() {
+                    return Err(format!(
+                        "cannot create {}: {}",
+                        vlan.name,
+                        trimmed(&made.combined())
+                    ));
+                }
+                created.push(vlan.name.clone());
+            }
+
+            let up = runner.call("ip", &["link", "set", "up", "dev", &vlan.name])?;
+            if !up.success() {
+                return Err(format!("cannot bring up {}: {}", vlan.name, trimmed(&up.combined())));
+            }
+
+            if let Some(address) = &vlan.address {
+                ensure_address(runner, &vlan.name, address)?;
+            }
+        }
+
+        // Plain interface addresses (a LAN NIC without a bridge or VLAN).
+        for iface in &config.interfaces {
+            if let Some(address) = &iface.address {
+                ensure_address(runner, &iface.name, address)?;
+            }
+        }
+
+        Ok(if created.is_empty() {
+            "no interfaces created".to_string()
+        } else {
+            format!("created {}", created.join(", "))
+        })
+    })();
+    step(steps, "interfaces", outcome);
+}
+
+/// Add `address` to `name` unless an interface already carries that exact CIDR.
+fn ensure_address(runner: &dyn Runner, name: &str, address: &str) -> Result<(), String> {
+    let current = runner.call("ip", &["-j", "addr", "show", "dev", name])?;
+    if current.success() && current.stdout.contains(address) {
+        return Ok(());
+    }
+    let added = runner.call("ip", &["addr", "replace", address, "dev", name])?;
+    if !added.success() {
+        return Err(format!(
+            "cannot assign {address} to {name}: {}",
+            trimmed(&added.combined())
+        ));
+    }
+    Ok(())
 }
 
 fn step(steps: &mut Vec<StepResult>, subsystem: &str, result: Result<String, String>) {
@@ -597,7 +675,9 @@ impl ApplyManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::networking::model::{BridgeConfig, DhcpConfig, InterfaceConfig, InterfaceRole};
+    use crate::networking::model::{
+        BridgeConfig, DhcpConfig, InterfaceConfig, InterfaceRole, VlanConfig,
+    };
     use crate::networking::runner::fake::FakeRunner;
 
     fn temp_paths(name: &str) -> ApplyPaths {
@@ -783,6 +863,47 @@ mod tests {
         assert!(
             runner.ran_with("nft", &["flush", "ruleset"]),
             "{:?}",
+            runner.calls()
+        );
+    }
+
+    #[test]
+    fn interfaces_step_creates_a_missing_vlan_before_anything_binds_to_it() {
+        // Regression: apply used to write the firewall and restart unbound
+        // without ever creating the VLAN, so unbound died on
+        // "Cannot assign requested address for 10.0.0.1" and the appliance
+        // filtered an interface that did not exist.
+        let paths = temp_paths("vlan");
+        let runner = FakeRunner::new()
+            .respond("nft", Some(0), "", "")
+            .respond_when("ip", "link show", Some(1), "", "Device does not exist.")
+            .respond("ip", Some(0), "", "");
+
+        let mut config = example_config();
+        config.vlans.push(VlanConfig {
+            name: "eth1.20".to_string(),
+            parent: "eth1".to_string(),
+            id: 20,
+            address: Some("10.0.0.1/24".to_string()),
+            comment: String::new(),
+        });
+
+        let applied = apply_sync(&config, &paths, &runner);
+
+        let step = applied
+            .steps
+            .iter()
+            .find(|s| s.subsystem == "interfaces")
+            .expect("interfaces step must exist");
+        assert!(step.ok, "{step:?}");
+        // The step runs before the firewall, and creates the tagged device.
+        let subsystems: Vec<&str> = applied.steps.iter().map(|s| s.subsystem.as_str()).collect();
+        assert_eq!(subsystems.first(), Some(&"interfaces"), "{subsystems:?}");
+        assert!(
+            runner.calls().iter().any(|(prog, args)| {
+                prog == "ip" && args.iter().any(|a| a == "eth1.20") && args.iter().any(|a| a == "vlan")
+            }),
+            "expected an `ip link add ... type vlan` call: {:?}",
             runner.calls()
         );
     }
