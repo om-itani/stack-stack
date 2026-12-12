@@ -93,12 +93,29 @@ pub fn render(config: &NetworkConfig) -> String {
         "open" => {
             let _ = writeln!(out, "auth_algs=1");
         }
+        "wpa2wpa3" | "transition" => {
+            // Transition mode: PSK for older clients, SAE for modern ones, on
+            // the same BSS. PMF is optional (`1`) because mandating it locks
+            // out WPA2-only clients, which is the whole point of this mode.
+            let _ = writeln!(out, "wpa=2");
+            let _ = writeln!(out, "wpa_key_mgmt=WPA-PSK SAE");
+            let _ = writeln!(out, "sae_pwe=2");
+            let _ = writeln!(out, "ieee80211w=1");
+            let _ = writeln!(out, "wpa_pairwise=CCMP");
+            let _ = writeln!(out, "rsn_pairwise=CCMP");
+            let _ = writeln!(out, "sae_groups=19 20 21");
+            let _ = writeln!(out, "wpa_passphrase={}", wifi.passphrase);
+        }
         "wpa3" => {
             let _ = writeln!(out, "wpa=2");
             let _ = writeln!(out, "wpa_key_mgmt=SAE");
+            // SAE-PK/hunting-and-pecking: 2 accepts both H2E and HnP frames.
+            // Modern Android and iOS use H2E only and reject an AP that offers
+            // HnP alone, which surfaces as "authentication problem".
             let _ = writeln!(out, "sae_pwe=2");
             let _ = writeln!(out, "ieee80211w=2");
             let _ = writeln!(out, "rsn_pairwise=CCMP");
+            let _ = writeln!(out, "sae_groups=19 20 21");
             let _ = writeln!(out, "wpa_passphrase={}", wifi.passphrase);
         }
         _ => {
@@ -249,6 +266,20 @@ mod tests {
         assert!(rendered.contains("wpa_key_mgmt=SAE"), "{rendered}");
         assert!(rendered.contains("ieee80211w=2"));
         assert!(!rendered.contains("WPA-PSK"));
+    }
+
+    #[test]
+    fn transition_mode_offers_both_psk_and_sae() {
+        // PSK keeps WPA2-only clients working; SAE serves modern ones. PMF is
+        // optional here, because mandating it would exclude the clients this
+        // mode exists for.
+        let mut wifi = enabled();
+        wifi.security = "wpa2wpa3".to_string();
+        let rendered = render(&config_with(wifi));
+        assert!(rendered.contains("wpa_key_mgmt=WPA-PSK SAE"), "{rendered}");
+        assert!(rendered.contains("ieee80211w=1"), "{rendered}");
+        assert!(!rendered.contains("ieee80211w=2"), "{rendered}");
+        assert!(rendered.contains("sae_pwe=2"), "{rendered}");
     }
 
     #[test]

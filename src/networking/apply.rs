@@ -621,24 +621,13 @@ fn apply_hostapd(
             ));
         }
 
-        // A bridged AP only joins the bridge if the bridge already exists when
-        // hostapd initialises. On the apply that creates the bridge, hostapd
-        // can come up before it, leaving the AP outside the bridge and every
-        // client without DHCP. Re-attach it once the bridge is present.
+        // Bridge membership belongs to hostapd, not to us. Its `bridge=`
+        // directive attaches the interface when the AP comes up; doing it here
+        // first leaves the radio enslaved and in managed mode, so the next
+        // start fails with "Could not configure driver mode". Detach instead —
+        // an interface that is already a member would otherwise block it.
         if !config.wifi.bridge.is_empty() {
-            let members = runner.call(
-                "ip",
-                &[
-                    "link",
-                    "set",
-                    &config.wifi.interface,
-                    "master",
-                    &config.wifi.bridge,
-                ],
-            );
-            // Best effort: an interface that already joined reports EEXIST,
-            // which is not a failure worth surfacing.
-            let _ = members;
+            let _ = runner.call("ip", &["link", "set", &config.wifi.interface, "nomaster"]);
         }
 
         Ok(format!(

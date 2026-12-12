@@ -788,10 +788,13 @@ impl NetworkConfig {
         if !matches!(wifi.band.as_str(), "2g" | "5g") {
             problems.push(Problem::new("wifi.band", "band must be \"2g\" or \"5g\""));
         }
-        if !matches!(wifi.security.as_str(), "wpa2" | "wpa3" | "open") {
+        if !matches!(
+            wifi.security.as_str(),
+            "wpa2" | "wpa3" | "wpa2wpa3" | "transition" | "open"
+        ) {
             problems.push(Problem::new(
                 "wifi.security",
-                "security must be wpa2, wpa3 or open",
+                "security must be wpa2, wpa3, wpa2wpa3 or open",
             ));
         }
         if wifi.country.len() != 2 || !wifi.country.chars().all(|c| c.is_ascii_alphabetic()) {
