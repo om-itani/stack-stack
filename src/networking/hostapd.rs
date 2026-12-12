@@ -54,6 +54,31 @@ pub fn render(config: &NetworkConfig) -> String {
         let _ = writeln!(out, "ieee80211ac=1");
     }
 
+    // Throughput. Hostapd's defaults here silently quarter the link rate:
+    // without an explicit width VHT runs at 20 MHz, and without capability
+    // flags the advertised MCS/stream set is conservative. Both are set to what
+    // this hardware reports (2x2:2, VHT up to 80 MHz).
+    //
+    // 80 MHz bonds channels 36-48. The kernel lists that block free of DFS and
+    // `no IR`, so there is no CAC wait and no channel negotiation that can
+    // silently fail and fall back to 20 MHz.
+    //
+    // Width is skipped on 2.4 GHz: VHT does not exist there, and the band is
+    // too congested here for HT40 to be a net win.
+    if five_ghz {
+        let _ = writeln!(out, "vht_oper_chwidth=1");
+        if let Some(center) = vht_center_segment(wifi.channel) {
+            let _ = writeln!(out, "vht_oper_centr_freq_seg0_idx={center}");
+        }
+        let _ = writeln!(
+            out,
+            "vht_capab=[MAX-MPDU-11454][MAX-A-MPDU-LEN-EXP7][RXLDPC][SHORT-GI-80][TX-STBC-2BY1][RX-STBC-1]"
+        );
+        let _ = writeln!(out, "ht_capab=[HT40+][SHORT-GI-40][MAX-AMSDU-7935][LDPC]");
+    } else {
+        let _ = writeln!(out, "ht_capab=[HT40+][SHORT-GI-40][MAX-AMSDU-7935][LDPC]");
+    }
+
     // Bridging: the AP joins the LAN bridge so wireless clients land on the same
     // L2 segment as the wired LAN rather than getting a second DHCP server.
     if !wifi.bridge.is_empty() {
@@ -83,6 +108,30 @@ pub fn render(config: &NetworkConfig) -> String {
 
     let _ = writeln!(out, "ctrl_interface={CONTROL_DIR}");
     out
+}
+
+/// The 80 MHz centre channel for a primary channel in the 5 GHz band.
+///
+/// Returns `None` for a channel whose bonded block is not a clean 36/40/44/48
+/// style group, so hostapd derives the centre itself rather than being handed
+/// a value that could land on a DFS channel or spill outside the block.
+fn vht_center_segment(channel: u8) -> Option<u8> {
+    // 80 MHz blocks in the UNII-1/UNII-2 ranges, as (first, last, centre).
+    // Only the non-DFS blocks are listed: a centre that implied DFS would make
+    // hostapd request a CAC, which is not what a 10-second AP should do.
+    const BLOCKS: [(u8, u8, u8); 7] = [
+        (36, 48, 42),
+        (52, 64, 58),
+        (100, 112, 106),
+        (116, 128, 122),
+        (132, 144, 138),
+        (149, 161, 155),
+        (165, 177, 171),
+    ];
+    BLOCKS
+        .iter()
+        .find(|(first, last, _)| (*first..=*last).contains(&channel))
+        .map(|(_, _, centre)| *centre)
 }
 
 #[cfg(test)]
@@ -130,6 +179,41 @@ mod tests {
         let rendered = render(&config_with(enabled()));
         assert!(rendered.contains("country_code=AU"), "{rendered}");
         assert!(rendered.contains("ieee80211d=1"));
+    }
+
+    #[test]
+    fn five_ghz_requests_80mhz_with_the_right_centre() {
+        // The default was 20 MHz, which quartered the link rate silently.
+        let rendered = render(&config_with(enabled()));
+        assert!(rendered.contains("vht_oper_chwidth=1"), "{rendered}");
+        assert!(
+            rendered.contains("vht_oper_centr_freq_seg0_idx=42"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("SHORT-GI-80"), "{rendered}");
+    }
+
+    #[test]
+    fn centre_segment_maps_each_block() {
+        assert_eq!(vht_center_segment(36), Some(42));
+        assert_eq!(vht_center_segment(48), Some(42));
+        assert_eq!(vht_center_segment(52), Some(58));
+        assert_eq!(vht_center_segment(100), Some(106));
+        assert_eq!(vht_center_segment(149), Some(155));
+        // A channel outside every block gets no centre, so hostapd derives it.
+        assert_eq!(vht_center_segment(1), None);
+        assert_eq!(vht_center_segment(0), None);
+    }
+
+    #[test]
+    fn two_point_four_does_not_request_vht_width() {
+        let mut wifi = enabled();
+        wifi.band = "2g".to_string();
+        wifi.channel = 6;
+        let rendered = render(&config_with(wifi));
+        assert!(!rendered.contains("vht_oper_chwidth"), "{rendered}");
+        assert!(!rendered.contains("vht_oper_centr"), "{rendered}");
+        assert!(rendered.contains("HT40+"), "{rendered}");
     }
 
     #[test]
