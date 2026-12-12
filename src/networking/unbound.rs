@@ -15,7 +15,7 @@ use std::fmt::Write;
 use crate::networking::model::NetworkConfig;
 
 /// Default DNSSEC trust anchor maintained by unbound itself.
-const TRUST_ANCHOR: &str = "/var/lib/unbound/root.key";
+
 
 pub fn render(config: &NetworkConfig) -> String {
     let dns = &config.dns;
@@ -82,7 +82,14 @@ pub fn render(config: &NetworkConfig) -> String {
     }
 
     if dns.dnssec {
-        let _ = writeln!(out, "    auto-trust-anchor-file: \"{TRUST_ANCHOR}\"");
+        // The trust anchor is deliberately NOT declared here. Distributions
+        // that ship unbound also ship a drop-in declaring
+        // `auto-trust-anchor-file: "/var/lib/unbound/root.key"`, and unbound
+        // treats a second declaration as fatal ("trust anchor for '.' presented
+        // twice"), which leaves the validator unable to start at all. Trusting
+        // the packaged anchor is also correct: `unbound-anchor` refreshes it on
+        // boot, which a copy pointed at our own path would not get.
+        let _ = writeln!(out, "    # trust anchor comes from the distro drop-in");
         let _ = writeln!(out, "    val-log-level: 1");
     }
 
@@ -218,7 +225,10 @@ mod tests {
         assert!(rendered.contains("access-control: 192.168.1.0/24 allow"));
         assert!(rendered.contains("forward-zone:"));
         assert!(rendered.contains("forward-addr: 1.1.1.1"));
-        assert!(rendered.contains("auto-trust-anchor-file"));
+        assert!(
+            !rendered.contains("auto-trust-anchor-file"),
+            "declaring the trust anchor here collides with the distro drop-in: {rendered}"
+        );
     }
 
     #[test]
