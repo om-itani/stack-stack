@@ -11,24 +11,28 @@
  * is in flight, so it does not fight the user or hammer a slow daemon.
  */
 
-import { api, secretsApi, stacksApi } from "../api";
-import type { Container, StackInfo } from "../api";
+import { api, hubApi, secretsApi, stacksApi } from "../api";
+import type { App, Container, HubRepo, StackInfo } from "../api";
 import { HARDENING_FRAGMENT, composeForImage, serviceName, takeStackDraft } from "../stackdraft";
 // xterm is by far the largest dependency; it is imported on demand so it stays
 // out of the initial bundle (see `openTerminal`/`openLogs`below).
 const loadTerminal = () => import("../terminal");
 import {
   badge,
+  btn,
   button,
   bytes,
-  dangerButton,
+  confirmDialog,
+  dropdown,
   el,
   emptyNote,
   field,
   openModal,
+  pageHead,
   percent,
-  select,
+  rowLine,
   textInput,
+  wizard,
 } from "../ui";
 import { updatesApi } from "../api";
 import type { UpdateEntry, UpdateSchedule } from "../api";
@@ -43,17 +47,6 @@ const STARTER_COMPOSE = `services:
     ports:
       - "8080:80"
 ${HARDENING_FRAGMENT}`;
-
-const STATE_STYLES: Record<string, string> = {
-  running: "text-emerald-400",
-  paused: "text-amber-400",
-  restarting: "text-amber-400",
-  created: "text-sky-400",
-  exited: "text-neutral-500",
-  dead: "text-rose-500",
-  removing: "text-rose-500",
-  stopping: "text-amber-400",
-};
 
 /** Badge tone per container state, for the pill in each card header. */
 const STATE_TONES: Record<string, "ok" | "warn" | "err" | "muted"> = {
@@ -77,18 +70,23 @@ export function createContainersPage(): PageHandle {
   const root = document.createElement("div");
   root.className = "flex min-h-0 flex-col gap-3 p-3";
 
-  const bar = document.createElement("div");
-  bar.className = "flex flex-wrap items-center gap-3";
-  const heading = document.createElement("span");
-  heading.className = "text-neutral-300";
-  heading.textContent = "containers";
-  const count = document.createElement("span");
-  count.className = "tabular text-[11px] text-neutral-600";
-  const reload = button("refresh");
-  const createStack = button("create stack", "text-emerald-400 hover:border-emerald-500");
-  const status = document.createElement("span");
-  status.className = "tabular truncate text-[11px] text-neutral-500";
-  bar.append(heading, count, createStack, reload, status);
+  const head = pageHead("Containers", "");
+  const status = head.sub;
+  const count = el("span", { class: "tabular text-[11px] text-neutral-600" });
+  const reload = btn("refresh", () => void load());
+  const createStack = btn("create", () => openCreateChooser(), "primary");
+
+  let grouped = localStorage.getItem("stack-stack:container-grouping") !== "off";
+  const groupToggle = btn("group", () => {
+    grouped = !grouped;
+    localStorage.setItem("stack-stack:container-grouping", grouped ? "on" : "off");
+    groupToggle.classList.toggle("btn-primary", grouped);
+    render(lastContainers);
+  }, "default", true);
+  groupToggle.title = "Group containers by their compose project";
+  groupToggle.classList.toggle("btn-primary", grouped);
+
+  head.actions.append(count, groupToggle, reload, createStack);
 
   const stacksHost = document.createElement("div");
   stacksHost.className = "flex flex-col gap-2";
@@ -96,7 +94,7 @@ export function createContainersPage(): PageHandle {
   const grid = document.createElement("div");
   grid.className = "grid grid-cols-1 gap-3 lg:grid-cols-2 2xl:grid-cols-3";
 
-  root.append(bar, stacksHost, grid);
+  root.append(head.root, stacksHost, grid);
 
   let busy = false;
   let stacks: StackInfo[] = [];
@@ -108,10 +106,10 @@ export function createContainersPage(): PageHandle {
     status.textContent = text;
     status.className =
       tone === "error"
-        ? "tabular truncate text-[11px] text-rose-400"
+        ? "page-head-sub tabular truncate text-rose-400"
         : tone === "ok"
-          ? "tabular truncate text-[11px] text-emerald-400"
-          : "tabular truncate text-[11px] text-neutral-500";
+          ? "page-head-sub tabular truncate text-emerald-400"
+          : "page-head-sub tabular truncate text-neutral-500";
   }
 
   function errorText(err: unknown): string {
@@ -187,6 +185,8 @@ export function createContainersPage(): PageHandle {
   }
 
   const cardMap = new Map<string, ContainerCardHandle>();
+  /** One group header per compose project, so refreshes reuse the same nodes. */
+  const existingHeaders = new Map<string, HTMLElement>();
 
   function render(containers: Container[]): void {
     if (containers.length === 0) {
@@ -223,22 +223,403 @@ export function createContainersPage(): PageHandle {
       }
     }
 
-    let previousNode: HTMLElement | null = null;
-    for (const container of containers) {
+    // Grouping is presentation only: cards keep their identity in `cardMap`
+    // and headers are reconciled in place. Rebuilding the grid on every
+    // five-second refresh would lose scroll position and any open log viewer.
+    const wanted = grouped ? groupHeaders(containers) : new Map<string, HTMLElement>();
+
+    for (const [key, header] of [...existingHeaders]) {
+      if (!wanted.has(key)) {
+        header.remove();
+        existingHeaders.delete(key);
+      }
+    }
+    for (const [key, header] of wanted) {
+      if (!existingHeaders.has(key)) {
+        existingHeaders.set(key, header);
+      }
+    }
+
+    const order: HTMLElement[] = [];
+    let lastGroup: string | null = null;
+    for (const container of sortedForDisplay(containers)) {
+      const group = grouped ? container.stack || "standalone" : "";
+      if (grouped && group !== lastGroup) {
+        const header = existingHeaders.get(group);
+        if (header) order.push(header);
+        lastGroup = group;
+      }
       const handle = cardMap.get(container.id);
-      if (!handle) continue;
-      const node = handle.root;
-      if (previousNode === null) {
-        if (grid.firstElementChild !== node) {
-          grid.prepend(node);
-        }
-      } else {
-        if (previousNode.nextElementSibling !== node) {
-          previousNode.after(node);
+      if (handle) order.push(handle.root);
+    }
+
+    // Only touch the DOM where the sequence actually differs.
+    order.forEach((node, index) => {
+      const current = grid.children[index] ?? null;
+      if (current !== node) {
+        grid.insertBefore(node, current);
+      }
+    });
+    while (grid.children.length > order.length) {
+      grid.lastElementChild?.remove();
+    }
+  }
+
+  /** One header per compose project, with a live count. */
+  function groupHeaders(containers: Container[]): Map<string, HTMLElement> {
+    const counts = new Map<string, number>();
+    for (const container of containers) {
+      const key = container.stack || "standalone";
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    const headers = new Map<string, HTMLElement>();
+    for (const [key, total] of counts) {
+      const label = total === 1 ? "1 container" : total + " containers";
+      const existing = existingHeaders.get(key);
+      if (existing) {
+        const meta = existing.querySelector("[data-count]");
+        if (meta) meta.textContent = label;
+        headers.set(key, existing);
+        continue;
+      }
+      const header = el("div", {
+        class: "col-span-full flex items-baseline gap-2 border-b border-white/5 pb-1 pt-1",
+      });
+      header.append(
+        el("span", {
+          class: "text-[11px] font-semibold uppercase tracking-[0.12em] text-neutral-400",
+          text: key,
+        }),
+        el("span", { class: "tabular text-[10px] text-neutral-600", "data-count": "true", text: label }),
+      );
+      headers.set(key, header);
+    }
+    return headers;
+  }
+
+  /** Stacks alphabetical, then standalone containers last. */
+  function sortedForDisplay(containers: Container[]): Container[] {
+    if (!grouped) return containers;
+    return [...containers].sort((a, b) => {
+      const ga = a.stack || "~standalone";
+      const gb = b.stack || "~standalone";
+      if (ga !== gb) return ga.localeCompare(gb);
+      return a.name.localeCompare(b.name);
+    });
+  }
+
+  /**
+   * One "create" entry point, three ways to get there.
+   *
+   * These used to be two pages: Containers (build a stack yourself) and App
+   * Store (install a catalog app). They were the same job at different levels
+   * of help, so the choice now happens here:
+   *
+   *   - a curated app, with its volumes and ports already right;
+   *   - any Docker Hub image, which you finish configuring yourself;
+   *   - a blank compose document.
+   *
+   * The distinction matters: a catalog entry is a working compose file, while a
+   * Hub result is only an image name. Collapsing the two would mean every
+   * catalog app needed hand-editing after install.
+   */
+  function openCreateChooser(): void {
+    wizard(
+      "Create",
+      [
+        {
+          title: "What are you adding?",
+          description:
+            "Pick a ready-made app, search Docker Hub for an image, or write the compose document yourself.",
+          render: (host) => {
+            const option = (title: string, detail: string, onPick: () => void): HTMLElement => {
+              const card = el("button", {
+                type: "button",
+                class:
+                  "flex w-full flex-col items-start gap-1 rounded-lg border border-white/10 bg-white/[0.02] px-3.5 py-3 text-left transition-colors hover:border-white/25 hover:bg-white/[0.05]",
+                onclick: onPick,
+              });
+              card.append(
+                el("span", { class: "text-[13px] font-semibold text-neutral-100", text: title }),
+                el("span", { class: "text-[11.5px] leading-relaxed text-neutral-500", text: detail }),
+              );
+              return card;
+            };
+            host.append(
+              option(
+                "A ready-made app",
+                "Sonarr, Jellyfin, Immich, Nextcloud and others, with storage and ports already configured.",
+                () => openCatalogModal(),
+              ),
+              option(
+                "Something from Docker Hub",
+                "Search any image by name. You choose the volumes, ports and environment afterwards.",
+                () => openCatalogModal(""),
+              ),
+              option(
+                "My own compose file",
+                "Write or paste a compose document, validate it, and deploy it as a named stack.",
+                () => openEditor(),
+              ),
+            );
+          },
+        },
+      ],
+      () => {},
+      "max-w-lg",
+    );
+  }
+
+  /**
+   * Browse and install catalog apps.
+   *
+   * Kept in a modal so the container grid underneath never moves. Installing is
+   * a background job on the server, so the list refreshes when it reports back
+   * rather than blocking the dialog.
+   */
+  function openCatalogModal(searchText = ""): void {
+    const modal = openModal("Apps", "max-w-3xl");
+    modal.body.className = "flex flex-col gap-3";
+
+    let query = "";
+    let catalog: App[] = [];
+    let hubResults: HubRepo[] | null = null;
+    let busySearch = false;
+
+    const search = textInput(searchText, (value) => {
+      query = value;
+      void refresh();
+    }, { type: "search", placeholder: "Search apps, or type any Docker Hub image…" });
+
+    const status = el("span", { class: "tabular text-[11px] text-neutral-500" });
+    const results = el("div", { class: "flex max-h-[60vh] flex-col gap-2 overflow-y-auto" });
+
+    async function refresh(): Promise<void> {
+      if (busySearch) return;
+      busySearch = true;
+      status.textContent = query ? "searching…" : "";
+
+      const needle = query.trim().toLowerCase();
+      const matches = catalog.filter(
+        (app) =>
+          !needle ||
+          app.name.toLowerCase().includes(needle) ||
+          app.description.toLowerCase().includes(needle) ||
+          app.tags.some((tag) => tag.toLowerCase().includes(needle)),
+      );
+
+      hubResults = null;
+      // Only reach for Docker Hub when the local catalog has nothing: the
+      // catalog entries are better, and searching the network on every
+      // keystroke is wasteful.
+      if (needle && matches.length === 0) {
+        try {
+          const found = await hubApi.search(query.trim());
+          hubResults = found.available ? found.results : null;
+          if (!found.available) {
+            status.textContent = "Docker Hub search is unavailable on this host";
+          }
+        } catch (err) {
+          status.textContent = errorText(err);
         }
       }
-      previousNode = node;
+
+      paint(matches);
+      busySearch = false;
     }
+
+    function paint(matches: App[]): void {
+      results.replaceChildren();
+      status.textContent =
+        matches.length > 0
+          ? matches.length + " app(s)"
+          : hubResults
+            ? hubResults.length + " Docker Hub result(s)"
+            : query
+              ? "nothing found"
+              : "";
+
+      if (matches.length === 0 && hubResults && hubResults.length > 0) {
+        for (const repo of hubResults) {
+          const line = rowLine({
+            name: repo.name,
+            sub: repo.description || "no description",
+            tags: [badge(repo.is_official ? "official" : "community", repo.is_official ? "ok" : "muted")],
+            actions: [
+              btn("add", () => {
+                modal.close();
+                openImageSetup(repo.name);
+              }, "default", true),
+            ],
+          });
+          results.append(line);
+        }
+        return;
+      }
+
+      if (matches.length === 0) {
+        results.append(emptyNote(query ? "No app matches that search." : "No apps in the catalog."));
+        return;
+      }
+
+      for (const app of matches) {
+        const line = rowLine({
+          name: app.name,
+          sub: app.description || app.category,
+          tags: [
+            app.installed ? badge("installed", "ok") : badge("not installed", "muted"),
+            ...(app.web_port ? [badge("port " + app.web_port, "muted")] : []),
+          ],
+          actions: [
+            btn(app.installed ? "reinstall" : "install", () => {
+              void installApp(app, status);
+            }, "default", true),
+            ...(app.installed
+              ? [btn("remove", () => {
+                  if (window.confirm("Remove " + app.name + "? Its containers are stopped and removed.")) {
+                    void uninstallApp(app, status);
+                  }
+                }, "danger", true)]
+              : []),
+          ],
+        });
+        results.append(line);
+      }
+    }
+
+    async function installApp(app: App, note: HTMLElement): Promise<void> {
+      note.textContent = "installing " + app.name + "…";
+      try {
+        await api.install(app.id);
+        note.textContent = app.name + " install queued";
+        await loadCatalog();
+        void refresh();
+        void load();
+      } catch (err) {
+        note.textContent = errorText(err);
+      }
+    }
+
+    async function uninstallApp(app: App, note: HTMLElement): Promise<void> {
+      note.textContent = "removing " + app.name + "…";
+      try {
+        await api.uninstall(app.id);
+        await loadCatalog();
+        void refresh();
+        void load();
+      } catch (err) {
+        note.textContent = errorText(err);
+      }
+    }
+
+    async function loadCatalog(): Promise<void> {
+      try {
+        catalog = await api.catalog();
+      } catch {
+        catalog = [];
+      }
+    }
+
+    modal.body.append(search, status, results);
+    void loadCatalog().then(() => refresh());
+  }
+
+  /**
+   * Turn a chosen image into a runnable service.
+   *
+   * Docker Hub knows the image and nothing else: not what to call the service,
+   * which port to publish, or where its data should live. Rather than dropping
+   * the user into a raw compose document, this asks those three questions and
+   * generates the document from the answers — the same end result, without
+   * needing to know compose syntax.
+   */
+  function openImageSetup(image: string): void {
+    const draft = {
+      name: serviceName(image),
+      port: "" as string,
+      volume: "" as string,
+      restart: "unless-stopped",
+      env: "",
+    };
+
+    wizard(
+      "Add " + image,
+      [
+        {
+          title: "Name and port",
+          description:
+            "The image is " + image + ". Give the service a short name, and a port if it serves a web interface.",
+          render: (host) => {
+            host.append(
+              field("Service name", textInput(draft.name, (v) => { draft.name = v; }, { placeholder: "my-app" }),
+                "Used as the container name and the stack file name."),
+              field("Web port", textInput(draft.port, (v) => { draft.port = v; }, { placeholder: "8080, or leave blank" }),
+                "The port to publish. Leave it blank for a service with no web interface."),
+            );
+          },
+          isValid: () => /^[a-z0-9][a-z0-9_-]*$/i.test(draft.name.trim()),
+        },
+        {
+          title: "Storage",
+          description: "Where this service keeps its data on this machine. Leave blank to keep it inside Docker.",
+          render: (host) => {
+            host.append(
+              field("Data folder", textInput(draft.volume, (v) => { draft.volume = v; }, { placeholder: "/srv/appdata/" + draft.name }),
+                "An absolute path on this machine. Created inside the container at the image's usual location."),
+              field("Restart policy", dropdown(draft.restart, [
+                { value: "unless-stopped", label: "Always running", hint: "start at boot, restart on crash" },
+                { value: "on-failure", label: "Restart on failure only" },
+                { value: "no", label: "Never restart" },
+              ], (v) => { draft.restart = v; }).root),
+            );
+          },
+        },
+        {
+          title: "Environment",
+          description: "Optional. One KEY=value per line, the same as you would put in a compose file.",
+          render: (host) => {
+            const area = el("textarea", {
+              class: "h-28 w-full rounded-md border border-white/10 bg-black/40 p-2 font-mono text-[11px] text-neutral-200 outline-none focus:border-white/25",
+              placeholder: "PUID=1000\nPGID=1000\nTZ=Australia/Melbourne",
+            }) as HTMLTextAreaElement;
+            area.value = draft.env;
+            area.addEventListener("input", () => {
+              draft.env = area.value;
+            });
+            host.append(field("Environment variables", area));
+          },
+        },
+      ],
+      async () => {
+        const name = draft.name.trim();
+        const lines: string[] = [
+          "services:",
+          "  " + name + ":",
+          "    image: " + image,
+          "    container_name: " + name,
+          "    restart: " + draft.restart,
+        ];
+        const port = draft.port.trim();
+        if (port) {
+          lines.push("    ports:", '      - "' + port + ":" + port + '"');
+        }
+        const volume = draft.volume.trim();
+        if (volume) {
+          lines.push("    volumes:", "      - " + volume + ":/config");
+        }
+        const env = draft.env
+          .split("\n")
+          .map((line) => line.trim())
+          .filter((line) => line && !line.startsWith("#"));
+        if (env.length > 0) {
+          lines.push("    environment:");
+          for (const line of env) {
+            lines.push('      - "' + line + '"');
+          }
+        }
+        openEditor({ name, compose: lines.join("\n") + "\n" });
+      },
+    );
   }
 
   // Binds the modal to this page's state so the module-level editor stays a
@@ -279,7 +660,7 @@ export function createContainersPage(): PageHandle {
 
       const head = document.createElement("div");
       head.className =
-        "flex flex-wrap items-baseline gap-3 border-b border-white/5 px-3 py-1.5";
+        "flex flex-wrap items-center gap-3 border-b border-white/5 px-3 py-2";
       const title = document.createElement("span");
       title.className = "font-semibold text-neutral-200";
       title.textContent = stack.name;
@@ -293,31 +674,23 @@ export function createContainersPage(): PageHandle {
         : "stack · not running";
 
       const actions = document.createElement("span");
-      actions.className = "ml-auto flex gap-2";
-      const edit = button("edit", "text-[10px]");
-      edit.addEventListener("click", () =>
-        openEditor({ name: stack.name, compose: stack.compose, lockName: true }),
+      actions.className = "ml-auto flex flex-wrap items-center gap-1.5";
+      const edit = btn("edit", () =>
+        openEditor({ name: stack.name, compose: stack.compose, lockName: true }), "ghost", true);
+      const redeploy = btn(
+        running ? "redeploy" : "deploy",
+        () => void run(() => stacksApi.create(stack.name, stack.compose), `deploying ${stack.name}…`),
       );
-      const redeploy = button(running ? "redeploy" : "deploy", "text-[10px] text-emerald-400");
       redeploy.disabled = busy;
-      redeploy.addEventListener("click", () =>
-        void run(
-          () => stacksApi.create(stack.name, stack.compose),
-          `deploying ${stack.name}…`,
-        ),
-      );
-      const removeBtn = dangerButton("remove", "text-[10px]");
-      removeBtn.disabled = busy;
-      removeBtn.addEventListener("click", () => {
+      const removeBtn = btn("remove", () => {
         if (window.confirm(`Remove stack ${stack.name}? Its containers are stopped and removed.`)) {
           void run(() => stacksApi.remove(stack.name), `removing ${stack.name}…`);
         }
-      });
+      }, "danger", true);
+      removeBtn.disabled = busy;
       // Force removal skips `down`, so it is only offered behind its own, more
       // explicit confirmation.
-      const forceBtn = dangerButton("force remove", "text-[10px]");
-      forceBtn.disabled = busy;
-      forceBtn.addEventListener("click", () => {
+      const forceBtn = btn("force remove", () => {
         if (
           window.confirm(
             `Force-remove ${stack.name}? Running containers are left untouched and the compose file is deleted.`,
@@ -325,16 +698,17 @@ export function createContainersPage(): PageHandle {
         ) {
           void run(() => stacksApi.remove(stack.name, true), `force-removing ${stack.name}…`);
         }
-      });
+      }, "danger", true);
+      forceBtn.disabled = busy;
       // Auto-update is opt-in per stack and defaults to off. Only a stack can be
       // checked, redeployed and rolled back; a standalone container cannot.
       const update = updates.find((row) => row.id === stack.name);
-      const schedule = select(
+      const schedule = dropdown(
         update?.schedule ?? "manual",
         [
-          ["manual", "auto-update: off"],
-          ["daily", "auto-update: daily"],
-          ["weekly", "auto-update: weekly"],
+          { value: "manual", label: "auto-update off" },
+          { value: "daily", label: "auto-update daily" },
+          { value: "weekly", label: "auto-update weekly" },
         ],
         (value) => {
           void updatesApi
@@ -346,19 +720,19 @@ export function createContainersPage(): PageHandle {
             })
             .catch((err) => setStatus(errorText(err), "error"));
         },
+        "auto-update",
       );
-      schedule.disabled = busy;
+      schedule.root.style.minWidth = "8.5rem";
+      const scheduleTrigger = schedule.root.querySelector<HTMLButtonElement>(".dd-trigger");
+      if (scheduleTrigger) {
+        scheduleTrigger.disabled = busy;
+        scheduleTrigger.classList.add("btn-sm");
+      }
 
-      const checkBtn = button("check updates", "text-[10px]");
+      const checkBtn = btn("check updates", () => void runUpdate(() => updatesApi.check(stack.name)), "default", true);
       checkBtn.disabled = busy;
-      checkBtn.addEventListener("click", () =>
-        void runUpdate(() => updatesApi.check(stack.name)),
-      );
 
-      const rollbackBtn = button("rollback", "text-[10px] text-amber-400");
-      rollbackBtn.disabled = busy;
-      rollbackBtn.hidden = !update?.previous_digest;
-      rollbackBtn.addEventListener("click", () => {
+      const rollbackBtn = btn("rollback", () => {
         if (
           window.confirm(
             `Roll ${stack.name} back to the previous image digest? Its compose file is rewritten to pin that digest.`,
@@ -366,30 +740,33 @@ export function createContainersPage(): PageHandle {
         ) {
           void runUpdate(() => updatesApi.rollback(stack.name));
         }
-      });
+      }, "default", true);
+      rollbackBtn.disabled = busy;
+      rollbackBtn.hidden = !update?.previous_digest;
 
-      actions.append(edit, redeploy, schedule, checkBtn, rollbackBtn, removeBtn, forceBtn);
+      actions.append(edit, redeploy, schedule.root, checkBtn, rollbackBtn, removeBtn, forceBtn);
       if (update?.update_available) {
         actions.append(badge("update available", "warn"));
       }
       head.append(title, kind, actions);
 
       const body = document.createElement("div");
-      body.className = "tabular flex flex-wrap gap-x-3 gap-y-0.5 px-3 py-1.5 text-[10px]";
+      body.className = "flex flex-col px-3";
       if (members.length === 0) {
         body.append(
-          el("span", {
-            class: "text-amber-500",
+          el("div", {
+            class: "py-3 text-[11px] text-amber-500",
             text: "no containers running — deploy to bring the stack up",
           }),
         );
       } else {
         for (const member of members) {
-          const dot = el("span", {
-            class: `uppercase ${STATE_STYLES[member.state] ?? "text-neutral-500"}`,
-            text: `${member.name}: ${member.state}`,
-          });
-          body.append(dot);
+          body.append(
+            rowLine({
+              name: member.name,
+              tags: [badge(member.state, STATE_TONES[member.state] ?? "muted")],
+            }),
+          );
         }
       }
 
@@ -592,9 +969,15 @@ export function createContainersPage(): PageHandle {
 
     const deleteBtn = button("delete", "text-rose-400 hover:border-rose-500");
     deleteBtn.addEventListener("click", () => {
-      if (window.confirm(`Delete container ${current.name}? This cannot be undone.`)) {
-        void run(() => api.remove(current.id), `deleting ${current.name}…`);
-      }
+      void confirmDialog({
+        title: "Delete container",
+        message:
+          `“${current.name}” will be stopped and removed. Any data inside the container that is not in a volume is lost, and this cannot be undone.`,
+        confirmLabel: "Delete container",
+        danger: true,
+      }).then((confirmed) => {
+        if (confirmed) void run(() => api.remove(current.id), `deleting ${current.name}…`);
+      });
     });
 
     actions.append(startBtn, stopBtn, restartBtn, statsBtn, logsBtn, termBtn, deleteBtn);
@@ -672,7 +1055,6 @@ export function createContainersPage(): PageHandle {
   }
 
   reload.addEventListener("click", () => void load());
-  createStack.addEventListener("click", () => openEditor());
 
   let pollTimer: number | null = null;
   const startPolling = () => {
@@ -740,7 +1122,7 @@ function openStackEditor(deps: StackEditorDeps, prefill: StackEditorPrefill = {}
   let name = prefill.name ?? "";
   let compose = prefill.compose ?? STARTER_COMPOSE;
 
-  const modalHandle = openModal(prefill.name ? `Edit Stack · ${prefill.name}` : "Create Compose Stack", "max-w-3xl");
+  const modalHandle = openModal(prefill.name ? `Edit stack · ${prefill.name}` : "Create stack", "max-w-3xl");
   modalHandle.body.className = "flex flex-col gap-3";
 
   const nameInput = textInput(
@@ -756,38 +1138,45 @@ function openStackEditor(deps: StackEditorDeps, prefill: StackEditorPrefill = {}
 
   const area = document.createElement("textarea");
   area.className =
-    "h-72 w-full resize-y border border-white/5 bg-black/40 p-2 font-mono text-[11px] text-neutral-300 outline-none focus:border-neutral-500 rounded";
+    "h-72 w-full resize-y border border-white/10 bg-black/40 p-2 font-mono text-[11px] text-neutral-300 outline-none focus:border-emerald-500/50 rounded";
   area.spellcheck = false;
   area.value = compose;
 
-  const editorToolbar = el("div", { class: "flex items-center justify-between text-xs" }, [
-    el("span", { class: "text-neutral-400 font-medium", text: "compose (yaml)" }),
+  const editorToolbar = el("div", { class: "flex items-center justify-between gap-2 text-xs" }, [
+    el("span", { class: "text-neutral-400 font-medium", text: "Compose file" }),
   ]);
-  const secretDropdown = document.createElement("select");
-  secretDropdown.className =
-    "bg-neutral-800 text-neutral-300 border border-white/10 rounded px-2 py-0.5 text-xs outline-none hover:border-neutral-500 cursor-pointer";
-  secretDropdown.innerHTML = `<option value="">+ Insert Secret…</option>`;
-  void secretsApi.list().then((list) => {
-    for (const s of list) {
-      const opt = document.createElement("option");
-      opt.value = s.name;
-      opt.textContent = `{{secret.${s.name}}}`;
-      secretDropdown.append(opt);
-    }
-  });
-  secretDropdown.addEventListener("change", () => {
-    const val = secretDropdown.value;
-    if (!val) return;
-    const tag = `{{secret.${val}}}`;
+
+  // The secret list arrives after the modal opens; until then the insert
+  // control is absent rather than an empty menu.
+  function insertSecret(secretName: string): void {
+    const tag = `{{secret.${secretName}}}`;
     const start = area.selectionStart ?? area.value.length;
     const end = area.selectionEnd ?? area.value.length;
     area.value = area.value.slice(0, start) + tag + area.value.slice(end);
     area.selectionStart = area.selectionEnd = start + tag.length;
     area.focus();
-    secretDropdown.value = "";
     scheduleCheck();
+  }
+
+  void secretsApi.list().then((list) => {
+    if (list.length === 0) {
+      return;
+    }
+    const secretMenu = dropdown(
+      "",
+      list.map((secret) => ({ value: secret.name, label: `{{secret.${secret.name}}}` })),
+      (value) => {
+        if (value) {
+          insertSecret(value);
+        }
+        // Reset so choosing the same secret twice still reads as a fresh action.
+        secretMenu.setValue("");
+      },
+      "+ Insert secret…",
+    );
+    secretMenu.root.style.width = "10rem";
+    editorToolbar.append(secretMenu.root);
   });
-  editorToolbar.append(secretDropdown);
 
   const validation = el("div", { class: "tabular text-[11px] text-neutral-500" });
   validation.textContent = "checking…";
@@ -795,7 +1184,7 @@ function openStackEditor(deps: StackEditorDeps, prefill: StackEditorPrefill = {}
   const feedback = el("div", { class: "tabular text-[11px] text-neutral-500" });
   feedback.textContent = "runs docker compose -p <name> up -d";
 
-  const deployBtn = button("deploy", "text-emerald-400 hover:border-emerald-500");
+  const deployBtn = btn("deploy", undefined, "primary");
 
   // --- live YAML validation ---------------------------------------------
   // The same check the deploy runs (`docker compose config`), debounced while
@@ -874,18 +1263,17 @@ function openStackEditor(deps: StackEditorDeps, prefill: StackEditorPrefill = {}
     compose = area.value;
     scheduleCheck();
   });
-  const cancelBtn = button("cancel");
-  const actions = el("div", { class: "flex flex-wrap items-center gap-2" }, [
-    deployBtn,
-    cancelBtn,
-    feedback,
-  ]);
+  const cancelBtn = btn("cancel", () => close());
 
   function close(): void {
     modalHandle.close();
   }
 
-  cancelBtn.addEventListener("click", close);
+  const actions = el("div", { class: "flex flex-wrap items-center gap-2" }, [
+    deployBtn,
+    cancelBtn,
+    feedback,
+  ]);
 
   deployBtn.addEventListener("click", async () => {
     if (deps.busy()) {
@@ -918,10 +1306,10 @@ function openStackEditor(deps: StackEditorDeps, prefill: StackEditorPrefill = {}
 
   const hint = el("div", {
     class: "text-[10px] text-neutral-600",
-    text: "generated files include hardened defaults (no-new-privileges, 10m x 3 log rotation); pasted YAML is used verbatim",
+    text: "New files include hardened defaults (no-new-privileges, 10m × 3 log rotation); pasted YAML is used verbatim.",
   });
   modalHandle.body.append(
-    field("name", nameInput),
+    field("Name", nameInput, "The project name Docker uses for this stack."),
     editorToolbar,
     area,
     validation,

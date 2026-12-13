@@ -31,6 +31,7 @@ pub mod tasks;
 pub mod updates;
 pub mod users;
 pub mod virtualization;
+pub mod vpn_outbound;
 pub mod wireguard;
 pub mod ws;
 
@@ -243,6 +244,11 @@ pub fn router(state: AppState) -> Router {
             post(system_backup::import)
                 .layer(axum::extract::DefaultBodyLimit::max(100 * 1024 * 1024)),
         )
+        .route("/api/vpn/outbound", get(vpn_outbound::state))
+        .route("/api/vpn/outbound/config", post(vpn_outbound::save))
+        .route("/api/vpn/outbound/credentials", get(vpn_outbound::credential_status))
+        .route("/api/vpn/outbound/compose", get(vpn_outbound::compose))
+        .route("/api/vpn/outbound/endpoint", get(vpn_outbound::endpoint))
         .route("/api/wireguard", get(wireguard::state))
         .route("/api/wireguard/config", put(wireguard::save))
         .route("/api/wireguard/apply", post(wireguard::apply))
@@ -328,6 +334,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/virt/images/import",
             post(virtualization::image_import),
+        )
+        .route(
+            "/api/virt/images/upload",
+            post(virtualization::image_upload),
         )
         .route(
             "/api/virt/images/{name}",

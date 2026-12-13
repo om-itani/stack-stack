@@ -50,6 +50,7 @@ pub const DEFAULT_BACKUP_SECRETS_PATH: &str = "/etc/stack-stack/backup.secrets.j
 pub const DEFAULT_RESTIC_TIMEOUT_S: u64 = 7200;
 pub const DEFAULT_WG_PATH: &str = "/etc/stack-stack/wireguard.json";
 pub const DEFAULT_WG_SECRETS_PATH: &str = "/etc/stack-stack/wireguard.secrets.json";
+pub const DEFAULT_VPN_OUTBOUND_PATH: &str = "/etc/stack-stack/vpn-outbound.json";
 pub const DEFAULT_SMART_PATH: &str = "/etc/stack-stack/smart.json";
 pub const DEFAULT_DDNS_PATH: &str = "/etc/stack-stack/ddns.json";
 pub const DEFAULT_DDNS_SECRETS_PATH: &str = "/etc/stack-stack/ddns.secrets.json";
@@ -156,6 +157,8 @@ pub struct Config {
     pub wg_path: String,
     /// WireGuard server private key document (0600).
     pub wg_secrets_path: String,
+    /// Outbound VPN configuration (provider, countries, routed workloads).
+    pub vpn_outbound_path: String,
 
     /// SMART self-test schedule document.
     pub smart_path: String,
@@ -239,6 +242,7 @@ impl Default for Config {
             restic_timeout_s: DEFAULT_RESTIC_TIMEOUT_S,
             wg_path: DEFAULT_WG_PATH.to_string(),
             wg_secrets_path: DEFAULT_WG_SECRETS_PATH.to_string(),
+            vpn_outbound_path: DEFAULT_VPN_OUTBOUND_PATH.to_string(),
 
             smart_path: DEFAULT_SMART_PATH.to_string(),
             ddns_path: DEFAULT_DDNS_PATH.to_string(),

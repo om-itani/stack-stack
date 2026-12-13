@@ -9,7 +9,7 @@
 import { logsApi } from "../api";
 import type { LogEntry, LogsState } from "../api";
 import { showToast } from "../toast";
-import { button, debounce, el, emptyNote, field, select, textInput } from "../ui";
+import { btn, debounce, dropdown, el, emptyNote, field, pageHead, textInput } from "../ui";
 
 export interface PageHandle {
   root: HTMLElement;
@@ -82,34 +82,47 @@ export function createLogsPage(): PageHandle {
   const statusLine = el("span", { class: "tabular text-[11px] text-neutral-400" });
   const countBadge = el("span", { class: "tabular text-[11px] text-neutral-500" });
 
-  const unitSelect = el("select", {
-    class: "border border-white/10 bg-black/50 px-2 py-1 text-neutral-200 rounded max-w-64 font-sans text-xs focus:border-cyan-500",
-  }) as HTMLSelectElement;
-  unitSelect.append(el("option", { value: "", text: "All Units (Global)" }));
-  unitSelect.addEventListener("change", () => {
-    switchUnit(unitSelect.value);
-  });
+  // The unit list and severity list arrive from the server, so both pickers are
+  // rebuilt when it does. A native <select> could append options in place; the
+  // styled dropdown cannot, so it is swapped for a fresh one.
+  const unitHost = el("div");
+  const priorityHost = el("div");
 
-  const prioritySelect = select(
+  let unitOptions: { value: string; label: string }[] = [
+    { value: "", label: "All units (global)" },
+  ];
+  let priorityOptions: { value: string; label: string }[] = DEFAULT_PRIORITIES.map(
+    ([value, label]) => ({ value, label }),
+  );
+
+  const unitDropdown = dropdown("", unitOptions, (value) => switchUnit(value), "All units");
+  const priorityDropdown = dropdown(
     priority,
-    DEFAULT_PRIORITIES,
+    priorityOptions,
     (value) => {
       priority = value;
       if (follow) restartFollow();
       else void tail();
     },
+    "Any severity",
   );
-  prioritySelect.className = "border border-white/10 bg-black/50 px-2 py-1 text-neutral-200 rounded font-sans text-xs";
-
-  const linesSelect = select(
+  unitHost.append(unitDropdown.root);
+  priorityHost.append(priorityDropdown.root);
+  const linesDropdown = dropdown(
     String(lines),
-    [["100", "100 lines"], ["200", "200 lines"], ["500", "500 lines"], ["1000", "1000 lines"], ["2000", "2000 lines"]],
+    [
+      { value: "100", label: "100 lines" },
+      { value: "200", label: "200 lines" },
+      { value: "500", label: "500 lines" },
+      { value: "1000", label: "1000 lines" },
+      { value: "2000", label: "2000 lines" },
+    ],
     (value) => {
       lines = Number.parseInt(value, 10) || 200;
       void tail();
     },
+    "200 lines",
   );
-  linesSelect.className = "border border-white/10 bg-black/50 px-2 py-1 text-neutral-200 rounded font-sans text-xs";
 
   const debouncedRenderTable = debounce(renderTable, 100);
   const search = textInput("", (value) => {
@@ -117,34 +130,30 @@ export function createLogsPage(): PageHandle {
     debouncedRenderTable();
   }, { class: "w-44 text-xs font-sans", placeholder: "Filter messages…" });
 
-  const followButton = button("Follow Live", "px-3 py-1 font-sans text-xs font-semibold", () => {
+  const head = pageHead("Logs", "");
+  head.sub.append(statusLine, countBadge);
+
+  const followButton = btn("Follow live", () => {
     follow = !follow;
     if (follow) restartFollow();
     else stopFollow();
-  });
+  }, "primary");
 
-  const refreshButton = button("Refresh", "px-3 py-1 font-sans text-xs", () => void tail());
+  const refreshButton = btn("Refresh", () => void tail());
 
-  const autoScrollBtn = button(
-    "Auto-scroll: ON",
-    "px-2 py-1 font-sans text-[11px] text-neutral-400 hover:text-white border border-white/10",
-    () => {
-      autoScroll = !autoScroll;
-      autoScrollBtn.textContent = autoScroll ? "Auto-scroll: ON" : "Auto-scroll: OFF";
-      autoScrollBtn.className = autoScroll
-        ? "px-2 py-1 font-sans text-[11px] text-cyan-400 border border-cyan-500/30 bg-cyan-500/10"
-        : "px-2 py-1 font-sans text-[11px] text-neutral-400 hover:text-white border border-white/10";
-    },
-  );
-  autoScrollBtn.className = "px-2 py-1 font-sans text-[11px] text-cyan-400 border border-cyan-500/30 bg-cyan-500/10";
+  const autoScrollBtn = btn("Auto-scroll: on", () => {
+    autoScroll = !autoScroll;
+    autoScrollBtn.textContent = autoScroll ? "Auto-scroll: on" : "Auto-scroll: off";
+    autoScrollBtn.className = autoScroll ? "btn btn-sm" : "btn btn-sm btn-ghost";
+  }, "default", true);
 
-  const clearBtn = button("Clear View", "px-2 py-1 font-sans text-[11px] text-neutral-400 hover:text-white border border-white/10", () => {
+  const clearBtn = btn("Clear view", () => {
     entries = [];
     renderTable();
     showToast({ title: "View cleared", tone: "info" });
-  });
+  }, "default", true);
 
-  const copyBtn = button("Copy", "px-2 py-1 font-sans text-[11px] text-neutral-400 hover:text-white border border-white/10", () => {
+  const copyBtn = btn("Copy", () => {
     const text = entries
       .filter((e) => !unit || matchesUnit(e.unit, unit))
       .map((e) => `[${formatTime(e.ts_ms)}] [${e.unit}] [${LEVEL_LABEL[e.priority] ?? e.priority}] ${e.message}`)
@@ -154,24 +163,21 @@ export function createLogsPage(): PageHandle {
     }).catch(() => {
       showToast({ title: "Clipboard copy failed", tone: "error" });
     });
-  });
+  }, "default", true);
 
-  const header = el("div", { class: "panel flex flex-wrap items-center gap-2 px-3 py-2" }, [
-    el("span", { class: "text-neutral-200 font-semibold text-xs tracking-wider uppercase font-sans mr-1", text: "System Logs" }),
-    field("unit", unitSelect),
-    field("severity", prioritySelect),
-    field("lines", linesSelect),
-    field("filter", search),
-    refreshButton,
-    followButton,
-    autoScrollBtn,
-    clearBtn,
-    copyBtn,
-    el("div", { class: "ml-auto flex items-center gap-3" }, [statusLine, countBadge]),
+  head.actions.append(followButton, autoScrollBtn, clearBtn, copyBtn, refreshButton);
+
+  const filters = el("div", {
+    class: "flex flex-wrap items-end gap-3 border-b border-white/10 px-1 pb-2",
+  }, [
+    field("Unit", unitHost, "Which service's journal to read."),
+    field("Severity", priorityHost, "Show messages at this level or more urgent."),
+    field("Lines", linesDropdown.root, "How many recent lines to load."),
+    field("Filter", search, "Client-side search across the loaded lines."),
   ]);
 
   const quickPills = el("div", { class: "flex flex-wrap items-center gap-1.5 px-1 py-1" });
-  const pillLabel = el("span", { class: "text-[10px] font-semibold uppercase tracking-wider text-neutral-400 mr-1 font-sans", text: "Quick Presets:" });
+  const pillLabel = el("span", { class: "mr-1 font-sans text-[10px] font-semibold uppercase tracking-wider text-neutral-500", text: "Presets" });
   quickPills.append(pillLabel);
 
   const presets = [
@@ -184,35 +190,27 @@ export function createLogsPage(): PageHandle {
   const pillButtons: HTMLButtonElement[] = [];
   const updatePillStyles = () => {
     presets.forEach((p, idx) => {
-      const btn = pillButtons[idx];
-      if (btn) {
-        if (unit === p.unit) {
-          btn.className = "rounded-full border border-cyan-500/50 bg-cyan-500/20 px-2.5 py-0.5 text-[11px] font-medium text-cyan-300 transition-colors font-sans";
-        } else {
-          btn.className = "rounded-full border border-white/10 bg-white/5 px-2.5 py-0.5 text-[11px] text-neutral-400 hover:text-neutral-200 hover:bg-white/10 transition-colors font-sans";
-        }
+      const pill = pillButtons[idx];
+      if (pill) {
+        pill.className = unit === p.unit ? "btn btn-sm" : "btn btn-sm btn-ghost";
       }
     });
   };
 
   presets.forEach((p) => {
-    const btn = button(p.label, "", () => {
+    const pill = btn(p.label, () => {
       switchUnit(p.unit);
-    });
-    pillButtons.push(btn);
-    quickPills.append(btn);
+    }, "default", true);
+    pillButtons.push(pill);
+    quickPills.append(pill);
   });
   updatePillStyles();
 
   function switchUnit(newUnit: string): void {
     if (unit === newUnit && loaded) return;
     unit = newUnit;
-
-    // Ensure option exists in dropdown so it does not clear
-    if (unit && !Array.from(unitSelect.options).some((o) => o.value === unit)) {
-      unitSelect.append(el("option", { value: unit, text: unit }));
-    }
-    unitSelect.value = unit;
+    // Paint the picker immediately, even before the server list is rebuilt.
+    rebuildUnitDropdown();
     updatePillStyles();
 
     // Immediately isolate: clear old entries so user only sees the selected unit
@@ -229,30 +227,37 @@ export function createLogsPage(): PageHandle {
     else void tail();
   }
 
-  const tableHost = el("div", { class: "min-h-0 flex-1 overflow-auto rounded border border-white/5 bg-[#0a0d14] p-1 font-mono" });
+  const tableHost = el("div", {
+    class: "min-h-0 flex-1 overflow-auto rounded border border-white/5 bg-[#0a0d14] font-mono",
+  });
   const tableBody = el("tbody");
-  const table = el("table", { class: "w-full text-left text-[11px] border-collapse" });
+  // Deliberately not dataTable(): this table streams rows in from a WebSocket
+  // and pins its header while a long log scrolls. `.dtable`'s row padding would
+  // double the height of hundreds of lines, so the house look is matched by
+  // hand and the sticky head and incremental append are kept intact.
+  const table = el("table", { class: "w-full border-collapse text-left text-[11px]" });
   table.append(
-    el("thead", { class: "sticky top-0 bg-[#0d121c] border-b border-white/10 text-neutral-400 text-[10px] uppercase tracking-wider z-10" }, [
+    el("thead", {
+      class:
+        "sticky top-0 z-10 border-b border-white/10 bg-[#0d121c] text-[10px] uppercase tracking-wider text-neutral-500",
+    }, [
       el("tr", {}, [
-        el("th", { class: "px-2 py-1.5 w-24 text-neutral-500", text: "Time" }),
-        el("th", { class: "px-2 py-1.5 w-16 text-neutral-500", text: "Level" }),
-        el("th", { class: "px-2 py-1.5 w-48 text-neutral-500", text: "Unit / Source" }),
-        el("th", { class: "px-2 py-1.5 text-neutral-500", text: "Message" }),
+        el("th", { class: "w-24 px-2 py-1.5 font-semibold", text: "Time" }),
+        el("th", { class: "w-16 px-2 py-1.5 font-semibold", text: "Level" }),
+        el("th", { class: "w-48 px-2 py-1.5 font-semibold", text: "Unit / source" }),
+        el("th", { class: "px-2 py-1.5 font-semibold", text: "Message" }),
       ]),
     ]),
     tableBody,
   );
   tableHost.append(table);
 
-  root.append(header, quickPills, tableHost);
+  root.append(head.root, filters, quickPills, tableHost);
 
   function renderChrome(): void {
     statusLine.textContent = status + (follow ? " ·  live follow" : "");
-    followButton.textContent = follow ? "Stop Follow" : "Follow Live";
-    followButton.className = follow
-      ? "px-3 py-1 font-sans text-xs font-semibold rounded border border-rose-500/40 bg-rose-500/20 text-rose-300 hover:bg-rose-500/30"
-      : "px-3 py-1 font-sans text-xs font-semibold rounded border border-cyan-500/40 bg-cyan-500/20 text-cyan-300 hover:bg-cyan-500/30";
+    followButton.textContent = follow ? "Stop follow" : "Follow live";
+    followButton.className = follow ? "btn btn-danger" : "btn btn-primary";
     refreshButton.disabled = busy;
   }
 
@@ -284,24 +289,44 @@ export function createLogsPage(): PageHandle {
 
   function syncSelectors(): void {
     if (state && state.units.length > 0) {
-      const wanted = unit;
-      const currentOptions = Array.from(unitSelect.options).map((o) => o.value);
-      for (const info of state.units) {
-        if (!currentOptions.includes(info.unit)) {
-          const label = info.description ? `${info.unit} (${info.description})` : info.unit;
-          unitSelect.append(el("option", { value: info.unit, text: label }));
-        }
+      unitOptions = [
+        { value: "", label: "All units (global)" },
+        ...state.units.map((info) => ({
+          value: info.unit,
+          label: info.description ? `${info.unit} (${info.description})` : info.unit,
+        })),
+      ];
+      // A unit that came from a preset or a URL may not be in the server list
+      // yet; keep it selectable so the picker never silently clears.
+      if (unit && !unitOptions.some((option) => option.value === unit)) {
+        unitOptions.push({ value: unit, label: unit });
       }
-      unitSelect.value = wanted;
+      rebuildUnitDropdown();
     }
     if (state && state.priorities.length > 0) {
-      const current = priority;
-      prioritySelect.replaceChildren(el("option", { value: "", text: "any severity" }));
-      for (const [val, lbl] of state.priorities) {
-        prioritySelect.append(el("option", { value: val, text: lbl }));
+      priorityOptions = state.priorities.map(([value, label]) => ({ value, label }));
+      if (!priorityOptions.some((option) => option.value === "")) {
+        priorityOptions.unshift({ value: "", label: "Any severity" });
       }
-      prioritySelect.value = current;
+      const replacement = dropdown(priority, priorityOptions, (value) => {
+        priority = value;
+        if (follow) restartFollow();
+        else void tail();
+      }, "Any severity");
+      priorityHost.replaceChildren(replacement.root);
     }
+  }
+
+  /**
+   * Rebuild the unit picker around the current selection.
+   *
+   * The presets and the server's own unit list both change `unit` outside the
+   * picker, and the styled dropdown paints its label from the value it was
+   * built with — so it is swapped for a fresh one whenever the selection moves.
+   */
+  function rebuildUnitDropdown(): void {
+    const replacement = dropdown(unit, unitOptions, (value) => switchUnit(value), "All units");
+    unitHost.replaceChildren(replacement.root);
   }
 
   function renderLogRow(entry: LogEntry): HTMLElement {

@@ -10,11 +10,13 @@ use std::time::Duration;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, State};
+use axum::extract::{Multipart, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
+
+use tokio::io::AsyncWriteExt;
 
 use crate::containers::model::{ExecClientMessage, ExecServerMessage};
 use crate::error::ApiError;
@@ -196,6 +198,91 @@ pub async fn image_import(
         image: None,
         job_id: Some(job_id),
     }))
+}
+
+/// Upload an image file from the operator's computer into the image cache.
+///
+/// The existing `image_import` takes a path that already exists **on the host**,
+/// which is useless to anyone who just downloaded an ISO to their laptop. This
+/// streams the upload to a `.part` file, validates it with `qemu-img info` before
+/// accepting it, and only then moves it into place — so a half-uploaded or
+/// non-image file never appears in the list.
+pub async fn image_upload(
+    State(state): State<AppState>,
+    mut multipart: Multipart,
+) -> Result<Json<ImportResult>, ApiError> {
+    let images_dir = std::path::PathBuf::from(&state.config.images_dir);
+    tokio::fs::create_dir_all(&images_dir)
+        .await
+        .map_err(|err| ApiError::internal(format!("cannot create image dir: {err}")))?;
+
+    // One file per request; the UI uploads them one at a time so a failure has
+    // a single, nameable cause.
+    let field = multipart
+        .next_field()
+        .await
+        .map_err(|err| ApiError::bad_request(format!("malformed upload: {err}")))?
+        .ok_or_else(|| ApiError::bad_request("no file was uploaded"))?;
+
+    let raw_name = field
+        .file_name()
+        .map(str::to_string)
+        .ok_or_else(|| ApiError::bad_request("the upload has no file name"))?;
+    let name = crate::files::sanitize_filename(&raw_name)?;
+
+    let part = images_dir.join(format!(".{name}.part"));
+    let mut file = tokio::fs::File::create(&part)
+        .await
+        .map_err(|err| ApiError::internal(format!("cannot create {}: {err}", part.display())))?;
+
+    let mut field = field;
+    while let Some(chunk) = field
+        .chunk()
+        .await
+        .map_err(|err| ApiError::bad_request(format!("upload interrupted: {err}")))?
+    {
+        if let Err(err) = file.write_all(&chunk).await {
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err(ApiError::internal(format!("cannot write upload: {err}")));
+        }
+    }
+    file.flush()
+        .await
+        .map_err(|err| ApiError::internal(format!("cannot flush upload: {err}")))?;
+    file.sync_all()
+        .await
+        .map_err(|err| ApiError::internal(format!("cannot flush upload: {err}")))?;
+    drop(file);
+
+    let target = images_dir.join(&name);
+    let part_for_check = part.clone();
+    let target_for_move = target.clone();
+    let runner = state.virt.runner.clone();
+    let name_for_result = name.clone();
+
+    // Validation and the move happen off the async runtime: `qemu-img info` is a
+    // blocking process call and the file can be gigabytes.
+    let result = tokio::task::spawn_blocking(move || {
+        if let Err(err) = sources::validate_image(runner.as_ref(), &part_for_check) {
+            let _ = std::fs::remove_file(&part_for_check);
+            return Err(err);
+        }
+        if target_for_move.exists() {
+            let _ = std::fs::remove_file(&part_for_check);
+            return Err(ApiError::bad_request(format!(
+                "{name_for_result} is already in the image library; rename the file or delete the existing one"
+            )));
+        }
+        std::fs::rename(&part_for_check, &target_for_move).map_err(|err| {
+            ApiError::internal(format!("cannot move the upload into place: {err}"))
+        })?;
+        Ok(sources::result_for(&target_for_move, name_for_result))
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("upload task failed: {err}")))??;
+
+    state.audit("virt.image_upload", &result.name, &result.path);
+    Ok(Json(result))
 }
 
 /// Delete one cached image.

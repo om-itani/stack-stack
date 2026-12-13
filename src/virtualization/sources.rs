@@ -236,6 +236,11 @@ pub fn remove(images_dir: &Path, name: &str) -> Result<(), ApiError> {
 }
 
 /// Run `qemu-img info` and insist that it recognised the file.
+/// Check that a file is an image qemu can actually use.
+pub fn validate_image(runner: &dyn Runner, path: &Path) -> Result<(), ApiError> {
+    recognize(runner, path)
+}
+
 fn recognize(runner: &dyn Runner, path: &Path) -> Result<(), ApiError> {
     let output = runner
         .call(
@@ -255,7 +260,7 @@ fn recognize(runner: &dyn Runner, path: &Path) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn result_for(path: &Path, name: String) -> ImportResult {
+pub fn result_for(path: &Path, name: String) -> ImportResult {
     ImportResult {
         name,
         path: path.to_string_lossy().into_owned(),

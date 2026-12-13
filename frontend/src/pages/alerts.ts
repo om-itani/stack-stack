@@ -1,11 +1,15 @@
 /**
  * Alerts page.
  *
- * Two halves of one document: the notification providers (Discord, Slack,
- * generic webhook, email) a rule can target, and the rules themselves —
- * "if [metric] is [condition] [threshold] for [duration], send to [provider]".
- * The whole document is edited locally and saved in one `PUT`, mirroring the
- * other document-backed pages.
+ * Three independent lists in one document model: the notification providers
+ * (Discord, Slack, generic webhook, email) a rule can target, the rules
+ * themselves — "if [metric] is [condition] [threshold] for [duration], send to
+ * [provider]" — and the container health checks that restart a sick stack.
+ *
+ * The page is read-only by default: each list shows one summary line per
+ * record, and every create/edit happens in a wizard so the page never jumps
+ * under the user. The document is still held in a local draft and persisted in
+ * one `PUT` per half, exactly as before.
  */
 
 import { alertsApi, healthApi } from "../api";
@@ -19,7 +23,21 @@ import type {
   ProviderConfig,
   ProviderKind,
 } from "../api";
-import { badge, button, checkbox, el, emptyNote, field, numberInput, panel, select, textInput } from "../ui";
+import {
+  badge,
+  btn,
+  checkbox,
+  collapsible,
+  el,
+  field,
+  numberInput,
+  pageHead,
+  rowLine,
+  sectionList,
+  select,
+  textInput,
+  wizard,
+} from "../ui";
 
 export interface PageHandle {
   root: HTMLElement;
@@ -78,27 +96,32 @@ export function createAlertsPage(): PageHandle {
 
   let draft: AlertsState = { providers: [], rules: [], doc_error: null };
   let healthDraft: HealthState = { checks: [], doc_error: null };
-  const status = el("div", { class: "tabular text-[11px] text-neutral-500" });
 
-  const toolbar = el("section", { class: "panel flex flex-wrap items-center gap-3 px-3 py-2" });
-  toolbar.append(
-    el("span", { class: "panel-title text-[10px]", text: "alerting" }),
-    el("div", { class: "ml-auto" }),
-    status,
-  );
+  // --- shell -------------------------------------------------------------
+  const head = pageHead("Alerts", "");
+  const status = head.sub;
 
-  const providersHost = el("div", { class: "flex flex-col gap-2" });
-  const rulesHost = el("div", { class: "flex flex-col gap-2" });
-  const healthHost = el("div", { class: "flex flex-col gap-2" });
+  const saveBtn = btn("save changes", () => void save(), "primary");
+  const reloadBtn = btn("reload", () => void load(), "ghost");
+  head.actions.append(reloadBtn, saveBtn);
+
+  // One section per list. Each holds its own rows; the count lives in `.meta`.
+  const providersSec = collapsible("Notification providers", true);
+  const rulesSec = collapsible("Alert rules");
+  const healthSec = collapsible("Health checks");
+
+  const providersHost = providersSec.body;
+  const rulesHost = rulesSec.body;
+  const healthHost = healthSec.body;
 
   function setStatus(text: string, tone: "muted" | "ok" | "error" = "muted"): void {
     status.textContent = text;
     status.className =
       tone === "error"
-        ? "tabular text-[11px] text-rose-400"
+        ? "page-head-sub tabular text-rose-400"
         : tone === "ok"
-          ? "tabular text-[11px] text-emerald-400"
-          : "tabular text-[11px] text-neutral-500";
+          ? "page-head-sub tabular text-emerald-400"
+          : "page-head-sub tabular text-neutral-500";
   }
 
   async function load(): Promise<void> {
@@ -114,6 +137,8 @@ export function createAlertsPage(): PageHandle {
     }
   }
 
+  // The document model is unchanged: both halves are saved together, one PUT
+  // each, and the server's echo replaces the local draft.
   async function save(): Promise<void> {
     setStatus("saving…");
     try {
@@ -131,13 +156,7 @@ export function createAlertsPage(): PageHandle {
   }
 
   function render(): void {
-    if (draft.doc_error) {
-      providersHost.replaceChildren(
-        el("div", { class: "text-[11px] text-rose-400", text: draft.doc_error }),
-      );
-    } else {
-      renderProviders();
-    }
+    renderProviders();
     renderRules();
     renderHealth();
   }
@@ -148,90 +167,126 @@ export function createAlertsPage(): PageHandle {
 
   function renderProviders(): void {
     providersHost.replaceChildren();
-    const card = panel("notification providers");
-    card.body.className = "flex flex-col gap-2 px-3 py-2";
+    providersSec.meta.textContent =
+      draft.providers.length === 0 ? "none" : `${draft.providers.length} configured`;
 
-    if (draft.providers.length === 0) {
-      card.body.append(emptyNote("no providers configured yet"));
+    if (draft.doc_error) {
+      providersHost.append(el("div", { class: "text-[11px] text-rose-400", text: draft.doc_error }));
+      return;
     }
 
-    for (const provider of draft.providers) {
-      card.body.append(providerRow(provider));
-    }
+    const rows = draft.providers.map((provider) => {
+      const target = (provider.kind === "email" ? provider.to : provider.url) ?? "";
+      return rowLine({
+        name: provider.name || provider.id || "(unnamed)",
+        sub: kindLabel(provider.kind) + (target ? ` · ${target}` : ""),
+        tags: [provider.id, provider.enabled ? badge("enabled", "ok") : badge("disabled", "muted")],
+        actions: [
+          btn("edit", () => openProviderWizard(provider), "ghost", true),
+          btn("test", () => void testProvider(provider), "ghost", true),
+          btn("remove", () => {
+            draft.providers = draft.providers.filter((p) => p !== provider);
+            render();
+          }, "ghost", true),
+        ],
+      });
+    });
 
-    card.body.append(
-      button("add provider", "text-emerald-400 hover:border-emerald-500", () => {
-        draft.providers.push({
-          id: `provider-${draft.providers.length + 1}`,
-          name: "",
-          kind: "discord",
-          url: "",
-          to: null,
-          enabled: true,
-        });
-        renderProviders();
-      }),
+    providersHost.append(
+      sectionList(
+        rows,
+        "add provider",
+        () => openProviderWizard(null),
+        "No notification providers yet. Add one to send alerts somewhere.",
+      ),
     );
-    providersHost.append(card.root);
   }
 
-  function providerRow(provider: ProviderConfig): HTMLElement {
-    const wrap = el("div", { class: "flex flex-col gap-1 border border-white/5 px-2 py-2" });
-    const head = el("div", { class: "flex flex-wrap items-end gap-3" });
-    head.append(
-      field("id", textInput(provider.id, (value) => (provider.id = value.trim()))),
-      field("name", textInput(provider.name, (value) => (provider.name = value))),
-      field(
-        "kind",
-        select(provider.kind, PROVIDER_KINDS, (value) => {
-          provider.kind = value as ProviderKind;
-          renderProviders();
-        }),
-      ),
-      field("enabled", checkbox(provider.enabled, (value) => (provider.enabled = value))),
-    );
-    wrap.append(head);
+  function kindLabel(kind: ProviderKind): string {
+    return PROVIDER_KINDS.find(([value]) => value === kind)?.[1] ?? kind;
+  }
 
-    const isEmail = provider.kind === "email";
-    const targetLabel = isEmail ? "recipient" : "webhook url";
-    const targetValue = (isEmail ? provider.to : provider.url) ?? "";
-    const targetInput = textInput(targetValue, (value) => {
-      const trimmed = value.trim();
-      if (isEmail) {
-        provider.to = trimmed === "" ? null : trimmed;
-      } else {
-        provider.url = trimmed === "" ? null : trimmed;
-      }
-    });
-    wrap.append(field(targetLabel, targetInput));
+  /** The test endpoint reads the persisted document, so persist first. */
+  async function testProvider(provider: ProviderConfig): Promise<void> {
+    setStatus("saving and testing…");
+    try {
+      draft = await alertsApi.save({ providers: draft.providers, rules: draft.rules });
+      const result = await alertsApi.test(provider.id);
+      setStatus(result.detail, "ok");
+      render();
+    } catch (err) {
+      setStatus(errorText(err), "error");
+    }
+  }
 
-    const actions = el("div", { class: "flex items-center gap-2" });
-    const testBtn = button("test", "", async () => {
-      // The test endpoint reads the persisted document, so persist the draft
-      // first; otherwise an unsaved provider 404s and an edited one tests the
-      // old target.
-      testBtn.disabled = true;
-      setStatus("saving and testing…");
-      try {
-        draft = await alertsApi.save({ providers: draft.providers, rules: draft.rules });
-        const result = await alertsApi.test(provider.id);
-        setStatus(result.detail, "ok");
+  function openProviderWizard(existing: ProviderConfig | null): void {
+    const isNew = existing === null;
+    const draftProvider: ProviderConfig = isNew
+      ? { id: `provider-${draft.providers.length + 1}`, name: "", kind: "discord", url: "", to: null, enabled: true }
+      : { ...existing };
+
+    wizard(
+      isNew ? "Add notification provider" : "Edit notification provider",
+      [
+        {
+          title: "Where to send",
+          description:
+            "Pick the service that should receive alerts, then give this provider a short name you will recognise in a rule.",
+          render: (host) => {
+            host.append(
+              field("Service", select(draftProvider.kind, PROVIDER_KINDS, (value) => {
+                draftProvider.kind = value as ProviderKind;
+              })),
+              field("Name", textInput(draftProvider.name, (value) => { draftProvider.name = value; }, { placeholder: "Ops Discord" })),
+              field("Identifier", textInput(draftProvider.id, (value) => { draftProvider.id = value.trim(); }, { placeholder: "provider-1" }), "The internal id a rule refers to. Leave the default unless you have a reason."),
+            );
+          },
+          isValid: () => draftProvider.id.trim().length > 0,
+        },
+        {
+          title: "Destination",
+          description:
+            "Webhook services need a URL from their admin page. Email uses the host's local sendmail, so give it a recipient address instead.",
+          render: (host) => {
+            // This step is re-rendered whenever it is entered, so it reads the
+            // service chosen on the previous step directly.
+            const isEmail = draftProvider.kind === "email";
+            const value = (isEmail ? draftProvider.to : draftProvider.url) ?? "";
+            const targetInput = textInput(value, (input) => {
+              const trimmed = input.trim();
+              if (isEmail) {
+                draftProvider.to = trimmed === "" ? null : trimmed;
+              } else {
+                draftProvider.url = trimmed === "" ? null : trimmed;
+              }
+            }, { placeholder: isEmail ? "ops@example.com" : "https://hooks.example.com/…" });
+            host.append(
+              field(isEmail ? "Recipient" : "Webhook URL", targetInput),
+              el("p", {
+                class: "text-[11px] leading-relaxed text-neutral-500",
+                text: isEmail
+                  ? "Email goes through the host's local sendmail."
+                  : "Paste the webhook URL from the service's admin page.",
+              }),
+              checkbox(draftProvider.enabled, (value) => { draftProvider.enabled = value; }, "Enabled"),
+            );
+          },
+          isValid: () => {
+            const isEmail = draftProvider.kind === "email";
+            const target = (isEmail ? draftProvider.to : draftProvider.url) ?? "";
+            return target.trim().length > 0;
+          },
+        },
+      ],
+      () => {
+        if (isNew) {
+          draft.providers.push(draftProvider);
+        } else {
+          Object.assign(existing!, draftProvider);
+        }
         render();
-      } catch (err) {
-        setStatus(errorText(err), "error");
-      } finally {
-        testBtn.disabled = false;
-      }
-    });
-    actions.append(
-      testBtn,
-      button("remove", "text-rose-400 hover:border-rose-500", () => {
-        draft.providers = draft.providers.filter((p) => p !== provider);
-        render();
-      }),
+      },
     );
-    wrap.append(actions);
-    return wrap;
   }
 
   // -------------------------------------------------------------------------
@@ -240,20 +295,71 @@ export function createAlertsPage(): PageHandle {
 
   function renderRules(): void {
     rulesHost.replaceChildren();
-    const card = panel("alert rules");
-    card.body.className = "flex flex-col gap-2 px-3 py-2";
+    rulesSec.meta.textContent =
+      draft.rules.length === 0 ? "none" : `${draft.rules.length} configured`;
 
-    if (draft.rules.length === 0) {
-      card.body.append(emptyNote("no rules; alerts are idle"));
+    const rows = draft.rules.map((rule) => {
+      // Only container_status supports equality; coerce a stale condition back
+      // to a comparison when the metric is continuous. This ran on every render
+      // before the page became modal-first, so the saved document still gets
+      // corrected exactly as it used to.
+      const base = metricBase(rule.metric);
+      if (base !== "container_status" && (rule.condition === "==" || rule.condition === "!=")) {
+        rule.condition = ">";
+      }
+      const provider = draft.providers.find((p) => p.id === rule.action);
+      return rowLine({
+        name: rule.name || rule.id || "(unnamed)",
+        sub: describeRule(rule) + (provider ? ` → ${provider.name || provider.id}` : ""),
+        tags: [rule.id, rule.enabled ? badge("enabled", "ok") : badge("disabled", "muted")],
+        actions: [
+          btn("edit", () => openRuleWizard(rule), "ghost", true),
+          btn("remove", () => {
+            draft.rules = draft.rules.filter((r) => r !== rule);
+            render();
+          }, "ghost", true),
+        ],
+      });
+    });
+
+    // The rules list is meaningless until there is a provider to send through.
+    rulesHost.append(
+      sectionList(
+        rows,
+        "add rule",
+        () => {
+          if (draft.providers.length === 0) {
+            setStatus("add a notification provider first", "error");
+            providersSec.open();
+            return;
+          }
+          openRuleWizard(null);
+        },
+        "No alert rules yet. Add one to be told when a metric crosses a line.",
+      ),
+    );
+  }
+
+  function describeRule(rule: AlertRule): string {
+    const base = metricBase(rule.metric);
+    const target = metricTarget(rule.metric);
+    const metricLabel = METRICS.find(([value]) => value === base)?.[1] ?? base;
+    const condition = CONDITIONS.find(([value]) => value === rule.condition)?.[1] ?? rule.condition;
+    const scope = target ? ` (${target})` : "";
+    return `${metricLabel}${scope} ${condition} ${rule.threshold}`;
+  }
+
+  function openRuleWizard(existing: AlertRule | null): void {
+    const isNew = existing === null;
+    // A rule needs somewhere to send. Only creation is blocked — an existing
+    // rule whose provider was deleted must still be editable and removable.
+    if (isNew && draft.providers.length === 0) {
+      setStatus("add a notification provider first", "error");
+      providersSec.open();
+      return;
     }
-
-    for (const rule of draft.rules) {
-      card.body.append(ruleRow(rule));
-    }
-
-    card.body.append(
-      button("add rule", "text-emerald-400 hover:border-emerald-500", () => {
-        draft.rules.push({
+    const draftRule: AlertRule = isNew
+      ? {
           id: `rule-${draft.rules.length + 1}`,
           name: "",
           metric: "cpu_usage",
@@ -264,79 +370,109 @@ export function createAlertsPage(): PageHandle {
           enabled: true,
           cooldown_s: 3600,
           last_fired: null,
-        });
-        renderRules();
-      }),
-    );
-    rulesHost.append(card.root);
-  }
+        }
+      : { ...existing };
 
-  function ruleRow(rule: AlertRule): HTMLElement {
-    const wrap = el("div", { class: "flex flex-col gap-1 border border-white/5 px-2 py-2" });
-    const head = el("div", { class: "flex flex-wrap items-end gap-3" });
-    head.append(
-      field("id", textInput(rule.id, (value) => (rule.id = value.trim()))),
-      field("name", textInput(rule.name, (value) => (rule.name = value))),
-      field("enabled", checkbox(rule.enabled, (value) => (rule.enabled = value))),
-    );
-    wrap.append(head);
+    wizard(
+      isNew ? "Add alert rule" : "Edit alert rule",
+      [
+        {
+          title: "What to watch",
+          description: "Choose the measurement and the target, then say when it counts as a problem.",
+          render: (host) => {
+            // The condition and threshold depend on the measurement (only
+            // container_status supports equality), so they are repainted in
+            // place when the measurement changes rather than re-rendering the
+            // whole page — the wizard cannot rebuild its own step.
+            const rest = el("div", { class: "flex flex-col gap-3" });
 
-    const base = metricBase(rule.metric);
-    // Only container_status supports equality; coerce a stale condition back to
-    // a comparison when the metric is continuous.
-    if (base !== "container_status" && (rule.condition === "==" || rule.condition === "!=")) {
-      rule.condition = ">";
-    }
-    const conditionOptions = base === "container_status" ? CONDITIONS : CONTINUOUS_CONDITIONS;
-    const target = metricTarget(rule.metric);
-    const targetInput = textInput(target, (value) => {
-      rule.metric = value.trim() === "" ? base : `${base}:${value.trim()}`;
-    }, { placeholder: base === "disk_usage" ? "/mnt/data" : "nginx" });
+            function paintRest(): void {
+              const base = metricBase(draftRule.metric);
+              if (base !== "container_status" && (draftRule.condition === "==" || draftRule.condition === "!=")) {
+                draftRule.condition = ">";
+              }
+              const conditionOptions = base === "container_status" ? CONDITIONS : CONTINUOUS_CONDITIONS;
+              rest.replaceChildren();
+              if (needsTarget(base)) {
+                rest.append(
+                  field(
+                    base === "disk_usage" ? "Mount point" : "Container",
+                    textInput(metricTarget(draftRule.metric), (value) => {
+                      const trimmed = value.trim();
+                      draftRule.metric = trimmed === "" ? base : `${base}:${trimmed}`;
+                    }, { placeholder: base === "disk_usage" ? "/mnt/data" : "nginx" }),
+                  ),
+                );
+              }
+              rest.append(
+                field("Condition", select(draftRule.condition, conditionOptions, (value) => {
+                  draftRule.condition = value as AlertComparison;
+                })),
+                field(
+                  "Threshold",
+                  numberInput(draftRule.threshold, (value) => { draftRule.threshold = value; }),
+                  base === "container_status" ? "1 means running, 0 means stopped." : "The value the measurement must cross.",
+                ),
+              );
+            }
 
-    const secondRow = el("div", { class: "flex flex-wrap items-end gap-3" });
-    secondRow.append(
-      field(
-        "metric",
-        select(base, METRICS, (value) => {
-          rule.metric = needsTarget(value) && target ? `${value}:${target}` : value;
-          renderRules();
-        }),
-      ),
-    );
-    if (needsTarget(base)) {
-      secondRow.append(field("target", targetInput));
-    }
-    secondRow.append(
-      field("condition", select(rule.condition, conditionOptions, (value) => {
-        rule.condition = value as AlertComparison;
-      })),
-      field("threshold", numberInput(rule.threshold, (value) => (rule.threshold = value))),
-      field("for (seconds)", numberInput(rule.duration_s, (value) => (rule.duration_s = value))),
-      field("cooldown (s)", numberInput(rule.cooldown_s, (value) => (rule.cooldown_s = value))),
-    );
-
-    const actionOptions: [string, string][] = draft.providers.map((provider) => [
-      provider.id,
-      provider.name || provider.id,
-    ]);
-    secondRow.append(
-      field("send to", select(rule.action, actionOptions, (value) => (rule.action = value))),
-    );
-    wrap.append(secondRow);
-
-    const foot = el("div", { class: "flex items-center gap-2 text-[10px] text-neutral-600" });
-    if (rule.last_fired) {
-      foot.append(badge(`last fired ${new Date(rule.last_fired * 1000).toLocaleString()}`, "muted"));
-    }
-    foot.append(el("div", { class: "ml-auto" }));
-    foot.append(
-      button("remove", "text-rose-400 hover:border-rose-500", () => {
-        draft.rules = draft.rules.filter((r) => r !== rule);
+            host.append(
+              field("Measurement", select(metricBase(draftRule.metric), METRICS, (value) => {
+                const target = metricTarget(draftRule.metric);
+                draftRule.metric = needsTarget(value) && target ? `${value}:${target}` : value;
+                paintRest();
+              })),
+            );
+            paintRest();
+            host.append(rest);
+          },
+          isValid: () => {
+            const base = metricBase(draftRule.metric);
+            return !needsTarget(base) || metricTarget(draftRule.metric).trim().length > 0;
+          },
+        },
+        {
+          title: "When to fire",
+          description:
+            "A rule that fires on a single spike is noise. Wait for the condition to hold, then stay quiet for a while after it fires.",
+          render: (host) => {
+            host.append(
+              field("Must hold for (seconds)", numberInput(draftRule.duration_s, (value) => { draftRule.duration_s = value; }), "How long the condition has to persist before a notification is sent."),
+              field("Send at most every (seconds)", numberInput(draftRule.cooldown_s, (value) => { draftRule.cooldown_s = value; }), "Suppresses repeats while the problem is still ongoing."),
+            );
+          },
+          isValid: () => draftRule.duration_s > 0 && draftRule.cooldown_s >= 0,
+        },
+        {
+          title: "Name and delivery",
+          description: "Give the rule a name you will recognise, and choose which provider receives it.",
+          render: (host) => {
+            const actionOptions = draft.providers.map((provider) => ({
+              value: provider.id,
+              label: provider.name || provider.id,
+            }));
+            const sendTo = select(draftRule.action, actionOptions.map((o): [string, string] => [o.value, o.label]), (value) => {
+              draftRule.action = value;
+            });
+            host.append(
+              field("Name", textInput(draftRule.name, (value) => { draftRule.name = value; }, { placeholder: "High CPU" })),
+              field("Identifier", textInput(draftRule.id, (value) => { draftRule.id = value.trim(); }, { placeholder: "rule-1" })),
+              field("Send to", sendTo),
+              checkbox(draftRule.enabled, (value) => { draftRule.enabled = value; }, "Enabled"),
+            );
+          },
+          isValid: () => draftRule.id.trim().length > 0 && (draft.providers.length === 0 || draftRule.action.length > 0),
+        },
+      ],
+      () => {
+        if (isNew) {
+          draft.rules.push(draftRule);
+        } else {
+          Object.assign(existing!, draftRule);
+        }
         render();
-      }),
+      },
     );
-    wrap.append(foot);
-    return wrap;
   }
 
   // -------------------------------------------------------------------------
@@ -345,29 +481,46 @@ export function createAlertsPage(): PageHandle {
 
   function renderHealth(): void {
     healthHost.replaceChildren();
-    const card = panel("container health checks");
-    card.body.className = "flex flex-col gap-2 px-3 py-2";
+    healthSec.meta.textContent =
+      healthDraft.checks.length === 0 ? "none" : `${healthDraft.checks.length} configured`;
 
-    card.body.append(
-      el("div", {
-        class: "text-[11px] text-neutral-500",
-        text: "Probe a stack every 30 seconds. After the retry count is reached the stack is restarted through the job runner and a notification is raised; the cooldown prevents a restart loop.",
-      }),
-    );
     if (healthDraft.doc_error) {
-      card.body.append(
-        el("div", { class: "text-[11px] text-rose-400", text: healthDraft.doc_error }),
-      );
+      healthHost.append(el("div", { class: "text-[11px] text-rose-400", text: healthDraft.doc_error }));
     }
-    if (healthDraft.checks.length === 0) {
-      card.body.append(emptyNote("no health checks configured"));
-    }
-    for (const check of healthDraft.checks) {
-      card.body.append(healthRow(check));
-    }
-    card.body.append(
-      button("add health check", "text-emerald-400 hover:border-emerald-500", () => {
-        healthDraft.checks.push({
+
+    const rows = healthDraft.checks.map((check) => {
+      return rowLine({
+        name: check.stack || "(unnamed)",
+        sub:
+          `${check.kind === "http" ? "HTTP" : "TCP"} · ${check.target}` +
+          (check.last_restart ? ` · last restarted ${new Date(check.last_restart * 1000).toLocaleString()}` : ""),
+        tags: [
+          check.enabled ? badge("enabled", "ok") : badge("disabled", "muted"),
+        ],
+        actions: [
+          btn("edit", () => openHealthWizard(check), "ghost", true),
+          btn("remove", () => {
+            healthDraft.checks = healthDraft.checks.filter((c) => c !== check);
+            render();
+          }, "ghost", true),
+        ],
+      });
+    });
+
+    healthHost.append(
+      sectionList(
+        rows,
+        "add health check",
+        () => openHealthWizard(null),
+        "No health checks yet. Probe a stack and let it be restarted when it stops answering.",
+      ),
+    );
+  }
+
+  function openHealthWizard(existing: HealthCheck | null): void {
+    const isNew = existing === null;
+    const draftCheck: HealthCheck = isNew
+      ? {
           stack: "",
           enabled: true,
           kind: "http",
@@ -376,66 +529,69 @@ export function createAlertsPage(): PageHandle {
           retries: 3,
           cooldown_s: 300,
           last_restart: null,
-        });
-        renderHealth();
-      }),
+        }
+      : { ...existing };
+
+    wizard(
+      isNew ? "Add health check" : "Edit health check",
+      [
+        {
+          title: "What to probe",
+          description:
+            "The stack name is how the machine knows which stack to restart. HTTP checks a URL; TCP only checks that a port answers.",
+          render: (host) => {
+            // The target field's placeholder and label depend on the probe, so
+            // the rest of the step is repainted in place when it changes.
+            const rest = el("div", { class: "flex flex-col gap-3" });
+
+            function paintRest(): void {
+              rest.replaceChildren();
+              rest.append(
+                field("Target", textInput(draftCheck.target, (value) => { draftCheck.target = value.trim(); }, {
+                  placeholder: draftCheck.kind === "http" ? "http://10.0.0.5:8080/health" : "10.0.0.5:8080",
+                }), draftCheck.kind === "http" ? "A full http(s) URL that returns a healthy status." : "Host and port, for example 10.0.0.5:8080."),
+                checkbox(draftCheck.enabled, (value) => { draftCheck.enabled = value; }, "Enabled"),
+              );
+            }
+
+            host.append(
+              field("Stack", textInput(draftCheck.stack, (value) => { draftCheck.stack = value.trim(); }, { placeholder: "web" }), "The compose stack that gets restarted when this check fails."),
+              field("Probe", select(draftCheck.kind, [["http", "HTTP request"], ["tcp", "TCP connect"]], (value) => {
+                draftCheck.kind = value as ProbeKind;
+                paintRest();
+              })),
+            );
+            paintRest();
+            host.append(rest);
+          },
+          isValid: () => draftCheck.stack.trim().length > 0 && draftCheck.target.trim().length > 0,
+        },
+        {
+          title: "Timing and recovery",
+          description:
+            "Each stack is probed every 30 seconds. After the retry count is reached it is restarted and a notification is raised; the cooldown prevents a restart loop.",
+          render: (host) => {
+            host.append(
+              field("Timeout (seconds)", numberInput(draftCheck.timeout_s, (value) => { draftCheck.timeout_s = value; })),
+              field("Retries before restart", numberInput(draftCheck.retries, (value) => { draftCheck.retries = value; })),
+              field("Wait between restarts (seconds)", numberInput(draftCheck.cooldown_s, (value) => { draftCheck.cooldown_s = value; }), "How long to leave a restarted stack alone before acting again."),
+            );
+          },
+          isValid: () => draftCheck.timeout_s > 0 && draftCheck.retries > 0,
+        },
+      ],
+      () => {
+        if (isNew) {
+          healthDraft.checks.push(draftCheck);
+        } else {
+          Object.assign(existing!, draftCheck);
+        }
+        render();
+      },
     );
-    healthHost.append(card.root);
   }
 
-  function healthRow(check: HealthCheck): HTMLElement {
-    const wrap = el("div", { class: "flex flex-col gap-1 border border-white/5 px-2 py-2" });
-    const head = el("div", { class: "flex flex-wrap items-end gap-3" });
-    head.append(
-      field("stack", textInput(check.stack, (value) => (check.stack = value.trim()), {
-        placeholder: "web",
-      })),
-      field(
-        "probe",
-        select(check.kind, [["http", "HTTP"], ["tcp", "TCP connect"]], (value) => {
-          check.kind = value as ProbeKind;
-          renderHealth();
-        }),
-      ),
-      field(
-        "target",
-        textInput(check.target, (value) => (check.target = value.trim()), {
-          placeholder: check.kind === "http" ? "http://10.0.0.5:8080/health" : "10.0.0.5:8080",
-          class: "w-64",
-        }),
-      ),
-      field("enabled", checkbox(check.enabled, (value) => (check.enabled = value))),
-    );
-    wrap.append(head);
-
-    const second = el("div", { class: "flex flex-wrap items-end gap-3" });
-    second.append(
-      field("timeout (s)", numberInput(check.timeout_s, (value) => (check.timeout_s = value))),
-      field("retries", numberInput(check.retries, (value) => (check.retries = value))),
-      field("cooldown (s)", numberInput(check.cooldown_s, (value) => (check.cooldown_s = value))),
-    );
-    if (check.last_restart) {
-      second.append(
-        badge(`last restarted ${new Date(check.last_restart * 1000).toLocaleString()}`, "muted"),
-      );
-    }
-    second.append(el("div", { class: "ml-auto" }));
-    second.append(
-      button("remove", "text-rose-400 hover:border-rose-500", () => {
-        healthDraft.checks = healthDraft.checks.filter((c) => c !== check);
-        renderHealth();
-      }),
-    );
-    wrap.append(second);
-    return wrap;
-  }
-
-  const saveBtn = button("save", "text-emerald-400 hover:border-emerald-500", () => void save());
-  const reloadBtn = button("reload", "", () => void load());
-  toolbar.insertBefore(reloadBtn, status);
-  toolbar.insertBefore(saveBtn, status);
-
-  root.append(toolbar, providersHost, rulesHost, healthHost);
+  root.append(head.root, providersSec.root, rulesSec.root, healthSec.root);
 
   return { root, onShow: () => void load() };
 }

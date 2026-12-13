@@ -15,7 +15,7 @@ import type { Container, HistoryRange, HistoryPoint, PowerProfileStatus } from "
 import { Sparkline } from "../spark";
 import type { Telemetry } from "../telemetry";
 import type { Disk, Network, Smart, Snapshot } from "../telemetry";
-import { animateNumber, bytes, button, emptyNote, field, fill, must, openModal, percent, rate, textInput } from "../ui";
+import { animateNumber, btn, bytes, emptyNote, field, fill, must, openModal, pageHead, percent, rate, textInput } from "../ui";
 import { buildSmartPanel } from "./smartPanel";
 
 const EMERALD = "#34d399";
@@ -24,7 +24,10 @@ const SKY = "#38bdf8";
 interface CustomBookmark {
   id: string;
   name: string;
+  /** Where the tile links to. */
   url: string;
+  /** Optional endpoint to check reachability, when the app page is not a good probe. */
+  ping_url?: string;
   category?: string;
 }
 
@@ -59,6 +62,26 @@ function saveCustomBookmarks(bookmarks: CustomBookmark[]): void {
   localStorage.setItem("stack-stack:custom-bookmarks", JSON.stringify(bookmarks));
 }
 
+/*
+ * Services the operator has hidden from the grid.
+ *
+ * The grid lists every container that publishes a port, which includes things
+ * like a database sidecar that nobody wants a tile for. Rather than guess at a
+ * heuristic, each tile can be dismissed and the choice is remembered here.
+ */
+function loadHiddenServices(): Set<string> {
+  try {
+    const raw = localStorage.getItem("stack-stack:hidden-services");
+    return new Set<string>(raw ? JSON.parse(raw) : []);
+  } catch {
+    return new Set<string>();
+  }
+}
+
+function saveHiddenServices(hidden: Set<string>): void {
+  localStorage.setItem("stack-stack:hidden-services", JSON.stringify([...hidden]));
+}
+
 /** Live is 1 Hz; a range is the once-a-minute history, so the window is wider. */
 type Range = HistoryRange | "live";
 
@@ -73,12 +96,12 @@ const MARKUP = `
   <section class="panel col-span-full" data-ref="services-section">
     <div class="panel-title flex items-center justify-between gap-4 border-b border-white/5 px-3 py-1.5 text-[10px]">
       <div class="flex items-center gap-2">
-        <span class="font-semibold text-neutral-300">services & applications</span>
+        <span class="font-semibold text-neutral-300">Services &amp; applications</span>
         <span data-ref="services-count" class="rounded-full bg-emerald-500/10 border border-emerald-500/25 px-1.5 py-0.2 text-[10px] text-emerald-400">0 active</span>
       </div>
       <div class="flex items-center gap-2">
-        <input data-ref="services-filter" type="text" placeholder="filter..." class="h-5 w-24 rounded border border-white/10 bg-white/5 px-1.5 text-[10px] text-white placeholder-neutral-500 focus:w-36 focus:border-white/20 focus:outline-none transition-all duration-150"/>
-        <button data-ref="add-bookmark-btn" type="button" class="rounded border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] text-neutral-300 hover:border-emerald-500/40 hover:bg-emerald-500/10 hover:text-emerald-400 transition-colors">+ bookmark</button>
+        <input data-ref="services-filter" type="search" placeholder="filter…" class="h-5 w-24 rounded border border-white/10 bg-[#141722] px-1.5 text-[10px] text-neutral-200 placeholder-neutral-500 focus:w-36 focus:border-emerald-500/50 focus:outline-none transition-all duration-150"/>
+        <button data-ref="add-bookmark-btn" type="button" class="btn btn-sm">+ bookmark</button>
       </div>
     </div>
     <div data-ref="services-grid" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-6 gap-2 p-2.5"></div>
@@ -89,7 +112,7 @@ const MARKUP = `
 
   <section class="panel col-span-full">
     <div class="panel-title flex items-center justify-between gap-4 border-b border-white/5 px-3 py-1.5 text-[10px]">
-      <span>network</span>
+      <span>Network</span>
       <span class="flex items-center gap-1" data-ref="net-range"></span>
     </div>
     <div data-ref="nets"></div>
@@ -106,7 +129,7 @@ const MARKUP = `
 
   <section class="panel flex h-[140px] flex-col overflow-hidden">
     <div class="panel-title flex shrink-0 items-baseline justify-between gap-3 border-b border-white/5 px-3 py-1.5 text-[10px]">
-      <span>cpu</span>
+      <span>CPU</span>
       <span class="flex items-center gap-1" data-ref="cpu-range"></span>
       <span class="flex items-center gap-1 border-l border-white/10 pl-2" data-ref="cpu-power"></span>
       <span data-ref="cpu-model" class="truncate text-[10px] normal-case tracking-normal text-neutral-600"></span>
@@ -135,7 +158,7 @@ const MARKUP = `
   </section>
 
   <section class="panel flex h-[140px] flex-col overflow-hidden">
-    <div class="panel-title shrink-0 border-b border-white/5 px-3 py-1.5 text-[10px]">memory</div>
+    <div class="panel-title shrink-0 border-b border-white/5 px-3 py-1.5 text-[10px]">Memory</div>
     <div class="min-h-0 flex-1 px-3 py-1.5">
       <div class="flex items-baseline justify-between">
         <span data-ref="mem-used" class="tabular stat text-2xl leading-none">—</span>
@@ -152,12 +175,12 @@ const MARKUP = `
   </section>
 
   <section class="panel">
-    <div class="panel-title border-b border-white/5 px-3 py-1.5 text-[10px]">filesystems</div>
+    <div class="panel-title border-b border-white/5 px-3 py-1.5 text-[10px]">Filesystems</div>
     <div data-ref="disks"><div class="px-4 py-6 text-center text-neutral-500">reading mounted filesystems…</div></div>
   </section>
 
   <section class="panel">
-    <div class="panel-title border-b border-white/5 px-3 py-1.5 text-[10px]">smart</div>
+    <div class="panel-title border-b border-white/5 px-3 py-1.5 text-[10px]">SMART</div>
     <div data-ref="smart"><div class="px-4 py-6 text-center text-neutral-500">reading drive health…</div></div>
   </section>
 `;
@@ -170,8 +193,15 @@ export interface PageHandle {
 
 export function createSystemPage(telemetry: Telemetry): PageHandle {
   const root = document.createElement("div");
-  root.className = "grid grid-cols-1 gap-4 p-4 xl:grid-cols-2 2xl:grid-cols-3";
-  root.innerHTML = MARKUP;
+  root.className = "flex flex-col gap-4 p-4";
+
+  const head = pageHead("System", "CPU, memory, network and drive health, refreshed live");
+  root.append(head.root);
+
+  const grid = document.createElement("div");
+  grid.className = "grid grid-cols-1 gap-4 xl:grid-cols-2 2xl:grid-cols-3";
+  grid.innerHTML = MARKUP;
+  root.append(grid);
 
   const ref = <T extends Element>(name: string): T => must<T>(`[data-ref="${name}"]`, root);
 
@@ -395,7 +425,24 @@ export function createSystemPage(telemetry: Telemetry): PageHandle {
   const netRows = new Map<string, NetRow>();
   let netSignature = "";
 
-  function renderNetworks(networks: Network[]): void {
+  function renderNetworks(allNetworks: Network[]): void {
+    /*
+     * Only the ports that describe how this machine is really wired.
+     *
+     * The telemetry stream used to carry every interface in /proc/net/dev, so
+     * the panel drew a graph for each Docker bridge and each container veth
+     * pair. The backend now classifies interfaces, and anything virtual is
+     * dropped before it arrives; this second filter keeps the page honest if
+     * an older server still sends them.
+     */
+    const networks = allNetworks.filter((net) => {
+      if (net.kind === "virtual") return false;
+      const name = net.iface;
+      if (name.startsWith("veth") || name.startsWith("br-") || name.startsWith("lxcbr")) return false;
+      if (name === "docker0" || name === "virbr0") return false;
+      return true;
+    });
+
     const signature = networks
       .map((net) => net.iface)
       .sort()
@@ -675,13 +722,14 @@ export function createSystemPage(telemetry: Telemetry): PageHandle {
   });
 
   // SMART self-tests: a schedule + history card next to the live health badge.
-  root.append(buildSmartPanel());
+  grid.append(buildSmartPanel());
 
   // --- Services & Applications Launcher ----------------------------------
   const servicesCountEl = ref<HTMLElement>("services-count");
   const servicesFilterEl = ref<HTMLInputElement>("services-filter");
   const addBookmarkBtn = ref<HTMLButtonElement>("add-bookmark-btn");
   const servicesGridEl = ref<HTMLElement>("services-grid");
+  let hiddenServices = loadHiddenServices();
   const servicesEmptyEl = ref<HTMLElement>("services-empty");
 
   let containers: Container[] = [];
@@ -746,7 +794,9 @@ export function createSystemPage(telemetry: Telemetry): PageHandle {
         )
       : items;
 
-    servicesCountEl.textContent = `${items.filter((i) => i.running).length} active`;
+    servicesCountEl.textContent =
+      `${items.filter((i) => i.running).length} active` +
+      (hiddenServices.size ? ` · ${hiddenServices.size} hidden` : "");
 
     if (filtered.length === 0) {
       servicesGridEl.innerHTML = "";
@@ -794,21 +844,6 @@ export function createSystemPage(telemetry: Telemetry): PageHandle {
       const actionWrap = document.createElement("div");
       actionWrap.className = "flex items-center gap-1.5 shrink-0";
 
-      if (item.isCustom) {
-        const delBtn = document.createElement("button");
-        delBtn.type = "button";
-        delBtn.className = "text-neutral-500 hover:text-rose-400 text-xs transition-colors px-1";
-        delBtn.title = "Delete bookmark";
-        delBtn.textContent = "✕";
-        delBtn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          customBookmarks = customBookmarks.filter((b) => b.id !== item.id);
-          saveCustomBookmarks(customBookmarks);
-          renderServices();
-        });
-        actionWrap.append(delBtn);
-      }
-
       const openLink = document.createElement("a");
       openLink.href = item.url;
       openLink.target = "_blank";
@@ -820,6 +855,26 @@ export function createSystemPage(telemetry: Telemetry): PageHandle {
       actionWrap.append(openLink);
       bottom.append(portEl, actionWrap);
 
+      // One dismiss control per tile. A bookmark removes itself; a container is
+      // only hidden from the grid, since the container itself is managed
+      // elsewhere and hiding here just means "I don't want a tile for this".
+      if (item.isCustom) {
+        const remove = btn("×", () => {
+          customBookmarks = customBookmarks.filter((b) => b.id !== item.id);
+          saveCustomBookmarks(customBookmarks);
+          renderServices();
+        }, "ghost", true);
+        remove.title = "Remove this bookmark";
+        top.append(remove);
+      } else {
+        const hide = btn("×", () => {
+          hiddenServices.add(item.name);
+          saveHiddenServices(hiddenServices);
+          renderServices();
+        }, "ghost", true);
+        hide.title = "Hide this tile";
+        top.append(hide);
+      }
       card.append(top, bottom);
       servicesGridEl.append(card);
     }
@@ -833,6 +888,7 @@ export function createSystemPage(telemetry: Telemetry): PageHandle {
   addBookmarkBtn.addEventListener("click", () => {
     let name = "";
     let url = "";
+    let pingUrl = "";
     let category = "custom";
 
     const modal = openModal("Add Application Bookmark");
@@ -842,8 +898,9 @@ export function createSystemPage(telemetry: Telemetry): PageHandle {
     const nameInput = textInput("", (v) => (name = v), { placeholder: "e.g. Router Admin, Proxmox, Home Assistant" });
     const urlInput = textInput("", (v) => (url = v), { placeholder: "e.g. http://192.168.1.1:8080" });
     const catInput = textInput("", (v) => (category = v), { placeholder: "e.g. Network, Smart Home, Storage" });
+    const pingInput = textInput("", (v) => (pingUrl = v), { placeholder: "optional, defaults to the URL" });
 
-    const saveBtn = button("Add Bookmark", "border-emerald-700 text-emerald-300 hover:border-emerald-400", () => {
+    const saveBtn = btn("add bookmark", () => {
       errorEl.textContent = "";
       if (!name.trim()) {
         errorEl.textContent = "Please enter an application name.";
@@ -862,19 +919,22 @@ export function createSystemPage(telemetry: Telemetry): PageHandle {
         id: `bm-${Date.now()}`,
         name: name.trim(),
         url: formattedUrl,
+        ping_url: pingUrl.trim() || undefined,
         category: category.trim() || "custom",
       });
       saveCustomBookmarks(customBookmarks);
       renderServices();
       modal.close();
-    });
+    }, "primary");
 
-    const cancelBtn = button("Cancel", "", () => modal.close());
+    const cancelBtn = btn("cancel", () => modal.close());
 
     modal.body.append(
-      field("Name", nameInput),
-      field("URL", urlInput),
-      field("Category (optional)", catInput),
+      field("Name", nameInput, "What the tile is called."),
+      field("Link", urlInput, "Where the tile goes when clicked."),
+      field("Health check", pingInput,
+        "Optional address used to decide whether the service is up. Leave blank to check the link itself."),
+      field("Group", catInput, "A label to group tiles by, for example Network or Media."),
       errorEl,
     );
     const actions = document.createElement("div");

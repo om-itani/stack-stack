@@ -1,655 +1,1696 @@
 [
-    {
-        "id":  "jellyfin",
-        "name":  "Jellyfin",
-        "description":  "Free software media server for films, series, music and photos.",
-        "category":  "media",
-        "tags":  [
-                     "media"
-                 ],
-        "icon":  "🎬",
-        "web_port":  8096,
-        "ports":  [
-                      {
-                          "container":  8096,
-                          "host":  8096,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  jellyfin:\r\n    image: jellyfin/jellyfin:10.10.7\r\n    container_name: jellyfin\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=jellyfin\r\n    ports:\r\n      - \"8096:8096\"\r\n    volumes:\r\n      - jellyfin-config:/config\r\n      - jellyfin-cache:/cache\r\n      - /srv/media:/media:ro\r\nvolumes:\r\n  jellyfin-config:\r\n  jellyfin-cache:\r\n"
-    },
-    {
-        "id":  "sonarr",
-        "name":  "Sonarr",
-        "description":  "TV series PVR that downloads and manages episodes.",
-        "category":  "media",
-        "tags":  [
-                     "media"
-                 ],
-        "icon":  "📺",
-        "web_port":  8989,
-        "ports":  [
-                      {
-                          "container":  8989,
-                          "host":  8989,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  sonarr:\r\n    image: linuxserver/sonarr:4.0.14\r\n    container_name: sonarr\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=sonarr\r\n    ports:\r\n      - \"8989:8989\"\r\n    volumes:\r\n      - sonarr-config:/config\r\n      - /srv/media:/media\r\nvolumes:\r\n  sonarr-config:\r\n"
-    },
-    {
-        "id":  "radarr",
-        "name":  "Radarr",
-        "description":  "Movie collection manager that finds and grabs releases.",
-        "category":  "media",
-        "tags":  [
-                     "media"
-                 ],
-        "icon":  "🎥",
-        "web_port":  7878,
-        "ports":  [
-                      {
-                          "container":  7878,
-                          "host":  7878,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  radarr:\r\n    image: linuxserver/radarr:5.20.2\r\n    container_name: radarr\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=radarr\r\n    ports:\r\n      - \"7878:7878\"\r\n    volumes:\r\n      - radarr-config:/config\r\n      - /srv/media:/media\r\nvolumes:\r\n  radarr-config:\r\n"
-    },
-    {
-        "id":  "qbittorrent",
-        "name":  "qBittorrent",
-        "description":  "BitTorrent client with a web UI and queue management.",
-        "category":  "downloads",
-        "tags":  [
-                     "downloads"
-                 ],
-        "icon":  "⬇️",
-        "web_port":  8080,
-        "ports":  [
-                      {
-                          "container":  8080,
-                          "host":  8080,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  qbittorrent:\r\n    image: linuxserver/qbittorrent:5.0.4\r\n    container_name: qbittorrent\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=qbittorrent\r\n    ports:\r\n      - \"8080:8080\"\r\n    volumes:\r\n      - qb-config:/config\r\n      - /srv/downloads:/downloads\r\nvolumes:\r\n  qb-config:\r\n"
-    },
-    {
-        "id":  "paperless-ngx",
-        "name":  "Paperless-ngx",
-        "description":  "Document management: scan, index and archive paperwork.",
-        "category":  "productivity",
-        "tags":  [
-                     "productivity"
-                 ],
-        "icon":  "📄",
-        "web_port":  8000,
-        "ports":  [
-                      {
-                          "container":  8000,
-                          "host":  8000,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  paperless-ngx:\r\n    image: ghcr.io/paperless-ngx/paperless-ngx:2.16.0\r\n    container_name: paperless-ngx\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=paperless-ngx\r\n    environment:\r\n      - PAPERLESS_REDIS=redis://paperless-redis:6379\r\n    ports:\r\n      - \"8000:8000\"\r\n    volumes:\r\n      - paperless-data:/usr/src/paperless/data\r\n      - paperless-media:/usr/src/paperless/media\r\n      - /srv/docs:/consume\r\nvolumes:\r\n  paperless-data:\r\n  paperless-media:\r\n"
-    },
-    {
-        "id":  "adguard",
-        "name":  "AdGuard Home",
-        "description":  "Network-wide DNS ad and tracker blocking.",
-        "category":  "network",
-        "tags":  [
-                     "network"
-                 ],
-        "icon":  "🛡️",
-        "web_port":  3000,
-        "ports":  [
-                      {
-                          "container":  3000,
-                          "host":  3000,
-                          "protocol":  "tcp"
-                      },
-                      {
-                          "container":  53,
-                          "host":  53,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  adguardhome:\r\n    image: adguard/adguardhome:v0.107.59\r\n    container_name: adguardhome\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=adguard\r\n    ports:\r\n      - \"3000:3000\"\r\n      - \"53:53/tcp\"\r\n      - \"53:53/udp\"\r\n    volumes:\r\n      - adguard-work:/opt/adguardhome/work\r\n      - adguard-conf:/opt/adguardhome/conf\r\nvolumes:\r\n  adguard-work:\r\n  adguard-conf:\r\n"
-    },
-    {
-        "id":  "home-assistant",
-        "name":  "Home Assistant",
-        "description":  "Open-source home automation hub.",
-        "category":  "home-automation",
-        "tags":  [
-                     "home-automation"
-                 ],
-        "icon":  "🏠",
-        "web_port":  8123,
-        "ports":  [
-                      {
-                          "container":  8123,
-                          "host":  8123,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  homeassistant:\r\n    image: ghcr.io/home-assistant/home-assistant:2025.6.0\r\n    container_name: homeassistant\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=home-assistant\r\n    ports:\r\n      - \"8123:8123\"\r\n    volumes:\r\n      - ha-config:/config\r\nvolumes:\r\n  ha-config:\r\n"
-    },
-    {
-        "id":  "plex",
-        "name":  "Plex",
-        "description":  "Media server with clients, sharing and DVR.",
-        "category":  "media",
-        "tags":  [
-                     "media"
-                 ],
-        "icon":  "📀",
-        "web_port":  32400,
-        "ports":  [
-                      {
-                          "container":  32400,
-                          "host":  32400,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  plex:\r\n    image: linuxserver/plex:1.41.3\r\n    container_name: plex\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=plex\r\n    ports:\r\n      - \"32400:32400\"\r\n    volumes:\r\n      - plex-config:/config\r\n      - /srv/media:/media\r\nvolumes:\r\n  plex-config:\r\n"
-    },
-    {
-        "id":  "navidrome",
-        "name":  "Navidrome",
-        "description":  "Self-hosted music server with Subsonic support.",
-        "category":  "media",
-        "tags":  [
-                     "media"
-                 ],
-        "icon":  "🎵",
-        "web_port":  4533,
-        "ports":  [
-                      {
-                          "container":  4533,
-                          "host":  4533,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  navidrome:\r\n    image: deluan/navidrome:0.56.0\r\n    container_name: navidrome\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=navidrome\r\n    ports:\r\n      - \"4533:4533\"\r\n    volumes:\r\n      - navidrome-data:/data\r\n      - /srv/music:/music:ro\r\nvolumes:\r\n  navidrome-data:\r\n"
-    },
-    {
-        "id":  "audiobookshelf",
-        "name":  "Audiobookshelf",
-        "description":  "Audiobook and podcast server with progress sync.",
-        "category":  "media",
-        "tags":  [
-                     "media"
-                 ],
-        "icon":  "🎧",
-        "web_port":  13378,
-        "ports":  [
-                      {
-                          "container":  13378,
-                          "host":  13378,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  audiobookshelf:\r\n    image: ghcr.io/advplyr/audiobookshelf:2.18.0\r\n    container_name: audiobookshelf\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=audiobookshelf\r\n    ports:\r\n      - \"13378:13378\"\r\n    volumes:\r\n      - abs-config:/config\r\n      - abs-metadata:/metadata\r\n      - /srv/audiobooks:/audiobooks\r\n      - /srv/podcasts:/podcasts\r\nvolumes:\r\n  abs-config:\r\n  abs-metadata:\r\n"
-    },
-    {
-        "id":  "immich",
-        "name":  "Immich",
-        "description":  "Self-hosted photo and video backup with face search.",
-        "category":  "media",
-        "tags":  [
-                     "media"
-                 ],
-        "icon":  "📸",
-        "web_port":  2283,
-        "ports":  [
-                      {
-                          "container":  2283,
-                          "host":  2283,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  immich-server:\r\n    image: ghcr.io/immich-app/immich-server:v1.136.0\r\n    container_name: immich-server\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=immich\r\n    ports:\r\n      - \"2283:2283\"\r\n    volumes:\r\n      - immich-upload:/usr/src/app/upload\r\n      - /srv/photos:/usr/src/app/external\r\nvolumes:\r\n  immich-upload:\r\n"
-    },
-    {
-        "id":  "calibre-web",
-        "name":  "Calibre-Web",
-        "description":  "Ebook library with a reader and metadata editor.",
-        "category":  "media",
-        "tags":  [
-                     "media"
-                 ],
-        "icon":  "📚",
-        "web_port":  8083,
-        "ports":  [
-                      {
-                          "container":  8083,
-                          "host":  8083,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  calibre-web:\r\n    image: linuxserver/calibre-web:0.6.24\r\n    container_name: calibre-web\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=calibre-web\r\n    ports:\r\n      - \"8083:8083\"\r\n    volumes:\r\n      - calibre-config:/config\r\n      - /srv/books:/books\r\nvolumes:\r\n  calibre-config:\r\n"
-    },
-    {
-        "id":  "nextcloud",
-        "name":  "Nextcloud",
-        "description":  "File sync and sharing with calendars and contacts.",
-        "category":  "productivity",
-        "tags":  [
-                     "productivity"
-                 ],
-        "icon":  "☁️",
-        "web_port":  80,
-        "ports":  [
-                      {
-                          "container":  80,
-                          "host":  8081,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  nextcloud:\r\n    image: nextcloud:31.0.2-apache\r\n    container_name: nextcloud\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=nextcloud\r\n    ports:\r\n      - \"8081:80\"\r\n    volumes:\r\n      - nextcloud-html:/var/www/html\r\n      - /srv/nextcloud:/var/www/html/data\r\nvolumes:\r\n  nextcloud-html:\r\n"
-    },
-    {
-        "id":  "vikunja",
-        "name":  "Vikunja",
-        "description":  "Task and project manager with lists and Kanban.",
-        "category":  "productivity",
-        "tags":  [
-                     "productivity"
-                 ],
-        "icon":  "✅",
-        "web_port":  3456,
-        "ports":  [
-                      {
-                          "container":  3456,
-                          "host":  3456,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  vikunja:\r\n    image: vikunja/vikunja:0.24.6\r\n    container_name: vikunja\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=vikunja\r\n    ports:\r\n      - \"3456:3456\"\r\n    volumes:\r\n      - vikunja-files:/app/vikunja/files\r\nvolumes:\r\n  vikunja-files:\r\n"
-    },
-    {
-        "id":  "actual-budget",
-        "name":  "Actual Budget",
-        "description":  "Local-first personal budgeting and envelope tracking.",
-        "category":  "productivity",
-        "tags":  [
-                     "productivity"
-                 ],
-        "icon":  "💰",
-        "web_port":  5006,
-        "ports":  [
-                      {
-                          "container":  5006,
-                          "host":  5006,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  actual-budget:\r\n    image: actualbudget/actual-server:25.6.0\r\n    container_name: actual-budget\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=actual-budget\r\n    ports:\r\n      - \"5006:5006\"\r\n    volumes:\r\n      - actual-data:/data\r\nvolumes:\r\n  actual-data:\r\n"
-    },
-    {
-        "id":  "memos",
-        "name":  "Memos",
-        "description":  "Lightweight note-taking with markdown and tags.",
-        "category":  "productivity",
-        "tags":  [
-                     "productivity"
-                 ],
-        "icon":  "📝",
-        "web_port":  5230,
-        "ports":  [
-                      {
-                          "container":  5230,
-                          "host":  5230,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  memos:\r\n    image: neosmemo/memos:0.24.3\r\n    container_name: memos\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=memos\r\n    ports:\r\n      - \"5230:5230\"\r\n    volumes:\r\n      - memos-data:/var/opt/memos\r\nvolumes:\r\n  memos-data:\r\n"
-    },
-    {
-        "id":  "linkding",
-        "name":  "Linkding",
-        "description":  "Bookmark manager with tags and full-text search.",
-        "category":  "productivity",
-        "tags":  [
-                     "productivity"
-                 ],
-        "icon":  "🔖",
-        "web_port":  9090,
-        "ports":  [
-                      {
-                          "container":  9090,
-                          "host":  9090,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  linkding:\r\n    image: sissbruecker/linkding:1.42.0\r\n    container_name: linkding\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=linkding\r\n    ports:\r\n      - \"9090:9090\"\r\n    volumes:\r\n      - linkding-data:/etc/linkding/data\r\nvolumes:\r\n  linkding-data:\r\n"
-    },
-    {
-        "id":  "node-red",
-        "name":  "Node-RED",
-        "description":  "Flow-based wiring for devices, APIs and services.",
-        "category":  "home-automation",
-        "tags":  [
-                     "home-automation"
-                 ],
-        "icon":  "🔗",
-        "web_port":  1880,
-        "ports":  [
-                      {
-                          "container":  1880,
-                          "host":  1880,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  node-red:\r\n    image: nodered/node-red:4.1.3\r\n    container_name: node-red\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=node-red\r\n    ports:\r\n      - \"1880:1880\"\r\n    volumes:\r\n      - nodered-data:/data\r\nvolumes:\r\n  nodered-data:\r\n"
-    },
-    {
-        "id":  "zigbee2mqtt",
-        "name":  "Zigbee2MQTT",
-        "description":  "Zigbee gateway bridge without vendor cloud.",
-        "category":  "home-automation",
-        "tags":  [
-                     "home-automation"
-                 ],
-        "icon":  "📡",
-        "web_port":  8082,
-        "ports":  [
-                      {
-                          "container":  8082,
-                          "host":  8082,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  zigbee2mqtt:\r\n    image: koenkk/zigbee2mqtt:1.41.0\r\n    container_name: zigbee2mqtt\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=zigbee2mqtt\r\n    ports:\r\n      - \"8082:8082\"\r\n    volumes:\r\n      - z2m-data:/app/data\r\nvolumes:\r\n  z2m-data:\r\n"
-    },
-    {
-        "id":  "mosquitto",
-        "name":  "Mosquitto",
-        "description":  "Lightweight MQTT broker for sensors and automation.",
-        "category":  "home-automation",
-        "tags":  [
-                     "home-automation"
-                 ],
-        "icon":  "📨",
-        "ports":  [
-                      {
-                          "container":  1883,
-                          "host":  1883,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  mosquitto:\r\n    image: eclipse-mosquitto:2.0.20\r\n    container_name: mosquitto\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=mosquitto\r\n    ports:\r\n      - \"1883:1883\"\r\n    volumes:\r\n      - mosquitto-config:/mosquitto/config\r\n      - mosquitto-data:/mosquitto/data\r\nvolumes:\r\n  mosquitto-config:\r\n  mosquitto-data:\r\n"
-    },
-    {
-        "id":  "uptime-kuma",
-        "name":  "Uptime Kuma",
-        "description":  "Self-hosted uptime and latency monitoring with alerts.",
-        "category":  "monitoring",
-        "tags":  [
-                     "monitoring"
-                 ],
-        "icon":  "📈",
-        "web_port":  3001,
-        "ports":  [
-                      {
-                          "container":  3001,
-                          "host":  3001,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  uptime-kuma:\r\n    image: louislam/uptime-kuma:1.23.15\r\n    container_name: uptime-kuma\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=uptime-kuma\r\n    ports:\r\n      - \"3001:3001\"\r\n    volumes:\r\n      - uptime-kuma-data:/app/data\r\nvolumes:\r\n  uptime-kuma-data:\r\n"
-    },
-    {
-        "id":  "grafana",
-        "name":  "Grafana",
-        "description":  "Dashboards and graphs for metrics and logs.",
-        "category":  "monitoring",
-        "tags":  [
-                     "monitoring"
-                 ],
-        "icon":  "📊",
-        "web_port":  3000,
-        "ports":  [
-                      {
-                          "container":  3000,
-                          "host":  3002,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  grafana:\r\n    image: grafana/grafana:11.6.0\r\n    container_name: grafana\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=grafana\r\n    ports:\r\n      - \"3002:3000\"\r\n    volumes:\r\n      - grafana-data:/var/lib/grafana\r\nvolumes:\r\n  grafana-data:\r\n"
-    },
-    {
-        "id":  "prometheus",
-        "name":  "Prometheus",
-        "description":  "Metrics collection and alerting with PromQL.",
-        "category":  "monitoring",
-        "tags":  [
-                     "monitoring"
-                 ],
-        "icon":  "🔥",
-        "web_port":  9090,
-        "ports":  [
-                      {
-                          "container":  9090,
-                          "host":  9091,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  prometheus:\r\n    image: prom/prometheus:v3.4.1\r\n    container_name: prometheus\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=prometheus\r\n    ports:\r\n      - \"9091:9090\"\r\n    volumes:\r\n      - prometheus-data:/prometheus\r\nvolumes:\r\n  prometheus-data:\r\n"
-    },
-    {
-        "id":  "netdata",
-        "name":  "Netdata",
-        "description":  "Per-second system and application metrics.",
-        "category":  "monitoring",
-        "tags":  [
-                     "monitoring"
-                 ],
-        "icon":  "🩺",
-        "web_port":  19999,
-        "ports":  [
-                      {
-                          "container":  19999,
-                          "host":  19999,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  netdata:\r\n    image: netdata/netdata:v2.4.0\r\n    container_name: netdata\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=netdata\r\n    ports:\r\n      - \"19999:19999\"\r\n    volumes:\r\n      - netdata-lib:/etc/netdata\r\n      - netdata-cache:/var/cache/netdata\r\nvolumes:\r\n  netdata-lib:\r\n  netdata-cache:\r\n"
-    },
-    {
-        "id":  "dozzle",
-        "name":  "Dozzle",
-        "description":  "Live log viewer for Docker containers.",
-        "category":  "monitoring",
-        "tags":  [
-                     "monitoring"
-                 ],
-        "icon":  "📜",
-        "web_port":  8080,
-        "ports":  [
-                      {
-                          "container":  8080,
-                          "host":  8084,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  dozzle:\r\n    image: amir20/dozzle:v8.1.3\r\n    container_name: dozzle\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=dozzle\r\n    ports:\r\n      - \"8084:8080\"\r\n    volumes:\r\n      - dozzle-data:/data\r\nvolumes:\r\n  dozzle-data:\r\n"
-    },
-    {
-        "id":  "gitea",
-        "name":  "Gitea",
-        "description":  "Self-hosted Git service with pull requests and CI.",
-        "category":  "dev",
-        "tags":  [
-                     "dev"
-                 ],
-        "icon":  "🦊",
-        "web_port":  3000,
-        "ports":  [
-                      {
-                          "container":  3000,
-                          "host":  3003,
-                          "protocol":  "tcp"
-                      },
-                      {
-                          "container":  22,
-                          "host":  2222,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  gitea:\r\n    image: gitea/gitea:1.23.7\r\n    container_name: gitea\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=gitea\r\n    ports:\r\n      - \"3003:3000\"\r\n      - \"2222:22\"\r\n    volumes:\r\n      - gitea-data:/data\r\n      - /etc/timezone:/etc/timezone:ro\r\n      - /etc/localtime:/etc/localtime:ro\r\nvolumes:\r\n  gitea-data:\r\n"
-    },
-    {
-        "id":  "code-server",
-        "name":  "code-server",
-        "description":  "VS Code in the browser on this server.",
-        "category":  "dev",
-        "tags":  [
-                     "dev"
-                 ],
-        "icon":  "🧑‍💻",
-        "web_port":  8443,
-        "ports":  [
-                      {
-                          "container":  8443,
-                          "host":  8443,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  code-server:\r\n    image: linuxserver/code-server:4.96.4\r\n    container_name: code-server\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=code-server\r\n    ports:\r\n      - \"8443:8443\"\r\n    volumes:\r\n      - codeserver-config:/config\r\n      - /srv/projects:/config/workspace\r\nvolumes:\r\n  codeserver-config:\r\n"
-    },
-    {
-        "id":  "filebrowser",
-        "name":  "Filebrowser",
-        "description":  "Browse, edit and share files through a web UI.",
-        "category":  "files",
-        "tags":  [
-                     "files"
-                 ],
-        "icon":  "🗂️",
-        "web_port":  80,
-        "ports":  [
-                      {
-                          "container":  80,
-                          "host":  8085,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  filebrowser:\r\n    image: filebrowser/filebrowser:v2.32.3\r\n    container_name: filebrowser\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=filebrowser\r\n    ports:\r\n      - \"8085:80\"\r\n    volumes:\r\n      - filebrowser-data:/srv\r\n      - filebrowser-db:/database\r\nvolumes:\r\n  filebrowser-data:\r\n  filebrowser-db:\r\n"
-    },
-    {
-        "id":  "syncthing",
-        "name":  "Syncthing",
-        "description":  "Continuous peer-to-peer file synchronisation.",
-        "category":  "files",
-        "tags":  [
-                     "files"
-                 ],
-        "icon":  "🔄",
-        "web_port":  8384,
-        "ports":  [
-                      {
-                          "container":  8384,
-                          "host":  8384,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  syncthing:\r\n    image: syncthing/syncthing:1.29.7\r\n    container_name: syncthing\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=syncthing\r\n    ports:\r\n      - \"8384:8384\"\r\n    volumes:\r\n      - syncthing-config:/var/syncthing/config\r\n      - /srv/sync:/var/syncthing/data\r\nvolumes:\r\n  syncthing-config:\r\n"
-    },
-    {
-        "id":  "vaultwarden",
-        "name":  "Vaultwarden",
-        "description":  "Bitwarden-compatible password manager server.",
-        "category":  "security",
-        "tags":  [
-                     "security"
-                 ],
-        "icon":  "🔐",
-        "web_port":  80,
-        "ports":  [
-                      {
-                          "container":  80,
-                          "host":  8086,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  vaultwarden:\r\n    image: vaultwarden/server:1.33.2\r\n    container_name: vaultwarden\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=vaultwarden\r\n    ports:\r\n      - \"8086:80\"\r\n    volumes:\r\n      - vaultwarden-data:/data\r\nvolumes:\r\n  vaultwarden-data:\r\n"
-    },
-    {
-        "id":  "watchtower",
-        "name":  "Watchtower",
-        "description":  "Automatic container image updates with cleanup.",
-        "category":  "utilities",
-        "tags":  [
-                     "utilities"
-                 ],
-        "icon":  "👁️",
-        "ports":  [
-
-                  ],
-        "compose":  "services:\r\n  watchtower:\r\n    image: containrrr/watchtower:1.7.1\r\n    container_name: watchtower\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=watchtower\r\n"
-    },
-    {
-        "id":  "diun",
-        "name":  "Diun",
-        "description":  "Notifies when a new image tag is available.",
-        "category":  "utilities",
-        "tags":  [
-                     "utilities"
-                 ],
-        "icon":  "📣",
-        "ports":  [
-
-                  ],
-        "compose":  "services:\r\n  diun:\r\n    image: crazymax/diun:4.32.0\r\n    container_name: diun\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=diun\r\n    volumes:\r\n      - diun-data:/data\r\nvolumes:\r\n  diun-data:\r\n"
-    },
-    {
-        "id":  "it-tools",
-        "name":  "IT-Tools",
-        "description":  "Collection of developer and sysadmin utilities.",
-        "category":  "utilities",
-        "tags":  [
-                     "utilities"
-                 ],
-        "icon":  "🧰",
-        "web_port":  80,
-        "ports":  [
-                      {
-                          "container":  80,
-                          "host":  8087,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  it-tools:\r\n    image: corentinth/it-tools:2024.10.22-7ca5933\r\n    container_name: it-tools\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=it-tools\r\n    ports:\r\n      - \"8087:80\"\r\n"
-    },
-    {
-        "id":  "calagopus",
-        "name":  "Calagopus",
-        "description":  "High-performance game server management panel built in Rust for Minecraft, Rust, ARK, and Steam servers with full IPv4 and IPv6 dual-stack support.",
-        "category":  "utilities",
-        "tags":  [
-                     "utilities",
-                     "gaming",
-                     "minecraft",
-                     "gameservers"
-                 ],
-        "icon":  "🎮",
-        "web_port":  8000,
-        "ports":  [
-                      {
-                          "container":  8000,
-                          "host":  8000,
-                          "protocol":  "tcp"
-                      },
-                      {
-                          "container":  2022,
-                          "host":  2022,
-                          "protocol":  "tcp"
-                      }
-                  ],
-        "compose":  "services:\r\n  calagopus-db:\r\n    image: postgres:16-alpine\r\n    container_name: calagopus-db\r\n    restart: unless-stopped\r\n    environment:\r\n      POSTGRES_USER: calagopus\r\n      POSTGRES_PASSWORD: {{secret.CALAGOPUS_DB_PASSWORD:-calagopus_secret_pw}}\r\n      POSTGRES_DB: calagopus\r\n    volumes:\r\n      - calagopus-db-data:/var/lib/postgresql/data\r\n    networks:\r\n      - calagopus-net\r\n\r\n  calagopus-redis:\r\n    image: valkey/valkey:7-alpine\r\n    container_name: calagopus-redis\r\n    restart: unless-stopped\r\n    networks:\r\n      - calagopus-net\r\n\r\n  calagopus:\r\n    image: ghcr.io/calagopus/panel:aio\r\n    container_name: calagopus\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=calagopus\r\n    depends_on:\r\n      - calagopus-db\r\n      - calagopus-redis\r\n    environment:\r\n      TZ: UTC\r\n      DATABASE_URL: postgresql://calagopus:{{secret.CALAGOPUS_DB_PASSWORD:-calagopus_secret_pw}}@calagopus-db/calagopus\r\n      DATABASE_MIGRATE: \"true\"\r\n      REDIS_URL: redis://calagopus-redis:6379\r\n      PORT: 8000\r\n      APP_PRIMARY: \"true\"\r\n      APP_ENABLE_WINGS_PROXY: \"true\"\r\n      APP_ENCRYPTION_KEY: {{secret.CALAGOPUS_ENCRYPTION_KEY:-random_32_chars_encryption_key}}\r\n    ports:\r\n      - \"8000:8000\"\r\n      - \"2022:2022\"\r\n    volumes:\r\n      - calagopus-data:/var/lib/calagopus\r\n      - calagopus-logs:/var/log/calagopus\r\n      - calagopus-wings-data:/var/lib/calagopus-wings\r\n      - /var/run/docker.sock:/var/run/docker.sock\r\n      - /var/lib/docker/containers:/var/lib/docker/containers:ro\r\n    networks:\r\n      - calagopus-net\r\n\r\nvolumes:\r\n  calagopus-data:\r\n  calagopus-logs:\r\n  calagopus-wings-data:\r\n  calagopus-db-data:\r\n\r\nnetworks:\r\n  calagopus-net:\r\n    enable_ipv6: true\r\n    ipam:\r\n      config:\r\n        - subnet: 172.28.0.0/16\r\n        - subnet: fd00:ca1a:90::/64\r\n"
-    }
+  {
+    "id": "jellyfin",
+    "name": "Jellyfin",
+    "description": "Free software media server for films, series, music and photos.",
+    "category": "media",
+    "tags": [
+      "media"
+    ],
+    "icon": "🎬",
+    "web_port": 8096,
+    "ports": [
+      {
+        "container": 8096,
+        "host": 8096,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  jellyfin:\r\n    image: jellyfin/jellyfin:10.10.7\r\n    container_name: jellyfin\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=jellyfin\r\n    ports:\r\n      - \"8096:8096\"\r\n    volumes:\r\n      - jellyfin-config:/config\r\n      - jellyfin-cache:/cache\r\n      - /srv/media:/media:ro\r\nvolumes:\r\n  jellyfin-config:\r\n  jellyfin-cache:\r\n"
+  },
+  {
+    "id": "sonarr",
+    "name": "Sonarr",
+    "description": "TV series PVR that downloads and manages episodes.",
+    "category": "media",
+    "tags": [
+      "media"
+    ],
+    "icon": "📺",
+    "web_port": 8989,
+    "ports": [
+      {
+        "container": 8989,
+        "host": 8989,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  sonarr:\r\n    image: linuxserver/sonarr:4.0.14\r\n    container_name: sonarr\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=sonarr\r\n    ports:\r\n      - \"8989:8989\"\r\n    volumes:\r\n      - sonarr-config:/config\r\n      - /srv/media:/media\r\nvolumes:\r\n  sonarr-config:\r\n"
+  },
+  {
+    "id": "radarr",
+    "name": "Radarr",
+    "description": "Movie collection manager that finds and grabs releases.",
+    "category": "media",
+    "tags": [
+      "media"
+    ],
+    "icon": "🎥",
+    "web_port": 7878,
+    "ports": [
+      {
+        "container": 7878,
+        "host": 7878,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  radarr:\r\n    image: linuxserver/radarr:5.20.2\r\n    container_name: radarr\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=radarr\r\n    ports:\r\n      - \"7878:7878\"\r\n    volumes:\r\n      - radarr-config:/config\r\n      - /srv/media:/media\r\nvolumes:\r\n  radarr-config:\r\n"
+  },
+  {
+    "id": "qbittorrent",
+    "name": "qBittorrent",
+    "description": "BitTorrent client with a web UI and queue management.",
+    "category": "downloads",
+    "tags": [
+      "downloads"
+    ],
+    "icon": "⬇️",
+    "web_port": 8080,
+    "ports": [
+      {
+        "container": 8080,
+        "host": 8080,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  qbittorrent:\r\n    image: linuxserver/qbittorrent:5.0.4\r\n    container_name: qbittorrent\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=qbittorrent\r\n    ports:\r\n      - \"8080:8080\"\r\n    volumes:\r\n      - qb-config:/config\r\n      - /srv/downloads:/downloads\r\nvolumes:\r\n  qb-config:\r\n"
+  },
+  {
+    "id": "paperless-ngx",
+    "name": "Paperless-ngx",
+    "description": "Document management: scan, index and archive paperwork.",
+    "category": "productivity",
+    "tags": [
+      "productivity"
+    ],
+    "icon": "📄",
+    "web_port": 8000,
+    "ports": [
+      {
+        "container": 8000,
+        "host": 8000,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  paperless-ngx:\r\n    image: ghcr.io/paperless-ngx/paperless-ngx:2.16.0\r\n    container_name: paperless-ngx\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=paperless-ngx\r\n    environment:\r\n      - PAPERLESS_REDIS=redis://paperless-redis:6379\r\n    ports:\r\n      - \"8000:8000\"\r\n    volumes:\r\n      - paperless-data:/usr/src/paperless/data\r\n      - paperless-media:/usr/src/paperless/media\r\n      - /srv/docs:/consume\r\nvolumes:\r\n  paperless-data:\r\n  paperless-media:\r\n"
+  },
+  {
+    "id": "adguard",
+    "name": "AdGuard Home",
+    "description": "Network-wide DNS ad and tracker blocking.",
+    "category": "network",
+    "tags": [
+      "network"
+    ],
+    "icon": "🛡️",
+    "web_port": 3000,
+    "ports": [
+      {
+        "container": 3000,
+        "host": 3000,
+        "protocol": "tcp"
+      },
+      {
+        "container": 53,
+        "host": 53,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  adguardhome:\r\n    image: adguard/adguardhome:v0.107.59\r\n    container_name: adguardhome\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=adguard\r\n    ports:\r\n      - \"3000:3000\"\r\n      - \"53:53/tcp\"\r\n      - \"53:53/udp\"\r\n    volumes:\r\n      - adguard-work:/opt/adguardhome/work\r\n      - adguard-conf:/opt/adguardhome/conf\r\nvolumes:\r\n  adguard-work:\r\n  adguard-conf:\r\n"
+  },
+  {
+    "id": "home-assistant",
+    "name": "Home Assistant",
+    "description": "Open-source home automation hub.",
+    "category": "home-automation",
+    "tags": [
+      "home-automation"
+    ],
+    "icon": "🏠",
+    "web_port": 8123,
+    "ports": [
+      {
+        "container": 8123,
+        "host": 8123,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  homeassistant:\r\n    image: ghcr.io/home-assistant/home-assistant:2025.6.0\r\n    container_name: homeassistant\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=home-assistant\r\n    ports:\r\n      - \"8123:8123\"\r\n    volumes:\r\n      - ha-config:/config\r\nvolumes:\r\n  ha-config:\r\n"
+  },
+  {
+    "id": "plex",
+    "name": "Plex",
+    "description": "Media server with clients, sharing and DVR.",
+    "category": "media",
+    "tags": [
+      "media"
+    ],
+    "icon": "📀",
+    "web_port": 32400,
+    "ports": [
+      {
+        "container": 32400,
+        "host": 32400,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  plex:\r\n    image: linuxserver/plex:1.41.3\r\n    container_name: plex\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=plex\r\n    ports:\r\n      - \"32400:32400\"\r\n    volumes:\r\n      - plex-config:/config\r\n      - /srv/media:/media\r\nvolumes:\r\n  plex-config:\r\n"
+  },
+  {
+    "id": "navidrome",
+    "name": "Navidrome",
+    "description": "Self-hosted music server with Subsonic support.",
+    "category": "media",
+    "tags": [
+      "media"
+    ],
+    "icon": "🎵",
+    "web_port": 4533,
+    "ports": [
+      {
+        "container": 4533,
+        "host": 4533,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  navidrome:\r\n    image: deluan/navidrome:0.56.0\r\n    container_name: navidrome\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=navidrome\r\n    ports:\r\n      - \"4533:4533\"\r\n    volumes:\r\n      - navidrome-data:/data\r\n      - /srv/music:/music:ro\r\nvolumes:\r\n  navidrome-data:\r\n"
+  },
+  {
+    "id": "audiobookshelf",
+    "name": "Audiobookshelf",
+    "description": "Audiobook and podcast server with progress sync.",
+    "category": "media",
+    "tags": [
+      "media"
+    ],
+    "icon": "🎧",
+    "web_port": 13378,
+    "ports": [
+      {
+        "container": 13378,
+        "host": 13378,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  audiobookshelf:\r\n    image: ghcr.io/advplyr/audiobookshelf:2.18.0\r\n    container_name: audiobookshelf\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=audiobookshelf\r\n    ports:\r\n      - \"13378:13378\"\r\n    volumes:\r\n      - abs-config:/config\r\n      - abs-metadata:/metadata\r\n      - /srv/audiobooks:/audiobooks\r\n      - /srv/podcasts:/podcasts\r\nvolumes:\r\n  abs-config:\r\n  abs-metadata:\r\n"
+  },
+  {
+    "id": "immich",
+    "name": "Immich",
+    "description": "Self-hosted photo and video backup with face search.",
+    "category": "media",
+    "tags": [
+      "media"
+    ],
+    "icon": "📸",
+    "web_port": 2283,
+    "ports": [
+      {
+        "container": 2283,
+        "host": 2283,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  immich-server:\r\n    image: ghcr.io/immich-app/immich-server:v1.136.0\r\n    container_name: immich-server\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=immich\r\n    ports:\r\n      - \"2283:2283\"\r\n    volumes:\r\n      - immich-upload:/usr/src/app/upload\r\n      - /srv/photos:/usr/src/app/external\r\nvolumes:\r\n  immich-upload:\r\n"
+  },
+  {
+    "id": "calibre-web",
+    "name": "Calibre-Web",
+    "description": "Ebook library with a reader and metadata editor.",
+    "category": "media",
+    "tags": [
+      "media"
+    ],
+    "icon": "📚",
+    "web_port": 8083,
+    "ports": [
+      {
+        "container": 8083,
+        "host": 8083,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  calibre-web:\r\n    image: linuxserver/calibre-web:0.6.24\r\n    container_name: calibre-web\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=calibre-web\r\n    ports:\r\n      - \"8083:8083\"\r\n    volumes:\r\n      - calibre-config:/config\r\n      - /srv/books:/books\r\nvolumes:\r\n  calibre-config:\r\n"
+  },
+  {
+    "id": "nextcloud",
+    "name": "Nextcloud",
+    "description": "File sync and sharing with calendars and contacts.",
+    "category": "productivity",
+    "tags": [
+      "productivity"
+    ],
+    "icon": "☁️",
+    "web_port": 80,
+    "ports": [
+      {
+        "container": 80,
+        "host": 8081,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  nextcloud:\r\n    image: nextcloud:31.0.2-apache\r\n    container_name: nextcloud\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=nextcloud\r\n    ports:\r\n      - \"8081:80\"\r\n    volumes:\r\n      - nextcloud-html:/var/www/html\r\n      - /srv/nextcloud:/var/www/html/data\r\nvolumes:\r\n  nextcloud-html:\r\n"
+  },
+  {
+    "id": "vikunja",
+    "name": "Vikunja",
+    "description": "Task and project manager with lists and Kanban.",
+    "category": "productivity",
+    "tags": [
+      "productivity"
+    ],
+    "icon": "✅",
+    "web_port": 3456,
+    "ports": [
+      {
+        "container": 3456,
+        "host": 3456,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  vikunja:\r\n    image: vikunja/vikunja:0.24.6\r\n    container_name: vikunja\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=vikunja\r\n    ports:\r\n      - \"3456:3456\"\r\n    volumes:\r\n      - vikunja-files:/app/vikunja/files\r\nvolumes:\r\n  vikunja-files:\r\n"
+  },
+  {
+    "id": "actual-budget",
+    "name": "Actual Budget",
+    "description": "Local-first personal budgeting and envelope tracking.",
+    "category": "productivity",
+    "tags": [
+      "productivity"
+    ],
+    "icon": "💰",
+    "web_port": 5006,
+    "ports": [
+      {
+        "container": 5006,
+        "host": 5006,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  actual-budget:\r\n    image: actualbudget/actual-server:25.6.0\r\n    container_name: actual-budget\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=actual-budget\r\n    ports:\r\n      - \"5006:5006\"\r\n    volumes:\r\n      - actual-data:/data\r\nvolumes:\r\n  actual-data:\r\n"
+  },
+  {
+    "id": "memos",
+    "name": "Memos",
+    "description": "Lightweight note-taking with markdown and tags.",
+    "category": "productivity",
+    "tags": [
+      "productivity"
+    ],
+    "icon": "📝",
+    "web_port": 5230,
+    "ports": [
+      {
+        "container": 5230,
+        "host": 5230,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  memos:\r\n    image: neosmemo/memos:0.24.3\r\n    container_name: memos\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=memos\r\n    ports:\r\n      - \"5230:5230\"\r\n    volumes:\r\n      - memos-data:/var/opt/memos\r\nvolumes:\r\n  memos-data:\r\n"
+  },
+  {
+    "id": "linkding",
+    "name": "Linkding",
+    "description": "Bookmark manager with tags and full-text search.",
+    "category": "productivity",
+    "tags": [
+      "productivity"
+    ],
+    "icon": "🔖",
+    "web_port": 9090,
+    "ports": [
+      {
+        "container": 9090,
+        "host": 9090,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  linkding:\r\n    image: sissbruecker/linkding:1.42.0\r\n    container_name: linkding\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=linkding\r\n    ports:\r\n      - \"9090:9090\"\r\n    volumes:\r\n      - linkding-data:/etc/linkding/data\r\nvolumes:\r\n  linkding-data:\r\n"
+  },
+  {
+    "id": "node-red",
+    "name": "Node-RED",
+    "description": "Flow-based wiring for devices, APIs and services.",
+    "category": "home-automation",
+    "tags": [
+      "home-automation"
+    ],
+    "icon": "🔗",
+    "web_port": 1880,
+    "ports": [
+      {
+        "container": 1880,
+        "host": 1880,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  node-red:\r\n    image: nodered/node-red:4.1.3\r\n    container_name: node-red\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=node-red\r\n    ports:\r\n      - \"1880:1880\"\r\n    volumes:\r\n      - nodered-data:/data\r\nvolumes:\r\n  nodered-data:\r\n"
+  },
+  {
+    "id": "zigbee2mqtt",
+    "name": "Zigbee2MQTT",
+    "description": "Zigbee gateway bridge without vendor cloud.",
+    "category": "home-automation",
+    "tags": [
+      "home-automation"
+    ],
+    "icon": "📡",
+    "web_port": 8082,
+    "ports": [
+      {
+        "container": 8082,
+        "host": 8082,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  zigbee2mqtt:\r\n    image: koenkk/zigbee2mqtt:1.41.0\r\n    container_name: zigbee2mqtt\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=zigbee2mqtt\r\n    ports:\r\n      - \"8082:8082\"\r\n    volumes:\r\n      - z2m-data:/app/data\r\nvolumes:\r\n  z2m-data:\r\n"
+  },
+  {
+    "id": "mosquitto",
+    "name": "Mosquitto",
+    "description": "Lightweight MQTT broker for sensors and automation.",
+    "category": "home-automation",
+    "tags": [
+      "home-automation"
+    ],
+    "icon": "📨",
+    "ports": [
+      {
+        "container": 1883,
+        "host": 1883,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  mosquitto:\r\n    image: eclipse-mosquitto:2.0.20\r\n    container_name: mosquitto\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=mosquitto\r\n    ports:\r\n      - \"1883:1883\"\r\n    volumes:\r\n      - mosquitto-config:/mosquitto/config\r\n      - mosquitto-data:/mosquitto/data\r\nvolumes:\r\n  mosquitto-config:\r\n  mosquitto-data:\r\n"
+  },
+  {
+    "id": "uptime-kuma",
+    "name": "Uptime Kuma",
+    "description": "Self-hosted uptime and latency monitoring with alerts.",
+    "category": "monitoring",
+    "tags": [
+      "monitoring"
+    ],
+    "icon": "📈",
+    "web_port": 3001,
+    "ports": [
+      {
+        "container": 3001,
+        "host": 3001,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  uptime-kuma:\r\n    image: louislam/uptime-kuma:1.23.15\r\n    container_name: uptime-kuma\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=uptime-kuma\r\n    ports:\r\n      - \"3001:3001\"\r\n    volumes:\r\n      - uptime-kuma-data:/app/data\r\nvolumes:\r\n  uptime-kuma-data:\r\n"
+  },
+  {
+    "id": "grafana",
+    "name": "Grafana",
+    "description": "Dashboards and graphs for metrics and logs.",
+    "category": "monitoring",
+    "tags": [
+      "monitoring"
+    ],
+    "icon": "📊",
+    "web_port": 3000,
+    "ports": [
+      {
+        "container": 3000,
+        "host": 3002,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  grafana:\r\n    image: grafana/grafana:11.6.0\r\n    container_name: grafana\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=grafana\r\n    ports:\r\n      - \"3002:3000\"\r\n    volumes:\r\n      - grafana-data:/var/lib/grafana\r\nvolumes:\r\n  grafana-data:\r\n"
+  },
+  {
+    "id": "prometheus",
+    "name": "Prometheus",
+    "description": "Metrics collection and alerting with PromQL.",
+    "category": "monitoring",
+    "tags": [
+      "monitoring"
+    ],
+    "icon": "🔥",
+    "web_port": 9090,
+    "ports": [
+      {
+        "container": 9090,
+        "host": 9091,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  prometheus:\r\n    image: prom/prometheus:v3.4.1\r\n    container_name: prometheus\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=prometheus\r\n    ports:\r\n      - \"9091:9090\"\r\n    volumes:\r\n      - prometheus-data:/prometheus\r\nvolumes:\r\n  prometheus-data:\r\n"
+  },
+  {
+    "id": "netdata",
+    "name": "Netdata",
+    "description": "Per-second system and application metrics.",
+    "category": "monitoring",
+    "tags": [
+      "monitoring"
+    ],
+    "icon": "🩺",
+    "web_port": 19999,
+    "ports": [
+      {
+        "container": 19999,
+        "host": 19999,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  netdata:\r\n    image: netdata/netdata:v2.4.0\r\n    container_name: netdata\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=netdata\r\n    ports:\r\n      - \"19999:19999\"\r\n    volumes:\r\n      - netdata-lib:/etc/netdata\r\n      - netdata-cache:/var/cache/netdata\r\nvolumes:\r\n  netdata-lib:\r\n  netdata-cache:\r\n"
+  },
+  {
+    "id": "dozzle",
+    "name": "Dozzle",
+    "description": "Live log viewer for Docker containers.",
+    "category": "monitoring",
+    "tags": [
+      "monitoring"
+    ],
+    "icon": "📜",
+    "web_port": 8080,
+    "ports": [
+      {
+        "container": 8080,
+        "host": 8084,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  dozzle:\r\n    image: amir20/dozzle:v8.1.3\r\n    container_name: dozzle\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=dozzle\r\n    ports:\r\n      - \"8084:8080\"\r\n    volumes:\r\n      - dozzle-data:/data\r\nvolumes:\r\n  dozzle-data:\r\n"
+  },
+  {
+    "id": "gitea",
+    "name": "Gitea",
+    "description": "Self-hosted Git service with pull requests and CI.",
+    "category": "dev",
+    "tags": [
+      "dev"
+    ],
+    "icon": "🦊",
+    "web_port": 3000,
+    "ports": [
+      {
+        "container": 3000,
+        "host": 3003,
+        "protocol": "tcp"
+      },
+      {
+        "container": 22,
+        "host": 2222,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  gitea:\r\n    image: gitea/gitea:1.23.7\r\n    container_name: gitea\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=gitea\r\n    ports:\r\n      - \"3003:3000\"\r\n      - \"2222:22\"\r\n    volumes:\r\n      - gitea-data:/data\r\n      - /etc/timezone:/etc/timezone:ro\r\n      - /etc/localtime:/etc/localtime:ro\r\nvolumes:\r\n  gitea-data:\r\n"
+  },
+  {
+    "id": "code-server",
+    "name": "code-server",
+    "description": "VS Code in the browser on this server.",
+    "category": "dev",
+    "tags": [
+      "dev"
+    ],
+    "icon": "🧑‍💻",
+    "web_port": 8443,
+    "ports": [
+      {
+        "container": 8443,
+        "host": 8443,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  code-server:\r\n    image: linuxserver/code-server:4.96.4\r\n    container_name: code-server\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=code-server\r\n    ports:\r\n      - \"8443:8443\"\r\n    volumes:\r\n      - codeserver-config:/config\r\n      - /srv/projects:/config/workspace\r\nvolumes:\r\n  codeserver-config:\r\n"
+  },
+  {
+    "id": "filebrowser",
+    "name": "Filebrowser",
+    "description": "Browse, edit and share files through a web UI.",
+    "category": "files",
+    "tags": [
+      "files"
+    ],
+    "icon": "🗂️",
+    "web_port": 80,
+    "ports": [
+      {
+        "container": 80,
+        "host": 8085,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  filebrowser:\r\n    image: filebrowser/filebrowser:v2.32.3\r\n    container_name: filebrowser\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=filebrowser\r\n    ports:\r\n      - \"8085:80\"\r\n    volumes:\r\n      - filebrowser-data:/srv\r\n      - filebrowser-db:/database\r\nvolumes:\r\n  filebrowser-data:\r\n  filebrowser-db:\r\n"
+  },
+  {
+    "id": "syncthing",
+    "name": "Syncthing",
+    "description": "Continuous peer-to-peer file synchronisation.",
+    "category": "files",
+    "tags": [
+      "files"
+    ],
+    "icon": "🔄",
+    "web_port": 8384,
+    "ports": [
+      {
+        "container": 8384,
+        "host": 8384,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  syncthing:\r\n    image: syncthing/syncthing:1.29.7\r\n    container_name: syncthing\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=syncthing\r\n    ports:\r\n      - \"8384:8384\"\r\n    volumes:\r\n      - syncthing-config:/var/syncthing/config\r\n      - /srv/sync:/var/syncthing/data\r\nvolumes:\r\n  syncthing-config:\r\n"
+  },
+  {
+    "id": "vaultwarden",
+    "name": "Vaultwarden",
+    "description": "Bitwarden-compatible password manager server.",
+    "category": "security",
+    "tags": [
+      "security"
+    ],
+    "icon": "🔐",
+    "web_port": 80,
+    "ports": [
+      {
+        "container": 80,
+        "host": 8086,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  vaultwarden:\r\n    image: vaultwarden/server:1.33.2\r\n    container_name: vaultwarden\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=vaultwarden\r\n    ports:\r\n      - \"8086:80\"\r\n    volumes:\r\n      - vaultwarden-data:/data\r\nvolumes:\r\n  vaultwarden-data:\r\n"
+  },
+  {
+    "id": "watchtower",
+    "name": "Watchtower",
+    "description": "Automatic container image updates with cleanup.",
+    "category": "utilities",
+    "tags": [
+      "utilities"
+    ],
+    "icon": "👁️",
+    "ports": [],
+    "compose": "services:\r\n  watchtower:\r\n    image: containrrr/watchtower:1.7.1\r\n    container_name: watchtower\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=watchtower\r\n"
+  },
+  {
+    "id": "diun",
+    "name": "Diun",
+    "description": "Notifies when a new image tag is available.",
+    "category": "utilities",
+    "tags": [
+      "utilities"
+    ],
+    "icon": "📣",
+    "ports": [],
+    "compose": "services:\r\n  diun:\r\n    image: crazymax/diun:4.32.0\r\n    container_name: diun\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=diun\r\n    volumes:\r\n      - diun-data:/data\r\nvolumes:\r\n  diun-data:\r\n"
+  },
+  {
+    "id": "it-tools",
+    "name": "IT-Tools",
+    "description": "Collection of developer and sysadmin utilities.",
+    "category": "utilities",
+    "tags": [
+      "utilities"
+    ],
+    "icon": "🧰",
+    "web_port": 80,
+    "ports": [
+      {
+        "container": 80,
+        "host": 8087,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  it-tools:\r\n    image: corentinth/it-tools:2024.10.22-7ca5933\r\n    container_name: it-tools\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=it-tools\r\n    ports:\r\n      - \"8087:80\"\r\n"
+  },
+  {
+    "id": "calagopus",
+    "name": "Calagopus",
+    "description": "High-performance game server management panel built in Rust for Minecraft, Rust, ARK, and Steam servers with full IPv4 and IPv6 dual-stack support.",
+    "category": "utilities",
+    "tags": [
+      "utilities",
+      "gaming",
+      "minecraft",
+      "gameservers"
+    ],
+    "icon": "🎮",
+    "web_port": 8000,
+    "ports": [
+      {
+        "container": 8000,
+        "host": 8000,
+        "protocol": "tcp"
+      },
+      {
+        "container": 2022,
+        "host": 2022,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\r\n  calagopus-db:\r\n    image: postgres:16-alpine\r\n    container_name: calagopus-db\r\n    restart: unless-stopped\r\n    environment:\r\n      POSTGRES_USER: calagopus\r\n      POSTGRES_PASSWORD: \"{{secret.CALAGOPUS_DB_PASSWORD:-calagopus_secret_pw}}\"\r\n      POSTGRES_DB: calagopus\r\n    volumes:\r\n      - calagopus-db-data:/var/lib/postgresql/data\r\n    networks:\r\n      - calagopus-net\r\n\r\n  calagopus-redis:\r\n    image: valkey/valkey:7-alpine\r\n    container_name: calagopus-redis\r\n    restart: unless-stopped\r\n    networks:\r\n      - calagopus-net\r\n\r\n  calagopus:\r\n    image: ghcr.io/calagopus/panel:aio\r\n    container_name: calagopus\r\n    restart: unless-stopped\r\n    labels:\r\n      - stack-stack.app=calagopus\r\n    depends_on:\r\n      - calagopus-db\r\n      - calagopus-redis\r\n    environment:\r\n      TZ: UTC\r\n      DATABASE_URL: \"postgresql://calagopus:{{secret.CALAGOPUS_DB_PASSWORD:-calagopus_secret_pw}}@calagopus-db/calagopus\"\n      DATABASE_MIGRATE: \"true\"\r\n      REDIS_URL: redis://calagopus-redis:6379\r\n      PORT: 8000\r\n      APP_PRIMARY: \"true\"\r\n      APP_ENABLE_WINGS_PROXY: \"true\"\r\n      APP_ENCRYPTION_KEY: \"{{secret.CALAGOPUS_ENCRYPTION_KEY:-random_32_chars_encryption_key}}\"\r\n    ports:\r\n      - \"8000:8000\"\r\n      - \"2022:2022\"\r\n    volumes:\r\n      - calagopus-data:/var/lib/calagopus\r\n      - calagopus-logs:/var/log/calagopus\r\n      - calagopus-wings-data:/var/lib/calagopus-wings\r\n      - /var/run/docker.sock:/var/run/docker.sock\r\n      - /var/lib/docker/containers:/var/lib/docker/containers:ro\r\n    networks:\r\n      - calagopus-net\r\n\r\nvolumes:\r\n  calagopus-data:\r\n  calagopus-logs:\r\n  calagopus-wings-data:\r\n  calagopus-db-data:\r\n\r\nnetworks:\r\n  calagopus-net:\r\n    enable_ipv6: true\r\n    ipam:\r\n      config:\r\n        - subnet: 172.28.0.0/16\r\n        - subnet: fd00:ca1a:90::/64\r\n"
+  },
+  {
+    "id": "lidarr",
+    "name": "Lidarr",
+    "description": "Music collection manager for Usenet and BitTorrent users.",
+    "category": "media",
+    "tags": [
+      "media"
+    ],
+    "icon": "🎵",
+    "web_port": 8686,
+    "ports": [
+      {
+        "container": 8686,
+        "host": 8686,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  lidarr:\n    image: linuxserver/lidarr\n    container_name: lidarr\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=lidarr\n    ports:\n      - \"8686:8686\"\n    volumes:\n      - lidarr-config:/config\n      - /srv/media/music:/srv/media/music\nvolumes:\n  lidarr-config:\n"
+  },
+  {
+    "id": "bazarr",
+    "name": "Bazarr",
+    "description": "Companion subtitle manager for Sonarr and Radarr.",
+    "category": "media",
+    "tags": [
+      "media"
+    ],
+    "icon": "💬",
+    "web_port": 6767,
+    "ports": [
+      {
+        "container": 6767,
+        "host": 6767,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  bazarr:\n    image: linuxserver/bazarr\n    container_name: bazarr\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=bazarr\n    ports:\n      - \"6767:6767\"\n    volumes:\n      - bazarr-config:/config\n      - /srv/media:/srv/media\nvolumes:\n  bazarr-config:\n"
+  },
+  {
+    "id": "prowlarr",
+    "name": "Prowlarr",
+    "description": "Indexer manager for Sonarr, Radarr and Lidarr.",
+    "category": "media",
+    "tags": [
+      "media"
+    ],
+    "icon": "🔎",
+    "web_port": 9696,
+    "ports": [
+      {
+        "container": 9696,
+        "host": 9696,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  prowlarr:\n    image: linuxserver/prowlarr\n    container_name: prowlarr\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=prowlarr\n    ports:\n      - \"9696:9696\"\n    volumes:\n      - prowlarr-config:/config\nvolumes:\n  prowlarr-config:\n"
+  },
+  {
+    "id": "readarr",
+    "name": "Readarr",
+    "description": "Book and audiobook collection manager.",
+    "category": "media",
+    "tags": [
+      "media"
+    ],
+    "icon": "📚",
+    "web_port": 8787,
+    "ports": [
+      {
+        "container": 8787,
+        "host": 8787,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  readarr:\n    image: linuxserver/readarr\n    container_name: readarr\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=readarr\n    ports:\n      - \"8787:8787\"\n    volumes:\n      - readarr-config:/config\n      - /srv/media/books:/srv/media/books\nvolumes:\n  readarr-config:\n"
+  },
+  {
+    "id": "jellyseerr",
+    "name": "Jellyseerr",
+    "description": "Request movies and shows from Jellyfin.",
+    "category": "media",
+    "tags": [
+      "media"
+    ],
+    "icon": "🍿",
+    "web_port": 5055,
+    "ports": [
+      {
+        "container": 5055,
+        "host": 5055,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  jellyseerr:\n    image: fallenbagel/jellyseerr\n    container_name: jellyseerr\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=jellyseerr\n    ports:\n      - \"5055:5055\"\n    volumes:\n      - jellyseerr-config:/config\nvolumes:\n  jellyseerr-config:\n"
+  },
+  {
+    "id": "tautulli",
+    "name": "Tautulli",
+    "description": "Analytics and monitoring for a Plex server.",
+    "category": "media",
+    "tags": [
+      "media"
+    ],
+    "icon": "📊",
+    "web_port": 8181,
+    "ports": [
+      {
+        "container": 8181,
+        "host": 8181,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  tautulli:\n    image: linuxserver/tautulli\n    container_name: tautulli\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=tautulli\n    ports:\n      - \"8181:8181\"\n    volumes:\n      - tautulli-config:/config\nvolumes:\n  tautulli-config:\n"
+  },
+  {
+    "id": "emby",
+    "name": "Emby",
+    "description": "Media server for films, series and music.",
+    "category": "media",
+    "tags": [
+      "media"
+    ],
+    "icon": "🎬",
+    "web_port": 8096,
+    "ports": [
+      {
+        "container": 8096,
+        "host": 8096,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  emby:\n    image: linuxserver/emby\n    container_name: emby\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=emby\n    ports:\n      - \"8096:8096\"\n    volumes:\n      - emby-config:/config\n      - /srv/media:/srv/media\nvolumes:\n  emby-config:\n"
+  },
+  {
+    "id": "kavita",
+    "name": "Kavita",
+    "description": "Reading server for comics, manga and ebooks.",
+    "category": "media",
+    "tags": [
+      "media"
+    ],
+    "icon": "📖",
+    "web_port": 5000,
+    "ports": [
+      {
+        "container": 5000,
+        "host": 5000,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  kavita:\n    image: linuxserver/kavita\n    container_name: kavita\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=kavita\n    ports:\n      - \"5000:5000\"\n    volumes:\n      - kavita-config:/config\n      - /srv/media/books:/srv/media/books\nvolumes:\n  kavita-config:\n"
+  },
+  {
+    "id": "airsonic-advanced",
+    "name": "Airsonic Advanced",
+    "description": "Streaming server for your own music.",
+    "category": "media",
+    "tags": [
+      "media"
+    ],
+    "icon": "🎧",
+    "web_port": 4040,
+    "ports": [
+      {
+        "container": 4040,
+        "host": 4040,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  airsonic-advanced:\n    image: linuxserver/airsonic-advanced\n    container_name: airsonic-advanced\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=airsonic-advanced\n    ports:\n      - \"4040:4040\"\n    volumes:\n      - airsonic-advanced-config:/config\n      - /srv/media/music:/srv/media/music\nvolumes:\n  airsonic-advanced-config:\n"
+  },
+  {
+    "id": "mylar3",
+    "name": "Mylar3",
+    "description": "Comic book collection manager.",
+    "category": "media",
+    "tags": [
+      "media"
+    ],
+    "icon": "🦸",
+    "web_port": 8090,
+    "ports": [
+      {
+        "container": 8090,
+        "host": 8090,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  mylar3:\n    image: linuxserver/mylar3\n    container_name: mylar3\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=mylar3\n    ports:\n      - \"8090:8090\"\n    volumes:\n      - mylar3-config:/config\n      - /srv/media/comics:/srv/media/comics\nvolumes:\n  mylar3-config:\n"
+  },
+  {
+    "id": "lazylibrarian",
+    "name": "LazyLibrarian",
+    "description": "Book download manager and organiser.",
+    "category": "media",
+    "tags": [
+      "media"
+    ],
+    "icon": "📕",
+    "web_port": 5299,
+    "ports": [
+      {
+        "container": 5299,
+        "host": 5299,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  lazylibrarian:\n    image: linuxserver/lazylibrarian\n    container_name: lazylibrarian\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=lazylibrarian\n    ports:\n      - \"5299:5299\"\n    volumes:\n      - lazylibrarian-config:/config\n      - /srv/media/books:/srv/media/books\nvolumes:\n  lazylibrarian-config:\n"
+  },
+  {
+    "id": "photoprism",
+    "name": "PhotoPrism",
+    "description": "AI-powered photo management and browsing.",
+    "category": "media",
+    "tags": [
+      "media"
+    ],
+    "icon": "🖼️",
+    "web_port": 2342,
+    "ports": [
+      {
+        "container": 2342,
+        "host": 2342,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  photoprism:\n    image: photoprism/photoprism\n    container_name: photoprism\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=photoprism\n    ports:\n      - \"2342:2342\"\n    volumes:\n      - photoprism-config:/config\n      - /srv/media/photos:/srv/media/photos\nvolumes:\n  photoprism-config:\n"
+  },
+  {
+    "id": "sabnzbd",
+    "name": "SABnzbd",
+    "description": "Usenet downloader.",
+    "category": "downloads",
+    "tags": [
+      "downloads"
+    ],
+    "icon": "📥",
+    "web_port": 8080,
+    "ports": [
+      {
+        "container": 8080,
+        "host": 8081,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  sabnzbd:\n    image: linuxserver/sabnzbd\n    container_name: sabnzbd\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=sabnzbd\n    ports:\n      - \"8081:8080\"\n    volumes:\n      - sabnzbd-config:/config\n      - /srv/downloads:/srv/downloads\nvolumes:\n  sabnzbd-config:\n"
+  },
+  {
+    "id": "nzbget",
+    "name": "NZBGet",
+    "description": "Efficient Usenet downloader.",
+    "category": "downloads",
+    "tags": [
+      "downloads"
+    ],
+    "icon": "📦",
+    "web_port": 6789,
+    "ports": [
+      {
+        "container": 6789,
+        "host": 6789,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  nzbget:\n    image: linuxserver/nzbget\n    container_name: nzbget\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=nzbget\n    ports:\n      - \"6789:6789\"\n    volumes:\n      - nzbget-config:/config\n      - /srv/downloads:/srv/downloads\nvolumes:\n  nzbget-config:\n"
+  },
+  {
+    "id": "jackett",
+    "name": "Jackett",
+    "description": "Indexer proxy for torrent trackers.",
+    "category": "downloads",
+    "tags": [
+      "downloads"
+    ],
+    "icon": "🔌",
+    "web_port": 9117,
+    "ports": [
+      {
+        "container": 9117,
+        "host": 9117,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  jackett:\n    image: linuxserver/jackett\n    container_name: jackett\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=jackett\n    ports:\n      - \"9117:9117\"\n    volumes:\n      - jackett-config:/config\nvolumes:\n  jackett-config:\n"
+  },
+  {
+    "id": "outline",
+    "name": "Outline",
+    "description": "Team wiki and knowledge base.",
+    "category": "productivity",
+    "tags": [
+      "productivity"
+    ],
+    "icon": "📝",
+    "web_port": 3000,
+    "ports": [
+      {
+        "container": 3000,
+        "host": 3000,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  outline:\n    image: outlinewiki/outline\n    container_name: outline\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=outline\n    ports:\n      - \"3000:3000\"\n    volumes:\n      - outline-config:/config\nvolumes:\n  outline-config:\n"
+  },
+  {
+    "id": "wikijs",
+    "name": "Wiki.js",
+    "description": "Modern wiki and documentation platform.",
+    "category": "productivity",
+    "tags": [
+      "productivity"
+    ],
+    "icon": "📘",
+    "web_port": 3000,
+    "ports": [
+      {
+        "container": 3000,
+        "host": 3001,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  wikijs:\n    image: linuxserver/wikijs\n    container_name: wikijs\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=wikijs\n    ports:\n      - \"3001:3000\"\n    volumes:\n      - wikijs-config:/config\nvolumes:\n  wikijs-config:\n"
+  },
+  {
+    "id": "bookstack",
+    "name": "BookStack",
+    "description": "Simple self-hosted documentation wiki.",
+    "category": "productivity",
+    "tags": [
+      "productivity"
+    ],
+    "icon": "📗",
+    "web_port": 80,
+    "ports": [
+      {
+        "container": 80,
+        "host": 6875,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  bookstack:\n    image: linuxserver/bookstack\n    container_name: bookstack\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=bookstack\n    ports:\n      - \"6875:80\"\n    volumes:\n      - bookstack-config:/config\nvolumes:\n  bookstack-config:\n"
+  },
+  {
+    "id": "joplin",
+    "name": "Joplin Server",
+    "description": "Sync server for the Joplin note app.",
+    "category": "productivity",
+    "tags": [
+      "productivity"
+    ],
+    "icon": "📔",
+    "web_port": 22300,
+    "ports": [
+      {
+        "container": 22300,
+        "host": 22300,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  joplin:\n    image: joplin/server\n    container_name: joplin\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=joplin\n    ports:\n      - \"22300:22300\"\n    volumes:\n      - joplin-config:/config\nvolumes:\n  joplin-config:\n"
+  },
+  {
+    "id": "trilium",
+    "name": "TriliumNext",
+    "description": "Hierarchical note-taking with rich text.",
+    "category": "productivity",
+    "tags": [
+      "productivity"
+    ],
+    "icon": "🌳",
+    "web_port": 8080,
+    "ports": [
+      {
+        "container": 8080,
+        "host": 8082,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  trilium:\n    image: triliumnext/notes\n    container_name: trilium\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=trilium\n    ports:\n      - \"8082:8080\"\n    volumes:\n      - trilium-config:/config\nvolumes:\n  trilium-config:\n"
+  },
+  {
+    "id": "wallabag",
+    "name": "Wallabag",
+    "description": "Read-it-later article saver.",
+    "category": "productivity",
+    "tags": [
+      "productivity"
+    ],
+    "icon": "📑",
+    "web_port": 80,
+    "ports": [
+      {
+        "container": 80,
+        "host": 8083,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  wallabag:\n    image: wallabag/wallabag\n    container_name: wallabag\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=wallabag\n    ports:\n      - \"8083:80\"\n    volumes:\n      - wallabag-config:/config\nvolumes:\n  wallabag-config:\n"
+  },
+  {
+    "id": "miniflux",
+    "name": "Miniflux",
+    "description": "Minimalist RSS and Atom feed reader.",
+    "category": "productivity",
+    "tags": [
+      "productivity"
+    ],
+    "icon": "📰",
+    "web_port": 8080,
+    "ports": [
+      {
+        "container": 8080,
+        "host": 8084,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  miniflux:\n    image: miniflux/miniflux\n    container_name: miniflux\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=miniflux\n    ports:\n      - \"8084:8080\"\n    volumes:\n      - miniflux-config:/config\nvolumes:\n  miniflux-config:\n"
+  },
+  {
+    "id": "freshrss",
+    "name": "FreshRSS",
+    "description": "Self-hosted RSS aggregator.",
+    "category": "productivity",
+    "tags": [
+      "productivity"
+    ],
+    "icon": "🗞️",
+    "web_port": 80,
+    "ports": [
+      {
+        "container": 80,
+        "host": 8085,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  freshrss:\n    image: linuxserver/freshrss\n    container_name: freshrss\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=freshrss\n    ports:\n      - \"8085:80\"\n    volumes:\n      - freshrss-config:/config\nvolumes:\n  freshrss-config:\n"
+  },
+  {
+    "id": "nocodb",
+    "name": "NocoDB",
+    "description": "Spreadsheet-style database interface.",
+    "category": "productivity",
+    "tags": [
+      "productivity"
+    ],
+    "icon": "🗃️",
+    "web_port": 8080,
+    "ports": [
+      {
+        "container": 8080,
+        "host": 8086,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  nocodb:\n    image: nocodb/nocodb\n    container_name: nocodb\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=nocodb\n    ports:\n      - \"8086:8080\"\n    volumes:\n      - nocodb-config:/config\nvolumes:\n  nocodb-config:\n"
+  },
+  {
+    "id": "baserow",
+    "name": "Baserow",
+    "description": "Open-source Airtable alternative.",
+    "category": "productivity",
+    "tags": [
+      "productivity"
+    ],
+    "icon": "🧮",
+    "web_port": 80,
+    "ports": [
+      {
+        "container": 80,
+        "host": 8087,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  baserow:\n    image: baserow/baserow\n    container_name: baserow\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=baserow\n    ports:\n      - \"8087:80\"\n    volumes:\n      - baserow-config:/config\nvolumes:\n  baserow-config:\n"
+  },
+  {
+    "id": "metabase",
+    "name": "Metabase",
+    "description": "Business intelligence and dashboards.",
+    "category": "productivity",
+    "tags": [
+      "productivity"
+    ],
+    "icon": "📈",
+    "web_port": 3000,
+    "ports": [
+      {
+        "container": 3000,
+        "host": 3002,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  metabase:\n    image: metabase/metabase\n    container_name: metabase\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=metabase\n    ports:\n      - \"3002:3000\"\n    volumes:\n      - metabase-config:/config\nvolumes:\n  metabase-config:\n"
+  },
+  {
+    "id": "n8n",
+    "name": "n8n",
+    "description": "Workflow automation with a visual editor.",
+    "category": "productivity",
+    "tags": [
+      "productivity"
+    ],
+    "icon": "🔗",
+    "web_port": 5678,
+    "ports": [
+      {
+        "container": 5678,
+        "host": 5678,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  n8n:\n    image: n8nio/n8n\n    container_name: n8n\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=n8n\n    ports:\n      - \"5678:5678\"\n    volumes:\n      - n8n-config:/config\nvolumes:\n  n8n-config:\n"
+  },
+  {
+    "id": "tooljet",
+    "name": "ToolJet",
+    "description": "Low-code internal tool builder.",
+    "category": "productivity",
+    "tags": [
+      "productivity"
+    ],
+    "icon": "🧰",
+    "web_port": 80,
+    "ports": [
+      {
+        "container": 80,
+        "host": 8088,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  tooljet:\n    image: tooljet/tooljet\n    container_name: tooljet\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=tooljet\n    ports:\n      - \"8088:80\"\n    volumes:\n      - tooljet-config:/config\nvolumes:\n  tooljet-config:\n"
+  },
+  {
+    "id": "appsmith",
+    "name": "Appsmith",
+    "description": "Low-code app builder for internal tools.",
+    "category": "productivity",
+    "tags": [
+      "productivity"
+    ],
+    "icon": "🛠️",
+    "web_port": 80,
+    "ports": [
+      {
+        "container": 80,
+        "host": 8089,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  appsmith:\n    image: appsmith/appsmith-ce\n    container_name: appsmith\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=appsmith\n    ports:\n      - \"8089:80\"\n    volumes:\n      - appsmith-config:/config\nvolumes:\n  appsmith-config:\n"
+  },
+  {
+    "id": "shlink",
+    "name": "Shlink",
+    "description": "Self-hosted URL shortener.",
+    "category": "productivity",
+    "tags": [
+      "productivity"
+    ],
+    "icon": "🔗",
+    "web_port": 8080,
+    "ports": [
+      {
+        "container": 8080,
+        "host": 8090,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  shlink:\n    image: shlinkio/shlink\n    container_name: shlink\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=shlink\n    ports:\n      - \"8090:8080\"\n    volumes:\n      - shlink-config:/config\nvolumes:\n  shlink-config:\n"
+  },
+  {
+    "id": "portainer",
+    "name": "Portainer",
+    "description": "Container management UI for Docker.",
+    "category": "monitoring",
+    "tags": [
+      "monitoring"
+    ],
+    "icon": "🐳",
+    "web_port": 9000,
+    "ports": [
+      {
+        "container": 9000,
+        "host": 9000,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  portainer:\n    image: portainer/portainer-ce\n    container_name: portainer\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=portainer\n    ports:\n      - \"9000:9000\"\n    volumes:\n      - portainer-config:/config\nvolumes:\n  portainer-config:\n"
+  },
+  {
+    "id": "influxdb",
+    "name": "InfluxDB",
+    "description": "Time-series database for metrics.",
+    "category": "monitoring",
+    "tags": [
+      "monitoring"
+    ],
+    "icon": "📉",
+    "web_port": 8086,
+    "ports": [
+      {
+        "container": 8086,
+        "host": 8091,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  influxdb:\n    image: influxdata/influxdb\n    container_name: influxdb\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=influxdb\n    ports:\n      - \"8091:8086\"\n    volumes:\n      - influxdb-config:/config\nvolumes:\n  influxdb-config:\n"
+  },
+  {
+    "id": "chronograf",
+    "name": "Chronograf",
+    "description": "Web UI for InfluxDB.",
+    "category": "monitoring",
+    "tags": [
+      "monitoring"
+    ],
+    "icon": "⏱️",
+    "web_port": 8888,
+    "ports": [
+      {
+        "container": 8888,
+        "host": 8888,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  chronograf:\n    image: influxdata/chronograf\n    container_name: chronograf\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=chronograf\n    ports:\n      - \"8888:8888\"\n    volumes:\n      - chronograf-config:/config\nvolumes:\n  chronograf-config:\n"
+  },
+  {
+    "id": "pgadmin",
+    "name": "pgAdmin",
+    "description": "Web-based PostgreSQL administration.",
+    "category": "monitoring",
+    "tags": [
+      "monitoring"
+    ],
+    "icon": "🐘",
+    "web_port": 80,
+    "ports": [
+      {
+        "container": 80,
+        "host": 8092,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  pgadmin:\n    image: dpage/pgadmin4\n    container_name: pgadmin\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=pgadmin\n    ports:\n      - \"8092:80\"\n    volumes:\n      - pgadmin-config:/config\nvolumes:\n  pgadmin-config:\n"
+  },
+  {
+    "id": "adminer",
+    "name": "Adminer",
+    "description": "Single-file database manager for many engines.",
+    "category": "monitoring",
+    "tags": [
+      "monitoring"
+    ],
+    "icon": "🗄️",
+    "web_port": 8080,
+    "ports": [
+      {
+        "container": 8080,
+        "host": 8093,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  adminer:\n    image: adminer\n    container_name: adminer\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=adminer\n    ports:\n      - \"8093:8080\"\n    volumes:\n      - adminer-config:/config\nvolumes:\n  adminer-config:\n"
+  },
+  {
+    "id": "glances",
+    "name": "Glances",
+    "description": "Cross-platform system monitoring.",
+    "category": "monitoring",
+    "tags": [
+      "monitoring"
+    ],
+    "icon": "👀",
+    "web_port": 61208,
+    "ports": [
+      {
+        "container": 61208,
+        "host": 61208,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  glances:\n    image: nicolargo/glances\n    container_name: glances\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=glances\n    ports:\n      - \"61208:61208\"\n    volumes:\n      - glances-config:/config\nvolumes:\n  glances-config:\n"
+  },
+  {
+    "id": "healthchecks",
+    "name": "Healthchecks",
+    "description": "Cron job and uptime monitoring.",
+    "category": "monitoring",
+    "tags": [
+      "monitoring"
+    ],
+    "icon": "💚",
+    "web_port": 8000,
+    "ports": [
+      {
+        "container": 8000,
+        "host": 8000,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  healthchecks:\n    image: linuxserver/healthchecks\n    container_name: healthchecks\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=healthchecks\n    ports:\n      - \"8000:8000\"\n    volumes:\n      - healthchecks-config:/config\nvolumes:\n  healthchecks-config:\n"
+  },
+  {
+    "id": "gotify",
+    "name": "Gotify",
+    "description": "Self-hosted push notification server.",
+    "category": "monitoring",
+    "tags": [
+      "monitoring"
+    ],
+    "icon": "🔔",
+    "web_port": 80,
+    "ports": [
+      {
+        "container": 80,
+        "host": 8094,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  gotify:\n    image: gotify/server\n    container_name: gotify\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=gotify\n    ports:\n      - \"8094:80\"\n    volumes:\n      - gotify-config:/config\nvolumes:\n  gotify-config:\n"
+  },
+  {
+    "id": "ntfy",
+    "name": "ntfy",
+    "description": "Push notifications over HTTP.",
+    "category": "monitoring",
+    "tags": [
+      "monitoring"
+    ],
+    "icon": "📣",
+    "web_port": 80,
+    "ports": [
+      {
+        "container": 80,
+        "host": 8095,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  ntfy:\n    image: binwiederhier/ntfy\n    container_name: ntfy\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=ntfy\n    ports:\n      - \"8095:80\"\n    volumes:\n      - ntfy-config:/config\nvolumes:\n  ntfy-config:\n"
+  },
+  {
+    "id": "traefik",
+    "name": "Traefik",
+    "description": "Reverse proxy and load balancer with automatic TLS.",
+    "category": "network",
+    "tags": [
+      "network"
+    ],
+    "icon": "🚦",
+    "web_port": 8080,
+    "ports": [
+      {
+        "container": 8080,
+        "host": 8096,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  traefik:\n    image: traefik\n    container_name: traefik\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=traefik\n    ports:\n      - \"8096:8080\"\n    volumes:\n      - traefik-config:/config\nvolumes:\n  traefik-config:\n"
+  },
+  {
+    "id": "caddy",
+    "name": "Caddy",
+    "description": "Web server with automatic HTTPS.",
+    "category": "network",
+    "tags": [
+      "network"
+    ],
+    "icon": "🌐",
+    "web_port": 80,
+    "ports": [
+      {
+        "container": 80,
+        "host": 8097,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  caddy:\n    image: caddy\n    container_name: caddy\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=caddy\n    ports:\n      - \"8097:80\"\n    volumes:\n      - caddy-config:/config\nvolumes:\n  caddy-config:\n"
+  },
+  {
+    "id": "swag",
+    "name": "SWAG",
+    "description": "Secure Web Application Gateway with nginx and Let's Encrypt.",
+    "category": "network",
+    "tags": [
+      "network"
+    ],
+    "icon": "🔒",
+    "web_port": 443,
+    "ports": [
+      {
+        "container": 443,
+        "host": 8443,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  swag:\n    image: linuxserver/swag\n    container_name: swag\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=swag\n    ports:\n      - \"8443:443\"\n    volumes:\n      - swag-config:/config\nvolumes:\n  swag-config:\n"
+  },
+  {
+    "id": "vault",
+    "name": "HashiCorp Vault",
+    "description": "Secrets management and encryption service.",
+    "category": "network",
+    "tags": [
+      "network"
+    ],
+    "icon": "🔐",
+    "web_port": 8200,
+    "ports": [
+      {
+        "container": 8200,
+        "host": 8200,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  vault:\n    image: hashicorp/vault\n    container_name: vault\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=vault\n    ports:\n      - \"8200:8200\"\n    volumes:\n      - vault-config:/config\nvolumes:\n  vault-config:\n"
+  },
+  {
+    "id": "forgejo",
+    "name": "Forgejo",
+    "description": "Lightweight self-hosted Git forge.",
+    "category": "dev",
+    "tags": [
+      "dev"
+    ],
+    "icon": "🦊",
+    "web_port": 3000,
+    "ports": [
+      {
+        "container": 3000,
+        "host": 3004,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  forgejo:\n    image: forgejo/forgejo\n    container_name: forgejo\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=forgejo\n    ports:\n      - \"3004:3000\"\n    volumes:\n      - forgejo-config:/config\nvolumes:\n  forgejo-config:\n"
+  },
+  {
+    "id": "gitlab",
+    "name": "GitLab CE",
+    "description": "Full DevOps platform: repositories, CI, registry.",
+    "category": "dev",
+    "tags": [
+      "dev"
+    ],
+    "icon": "🦊",
+    "web_port": 80,
+    "ports": [
+      {
+        "container": 80,
+        "host": 8100,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  gitlab:\n    image: gitlab/gitlab-ce\n    container_name: gitlab\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=gitlab\n    ports:\n      - \"8100:80\"\n    volumes:\n      - gitlab-config:/config\nvolumes:\n  gitlab-config:\n"
+  },
+  {
+    "id": "jenkins",
+    "name": "Jenkins",
+    "description": "Automation server for builds and pipelines.",
+    "category": "dev",
+    "tags": [
+      "dev"
+    ],
+    "icon": "🧪",
+    "web_port": 8080,
+    "ports": [
+      {
+        "container": 8080,
+        "host": 8101,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  jenkins:\n    image: jenkins/jenkins\n    container_name: jenkins\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=jenkins\n    ports:\n      - \"8101:8080\"\n    volumes:\n      - jenkins-config:/config\nvolumes:\n  jenkins-config:\n"
+  },
+  {
+    "id": "woodpecker",
+    "name": "Woodpecker CI",
+    "description": "Container-native CI/CD engine.",
+    "category": "dev",
+    "tags": [
+      "dev"
+    ],
+    "icon": "🪵",
+    "web_port": 8000,
+    "ports": [
+      {
+        "container": 8000,
+        "host": 8102,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  woodpecker:\n    image: woodpeckerci/woodpecker-server\n    container_name: woodpecker\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=woodpecker\n    ports:\n      - \"8102:8000\"\n    volumes:\n      - woodpecker-config:/config\nvolumes:\n  woodpecker-config:\n"
+  },
+  {
+    "id": "verdaccio",
+    "name": "Verdaccio",
+    "description": "Lightweight private npm registry.",
+    "category": "dev",
+    "tags": [
+      "dev"
+    ],
+    "icon": "📦",
+    "web_port": 4873,
+    "ports": [
+      {
+        "container": 4873,
+        "host": 4873,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  verdaccio:\n    image: verdaccio/verdaccio\n    container_name: verdaccio\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=verdaccio\n    ports:\n      - \"4873:4873\"\n    volumes:\n      - verdaccio-config:/config\nvolumes:\n  verdaccio-config:\n"
+  },
+  {
+    "id": "flowise",
+    "name": "Flowise",
+    "description": "Drag-and-drop LLM app builder.",
+    "category": "dev",
+    "tags": [
+      "dev"
+    ],
+    "icon": "🌊",
+    "web_port": 3000,
+    "ports": [
+      {
+        "container": 3000,
+        "host": 3005,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  flowise:\n    image: flowiseai/flowise\n    container_name: flowise\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=flowise\n    ports:\n      - \"3005:3000\"\n    volumes:\n      - flowise-config:/config\nvolumes:\n  flowise-config:\n"
+  },
+  {
+    "id": "esphome",
+    "name": "ESPHome",
+    "description": "Firmware and dashboards for ESP32/ESP8266 devices.",
+    "category": "home-automation",
+    "tags": [
+      "home-automation"
+    ],
+    "icon": "🔌",
+    "web_port": 6052,
+    "ports": [
+      {
+        "container": 6052,
+        "host": 6052,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  esphome:\n    image: esphome/esphome\n    container_name: esphome\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=esphome\n    ports:\n      - \"6052:6052\"\n    volumes:\n      - esphome-config:/config\nvolumes:\n  esphome-config:\n"
+  },
+  {
+    "id": "emqx",
+    "name": "EMQX",
+    "description": "Scalable MQTT broker for IoT.",
+    "category": "home-automation",
+    "tags": [
+      "home-automation"
+    ],
+    "icon": "📡",
+    "web_port": 18083,
+    "ports": [
+      {
+        "container": 18083,
+        "host": 18083,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  emqx:\n    image: emqx/emqx\n    container_name: emqx\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=emqx\n    ports:\n      - \"18083:18083\"\n    volumes:\n      - emqx-config:/config\nvolumes:\n  emqx-config:\n"
+  },
+  {
+    "id": "synapse",
+    "name": "Synapse",
+    "description": "Matrix homeserver.",
+    "category": "security",
+    "tags": [
+      "security"
+    ],
+    "icon": "🔷",
+    "web_port": 8008,
+    "ports": [
+      {
+        "container": 8008,
+        "host": 8008,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  synapse:\n    image: matrixdotorg/synapse\n    container_name: synapse\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=synapse\n    ports:\n      - \"8008:8008\"\n    volumes:\n      - synapse-config:/config\nvolumes:\n  synapse-config:\n"
+  },
+  {
+    "id": "heimdall",
+    "name": "Heimdall",
+    "description": "Application dashboard and launcher.",
+    "category": "utilities",
+    "tags": [
+      "utilities"
+    ],
+    "icon": "🏠",
+    "web_port": 80,
+    "ports": [
+      {
+        "container": 80,
+        "host": 8104,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  heimdall:\n    image: linuxserver/heimdall\n    container_name: heimdall\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=heimdall\n    ports:\n      - \"8104:80\"\n    volumes:\n      - heimdall-config:/config\nvolumes:\n  heimdall-config:\n"
+  },
+  {
+    "id": "dashy",
+    "name": "Dashy",
+    "description": "Highly customisable start page.",
+    "category": "utilities",
+    "tags": [
+      "utilities"
+    ],
+    "icon": "🚀",
+    "web_port": 8080,
+    "ports": [
+      {
+        "container": 8080,
+        "host": 8105,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  dashy:\n    image: lissy93/dashy\n    container_name: dashy\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=dashy\n    ports:\n      - \"8105:8080\"\n    volumes:\n      - dashy-config:/config\nvolumes:\n  dashy-config:\n"
+  },
+  {
+    "id": "flame",
+    "name": "Flame",
+    "description": "Self-hosted start page and dashboard.",
+    "category": "utilities",
+    "tags": [
+      "utilities"
+    ],
+    "icon": "🔥",
+    "web_port": 5005,
+    "ports": [
+      {
+        "container": 5005,
+        "host": 5005,
+        "protocol": "tcp"
+      }
+    ],
+    "compose": "services:\n  flame:\n    image: pawelmalak/flame\n    container_name: flame\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=flame\n    ports:\n      - \"5005:5005\"\n    volumes:\n      - flame-config:/config\nvolumes:\n  flame-config:\n"
+  }
 ]

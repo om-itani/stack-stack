@@ -70,6 +70,12 @@ pub struct Network {
     /// Bytes/second since the previous sample.
     pub rx_bps: u64,
     pub tx_bps: u64,
+    /// "ethernet", "wifi", "bridge", "virtual" or "unknown".
+    ///
+    /// The page needs this to tell a real port from a bridge Docker created for
+    /// one compose network; the name alone does not say, because a user-defined
+    /// bridge is called whatever the compose file asked rather than `br-<id>`.
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -626,6 +632,15 @@ fn sample_networks(
         if iface.is_empty() || iface == "lo" {
             continue;
         }
+
+        // Container and tunnelling interfaces are noise on a bandwidth graph:
+        // every Docker network adds a bridge, every container a veth pair, and
+        // none of them is the link the operator is watching. They are dropped
+        // here rather than in the page so the history sampler stays consistent.
+        let kind = classify_iface(iface);
+        if kind == "virtual" {
+            continue;
+        }
         let mut iter = rest
             .split_whitespace()
             .filter_map(|f| f.parse::<u64>().ok());
@@ -658,6 +673,7 @@ fn sample_networks(
                 tx_bytes,
                 rx_bps: rx_bps.round() as u64,
                 tx_bps: tx_bps.round() as u64,
+                kind: kind.to_string(),
             },
         );
     }
@@ -749,6 +765,48 @@ fn scan_smart() -> Vec<Smart> {
 // ---------------------------------------------------------------------------
 // Small helpers
 // ---------------------------------------------------------------------------
+
+/// Best-effort classification of a network interface from sysfs.
+///
+/// A wireless device has a `wireless` directory; a bridge has `bridge`. Anything
+/// with a `device` link is a real port. Everything else — veth, tun, docker0,
+/// user-defined bridges — is virtual and does not belong on a bandwidth graph.
+fn classify_iface(name: &str) -> &'static str {
+    let base = format!("/sys/class/net/{name}");
+    if fs::metadata(format!("{base}/wireless")).is_ok() {
+        return "wifi";
+    }
+    if fs::metadata(format!("{base}/bridge")).is_ok() {
+        // A bridge is a real network if it has at least one member port that is
+        // a real device. Docker's bridges only ever contain veth pairs, so this
+        // decides it without depending on the name the compose file chose.
+        let brif = format!("{base}/brif");
+        let has_real_port = fs::read_dir(&brif)
+            .map(|entries| {
+                entries.filter_map(|entry| entry.ok()).any(|entry| {
+                    let member = entry.file_name();
+                    let member = member.to_string_lossy();
+                    fs::metadata(format!("/sys/class/net/{member}/device")).is_ok()
+                })
+            })
+            .unwrap_or(false);
+        return if has_real_port { "bridge" } else { "virtual" };
+    }
+    if fs::metadata(format!("{base}/device")).is_ok() {
+        return "ethernet";
+    }
+    if name.starts_with("veth")
+        || name.starts_with("tun")
+        || name.starts_with("tap")
+        || name.starts_with("docker")
+        || name.starts_with("virbr")
+        || name.starts_with("lxc")
+        || name.starts_with("vxlan")
+    {
+        return "virtual";
+    }
+    "unknown"
+}
 
 fn read(path: &str) -> Option<String> {
     fs::read_to_string(path).ok()

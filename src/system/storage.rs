@@ -228,6 +228,17 @@ impl StorageContext {
     /// page can mark it as untouchable.
     pub fn state(&self) -> Result<StorageState, ApiError> {
         let mut devices = self.devices()?;
+        // An optical drive with no disc reports as a block device with no
+        // filesystem, no mount point and no size worth showing. Listing it
+        // produces a row where every action is refused, which reads as broken
+        // rather than as "there is no disc in the drive". A disc that *is*
+        // inserted is kept, since it can be mounted and browsed.
+        devices.retain(|dev| {
+            if !is_optical_device(&dev.path) && !is_optical_device(&dev.name) {
+                return true;
+            }
+            dev.fstype.is_some() || dev.mountpoint.is_some()
+        });
         let cfg = self.read_disks_config();
         fn apply_spindown(dev: &mut BlockDevice, cfg: &DisksConfig) {
             let key = dev.path.strip_prefix("/dev/").unwrap_or(&dev.path);

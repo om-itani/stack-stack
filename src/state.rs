@@ -85,6 +85,8 @@ pub struct AppState {
     pub backup: BackupEngine,
     /// WireGuard interface document and apply surface.
     pub wireguard: WgContext,
+    /// Outbound VPN: provider selection and which workloads are routed through it.
+    pub vpn_outbound_path: std::path::PathBuf,
     /// SMART self-test scheduling and history.
     pub smart: SmartContext,
     /// Physical disks and the format/mount operations behind the Storage page.
@@ -184,6 +186,7 @@ impl AppState {
                 file_roots: files_config.roots,
             },
         );
+        let vpn_outbound_path = std::path::PathBuf::from(&config.vpn_outbound_path);
         let wireguard = WgContext::new(
             std::path::PathBuf::from(&config.wg_path),
             std::path::PathBuf::from(&config.wg_secrets_path),
@@ -241,6 +244,7 @@ impl AppState {
             nfs,
             backup,
             wireguard,
+            vpn_outbound_path,
             smart,
             storage,
             updates,

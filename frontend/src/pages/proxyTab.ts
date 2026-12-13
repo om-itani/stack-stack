@@ -9,7 +9,7 @@
 
 import { caApi, proxyApi } from "../api";
 import type { CaState, LeafInfo, ProxyRoute, ProxyState, StepResult } from "../api";
-import { button, checkbox, el, emptyNote, field, panel, select, textInput } from "../ui";
+import { button, checkbox, el, emptyNote, field, panel, select, textInput, wizard } from "../ui";
 
 type UpstreamKind = "container" | "url";
 
@@ -51,6 +51,7 @@ export function buildProxyTab(): HTMLElement {
   const addButton = button("add route", "text-emerald-400 hover:border-emerald-500", () => {
     editing = blankRoute();
     isNew = true;
+    openRouteWizard();
     render();
   });
 
@@ -180,7 +181,6 @@ export function buildProxyTab(): HTMLElement {
     const changes = reportPanel();
     if (changes) body.append(changes);
     body.append(routesPanel());
-    if (editing) body.append(editorPanel());
   }
 
   function frontDoorPanel(): HTMLElement {
@@ -333,7 +333,7 @@ export function buildProxyTab(): HTMLElement {
           button("edit", "mr-2 text-[10px]", () => {
             editing = structuredClone(route);
             isNew = false;
-            render();
+            openRouteWizard();
           }),
           button("delete", "text-[10px] text-rose-400 hover:border-rose-500", () => void removeRoute(route.id)),
         ]),
@@ -368,96 +368,112 @@ export function buildProxyTab(): HTMLElement {
     render();
   }
 
-  function editorPanel(): HTMLElement {
+  /**
+   * The route editor is a wizard, not an inline panel.
+   *
+   * It used to open as a card underneath the route row, which pushed the list
+   * down and left the user hunting for what had just appeared. A modal keeps
+   * the list still and steps through the handful of decisions in order.
+   */
+  function openRouteWizard(): void {
     const route = editing!;
-    const { root: card, body: cardBody } = panel(isNew ? "new route" : `edit ${route.id}`);
-    cardBody.className = "flex flex-col gap-2 px-3 py-2";
-
-    const grid = el("div", { class: "grid grid-cols-2 gap-2 md:grid-cols-3" });
-    grid.append(
-      field("id", textInput(route.id, (value) => (route.id = value), { placeholder: "auto" })),
-      field("hostname", textInput(route.hostname, (value) => (route.hostname = value), { placeholder: "app.lan" })),
-      field(
-        "enabled",
-        checkbox(route.enabled, (value) => (route.enabled = value), "route enabled"),
-      ),
-    );
-
     let upstreamKind: UpstreamKind = route.upstream.kind;
-    const kindSelect = select(
-      upstreamKind,
+
+    wizard(
+      isNew ? "Add route" : "Edit " + (route.hostname || route.id || "route"),
       [
-        ["container", "container"],
-        ["url", "url"],
+        {
+          title: "Address",
+          description:
+            "A hostname this machine will answer on, and where the traffic should actually go.",
+          render: (host) => {
+            host.append(
+              field("Hostname", textInput(route.hostname, (v) => { route.hostname = v; }, { placeholder: "app.omaritani.dev" }),
+                "The name people type. DNS is rewritten to point it at this machine."),
+              field("Route id", textInput(route.id, (v) => { route.id = v; }, { placeholder: "left blank to derive" }),
+                "A short internal label. Usually the first part of the hostname."),
+            );
+          },
+          isValid: () => route.hostname.trim().length > 0,
+        },
+        {
+          title: "Destination",
+          description: "Where requests are sent once they arrive.",
+          render: (host) => {
+            const kindSelect = select(upstreamKind, [
+              ["container", "A Docker container on this machine"],
+              ["url", "A URL or address"],
+            ], (value) => {
+              upstreamKind = value as UpstreamKind;
+              route.upstream = upstreamKind === "container"
+                ? { kind: "container", id: "", port: null }
+                : { kind: "url", url: "" };
+              renderWizard();
+            });
+            host.append(field("Send to", kindSelect));
+
+            if (route.upstream.kind === "container") {
+              host.append(
+                field("Container name", textInput(route.upstream.id, (v) => {
+                  if (route.upstream.kind === "container") route.upstream.id = v;
+                }, { placeholder: "jellyfin" }),
+                "The container name as Docker reports it, for example jellyfin."),
+                field("Container port", textInput(String(route.upstream.port ?? ""), (v) => {
+                  if (route.upstream.kind === "container") {
+                    route.upstream.port = v.trim() === "" ? null : Number.parseInt(v, 10) || null;
+                  }
+                }, { placeholder: "8096" }),
+                "The port inside the container. Leave blank to use the host port."),
+              );
+            } else {
+              host.append(
+                field("Address", textInput(route.upstream.url, (v) => {
+                  if (route.upstream.kind === "url") route.upstream.url = v;
+                }, { placeholder: "http://127.0.0.1:8096" }),
+                "Include http:// or https:// and the port, for example http://127.0.0.1:8096."),
+              );
+            }
+          },
+          isValid: () =>
+            route.upstream.kind === "container"
+              ? route.upstream.id.trim().length > 0
+              : route.upstream.url.trim().length > 0,
+        },
+        {
+          title: "Encryption",
+          description: "How the connection to the browser is secured.",
+          render: (host) => {
+            host.append(
+              field("Certificate", select(route.tls, [
+                ["ca-managed", "Internal CA — issued and renewed here"],
+                ["cert", "A named certificate already installed"],
+                ["off", "None — plain HTTP"],
+              ], (value) => {
+                route.tls = value as ProxyRoute["tls"];
+                renderWizard();
+              })),
+              checkbox(route.enabled, (v) => { route.enabled = v; }, "Enable this route"),
+              field("Note", textInput(route.comment, (v) => { route.comment = v; }, { placeholder: "optional" })),
+            );
+            if (route.tls === "cert") {
+              host.append(
+                field("Certificate name", textInput(route.tls_cert ?? "", (v) => { route.tls_cert = v; }, { placeholder: "wildcard-omaritani" }),
+                  "The name of an installed certificate, for example wildcard-omaritani."),
+              );
+            }
+          },
+        },
       ],
-      (value) => {
-        upstreamKind = value as UpstreamKind;
-        route.upstream =
-          upstreamKind === "container"
-            ? { kind: "container", id: "", port: null }
-            : { kind: "url", url: "" };
-        render();
+      async () => {
+        await submitRoute();
       },
     );
-    grid.append(field("upstream", kindSelect));
-
-    if (route.upstream.kind === "container") {
-      grid.append(
-        field("container id", textInput(route.upstream.id, (value) => {
-          if (route.upstream.kind === "container") route.upstream.id = value;
-        }, { placeholder: "jellyfin" })),
-      );
-      grid.append(
-        field("port (optional)", textInput(String(route.upstream.port ?? ""), (value) => {
-          if (route.upstream.kind === "container") {
-            route.upstream.port = value.trim() === "" ? null : Number.parseInt(value, 10) || null;
-          }
-        }, { placeholder: "private port" })),
-      );
-    } else {
-      grid.append(
-        field("url", textInput(route.upstream.url, (value) => {
-          if (route.upstream.kind === "url") route.upstream.url = value;
-        }, { placeholder: "http://127.0.0.1:8096" })),
-      );
-    }
-
-    grid.append(
-      field(
-        "tls mode",
-        select(
-          route.tls,
-          [
-            ["ca-managed", "ca-managed (internal CA)"],
-            ["cert", "named certificate"],
-            ["off", "off (plain http)"],
-          ],
-          (value) => {
-            route.tls = value as ProxyRoute["tls"];
-            render();
-          },
-        ),
-      ),
-    );
-    if (route.tls === "cert") {
-      grid.append(
-        field("cert name", textInput(route.tls_cert ?? "", (value) => (route.tls_cert = value), { placeholder: "origin" })),
-      );
-    }
-    grid.append(field("comment", textInput(route.comment, (value) => (route.comment = value))));
-
-    const actions = el("div", { class: "flex gap-2" }, [
-      button("save route", "text-emerald-400 hover:border-emerald-500", () => void submitRoute()),
-      button("cancel", "", () => {
-        editing = null;
-        isNew = false;
-        render();
-      }),
-    ]);
-
-    cardBody.append(grid, actions);
-    return card;
   }
+
+  // The wizard's step bodies re-render when a select changes shape, so the
+  // wizard is rebuilt from the step the user is on. Keeping this as a single
+  // function avoids threading a render callback through every closure.
+  let renderWizard = (): void => {};
 
   void load();
   return root;

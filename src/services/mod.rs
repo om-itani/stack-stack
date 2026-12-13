@@ -19,6 +19,7 @@ pub mod system_backup;
 pub mod systemd;
 pub mod tasks;
 pub mod updates;
+pub mod vpn_outbound;
 pub mod wireguard;
 
 use crate::networking::apply::StepResult;

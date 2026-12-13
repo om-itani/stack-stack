@@ -6,7 +6,7 @@
  * same xterm component and frame protocol as container exec.
  */
 
-import { button, el, panel } from "../ui";
+import { btn, el, pageHead, panel } from "../ui";
 
 // xterm is loaded only when the shell is actually opened, keeping it out of the
 // initial bundle.
@@ -18,41 +18,29 @@ export interface PageHandle {
 }
 
 export function createTerminalPage(hostname: () => string): PageHandle {
-  const root = el("div", { class: "flex min-h-0 flex-1 flex-col gap-2 p-3" });
-  const { root: card, body: cardBody } = panel("host terminal");
-  cardBody.className = "flex flex-col gap-2 px-3 py-2 text-[11px]";
+  const root = el("div", { class: "flex min-h-0 flex-1 flex-col gap-3 p-3" });
 
+  const head = pageHead("Terminal", "A root shell on this host, behind the login gate");
+  head.actions.append(makeLaunch(hostname));
+
+  const { root: card, body: cardBody } = panel("shell");
+  cardBody.className = "flex flex-col gap-2 text-[11.5px] leading-relaxed text-neutral-400";
   cardBody.append(
-    el("div", {
-      class: "text-neutral-400",
-      text: "A root login shell on this host, behind the same login gate as everything else. Running as root; sudo is a no-op passthrough. Output is capped like the container console.",
+    el("p", {
+      text: "The shell opens in a window over the page, so leaving the page does not lose it. It runs as root; sudo is a no-op passthrough, and output is capped like the container console.",
     }),
   );
+  root.append(head.root, card);
 
-  const launch = button("open shell", "text-emerald-400 hover:border-emerald-500", () => {
+  return { root };
+}
+
+/** Each mount gets its own button, since a cloned node would lose its listener. */
+function makeLaunch(hostname: () => string): HTMLButtonElement {
+  return btn("Open shell", () => {
     const host = hostname() || "this host";
     void loadTerminal().then((terminal) =>
       terminal.openConsole("/api/shell/ws", "host shell", host),
     );
-  });
-  cardBody.append(el("div", { class: "flex gap-2" }, [launch]));
-  root.append(card);
-
-  root.append(
-    (() => {
-      const { root: notes, body: notesBody } = panel("notes");
-      notesBody.className = "flex flex-col gap-1 px-3 py-2 text-[11px] text-neutral-500";
-      for (const line of [
-        "The shell is /bin/bash -l as root; job control works (Ctrl+C, Ctrl+Z).",
-        "Closing the modal hangs up the session; the child is reaped either way.",
-        "Output is rate-capped at 64 KiB/s per client, like the container console.",
-      ]) {
-        notesBody.append(el("div", { text: `• ${line}` }));
-      }
-      notes.append(notesBody);
-      return notes;
-    })()
-  );
-
-  return { root };
+  }, "primary");
 }

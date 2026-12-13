@@ -1,19 +1,26 @@
 /**
  * Host systemd Services Management.
+ *
+ * The list is a read-only table: each unit reports its state and offers the
+ * lifecycle actions systemd allows from here. Creating a unit is a three-step
+ * wizard — Identity / ExecStart / Lifecycle — so the common path asks a few
+ * plain questions instead of presenting a form.
  */
 
 import { servicesApi } from "../api";
 import type { ServiceUnit } from "../api";
 import { showToast } from "../toast";
 import {
-  button,
-  dangerButton,
+  badge,
+  btn,
+  dataTable,
   el,
   emptyNote,
   field,
-  openStepperModal,
+  pageHead,
   select,
   textInput,
+  wizard,
 } from "../ui";
 
 export interface PageHandle {
@@ -23,24 +30,24 @@ export interface PageHandle {
 
 type FilterKind = "all" | "active" | "inactive" | "failed";
 
+const RESTART_OPTIONS: [string, string][] = [
+  ["always", "always (restart automatically on exit or crash)"],
+  ["on-failure", "on-failure (restart only if crashed)"],
+  ["no", "no (do not restart)"],
+];
+
 export function createServicesPage(): PageHandle {
-  const root = el("div", { class: "flex min-h-0 flex-1 flex-col gap-4 p-4 overflow-y-auto" });
+  const root = el("div", { class: "flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4" });
 
-  const toolbar = el("section", { class: "panel flex flex-wrap items-center gap-3 px-4 py-3" });
-  const heading = el("span", {
-    class: "panel-title text-xs font-semibold uppercase tracking-wider text-neutral-300",
-    text: "Host Services (systemd)",
-  });
-  const reload = button("refresh", "px-3 py-1 text-xs");
-  const createBtn = button(
-    "+ Create Service",
-    "px-3 py-1 text-xs font-semibold border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25",
-  );
-  const status = el("span", { class: "tabular truncate text-[11px] text-neutral-500" });
-  toolbar.append(heading, reload, createBtn, el("span", { class: "ml-auto" }), status);
+  // --- shell -------------------------------------------------------------
+  const head = pageHead("Services", "");
+  const status = head.sub;
 
-  // Filter toolbar
-  const filterRow = el("div", { class: "flex flex-wrap items-center gap-3 text-xs" });
+  const reloadBtn = btn("refresh", () => void load(), "ghost");
+  const createBtn = btn("+ create service", () => openCreateWizard(), "primary");
+  head.actions.append(reloadBtn, createBtn);
+
+  // --- filters -----------------------------------------------------------
   let searchQuery = "";
   let activeFilter: FilterKind = "all";
 
@@ -60,61 +67,67 @@ export function createServicesPage(): PageHandle {
     { id: "inactive", label: "Inactive" },
     { id: "failed", label: "Failed" },
   ];
-
   const filterTabBtns: HTMLButtonElement[] = [];
-  const updateFilterStyles = () => {
+  const updateFilterStyles = (): void => {
     filterTabs.forEach((tab, i) => {
-      const btn = filterTabBtns[i];
-      if (btn) {
-        if (activeFilter === tab.id) {
-          btn.className =
-            "rounded-md border border-emerald-500/40 bg-emerald-500/20 px-2.5 py-1 text-xs font-medium text-emerald-300";
-        } else {
-          btn.className =
-            "rounded-md border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-neutral-400 hover:text-white hover:bg-white/10";
-        }
+      const button = filterTabBtns[i];
+      if (!button) {
+        return;
       }
+      // The selected filter is a quiet, filled neutral — never the primary
+      // action, which is reserved for "create service".
+      button.className =
+        activeFilter === tab.id
+          ? "btn btn-sm border-white/20 bg-white/10 text-neutral-100"
+          : "btn btn-ghost btn-sm";
     });
   };
 
   filterTabs.forEach((tab) => {
-    const btn = button(tab.label, "", () => {
+    const button = btn(tab.label, () => {
       activeFilter = tab.id;
       updateFilterStyles();
       renderServices();
-    });
-    filterTabBtns.push(btn);
-    filterButtonsContainer.append(btn);
+    }, "ghost", true);
+    filterTabBtns.push(button);
+    filterButtonsContainer.append(button);
   });
   updateFilterStyles();
 
-  filterRow.append(field("Search", searchBox), el("span", { class: "ml-2" }), filterButtonsContainer);
+  const filterRow = el("div", { class: "flex flex-wrap items-center gap-3 text-xs" }, [
+    field("Search", searchBox),
+    el("span", { class: "ml-2" }),
+    filterButtonsContainer,
+  ]);
 
   const tableContainer = el("section", { class: "panel flex flex-col p-4" });
-  root.append(toolbar, filterRow, tableContainer);
+  root.append(head.root, filterRow, tableContainer);
 
   let servicesList: ServiceUnit[] = [];
 
-  const renderServices = () => {
+  function setStatus(text: string, tone: "muted" | "error" | "ok" = "muted"): void {
+    status.textContent = text;
+    status.className =
+      tone === "error"
+        ? "page-head-sub tabular truncate text-rose-400"
+        : tone === "ok"
+          ? "page-head-sub tabular truncate text-emerald-400"
+          : "page-head-sub tabular truncate text-neutral-500";
+  }
+
+  function renderServices(): void {
     tableContainer.replaceChildren();
 
-    const filtered = servicesList.filter((s) => {
+    const filtered = servicesList.filter((service) => {
       const matchesSearch =
         searchQuery === "" ||
-        s.name.toLowerCase().includes(searchQuery) ||
-        s.description.toLowerCase().includes(searchQuery);
+        service.name.toLowerCase().includes(searchQuery) ||
+        service.description.toLowerCase().includes(searchQuery);
 
       if (!matchesSearch) return false;
-
-      if (activeFilter === "active") {
-        return s.active_state === "active";
-      }
-      if (activeFilter === "inactive") {
-        return s.active_state === "inactive";
-      }
-      if (activeFilter === "failed") {
-        return s.active_state === "failed";
-      }
+      if (activeFilter === "active") return service.active_state === "active";
+      if (activeFilter === "inactive") return service.active_state === "inactive";
+      if (activeFilter === "failed") return service.active_state === "failed";
       return true;
     });
 
@@ -125,230 +138,156 @@ export function createServicesPage(): PageHandle {
       return;
     }
 
-    const table = el("table", { class: "w-full text-left text-xs" });
-    const thead = el("thead", {
-      class: "border-b border-white/10 text-neutral-400 text-[11px] uppercase tracking-wider",
-    });
-    const trHead = el("tr");
-    trHead.append(
-      el("th", { class: "pb-2 font-medium", text: "Unit" }),
-      el("th", { class: "pb-2 font-medium", text: "Description" }),
-      el("th", { class: "pb-2 font-medium", text: "State" }),
-      el("th", { class: "pb-2 font-medium text-right", text: "Actions" }),
+    const table = dataTable();
+    const thead = el("thead");
+    thead.append(
+      el("tr", {}, [
+        el("th", { text: "Unit" }),
+        el("th", { text: "Description" }),
+        el("th", { text: "State" }),
+        el("th", { class: "text-right", text: "Actions" }),
+      ]),
     );
-    thead.append(trHead);
 
-    const tbody = el("tbody", { class: "divide-y divide-white/5" });
-
+    const tbody = document.createElement("tbody");
     for (const unit of filtered) {
-      const row = el("tr", { class: "hover:bg-white/[0.02] transition-colors" });
+      const nameCell = el("td", { class: "font-mono text-neutral-200", text: unit.name });
 
-      // Unit name
-      const nameCell = el("td", { class: "py-2.5 font-mono font-medium text-neutral-200" });
-      nameCell.textContent = unit.name;
-
-      // Description
-      const descCell = el("td", { class: "py-2.5 text-neutral-300 max-w-xs truncate" });
-      descCell.textContent = unit.description || "—";
+      const descCell = el("td", { class: "max-w-xs truncate text-neutral-300", text: unit.description || "—" });
       descCell.title = unit.description;
 
-      // State badge
-      const stateCell = el("td", { class: "py-2.5" });
-      let badgeClass = "border-neutral-500/40 bg-neutral-500/15 text-neutral-300";
-      if (unit.active_state === "active") {
-        badgeClass = "border-emerald-500/40 bg-emerald-500/15 text-emerald-300";
-      } else if (unit.active_state === "failed") {
-        badgeClass = "border-rose-500/40 bg-rose-500/15 text-rose-300";
-      }
-      const stateBadge = el("span", {
-        class: `inline-flex items-center rounded px-2 py-0.5 text-[11px] font-semibold border ${badgeClass}`,
-        text: `${unit.active_state} (${unit.sub_state})`,
-      });
-      stateCell.append(stateBadge);
+      const stateCell = el("td", {}, [
+        badge(
+          `${unit.active_state} (${unit.sub_state})`,
+          unit.active_state === "active" ? "ok" : unit.active_state === "failed" ? "err" : "muted",
+        ),
+      ]);
 
-      // Actions
-      const actionsCell = el("td", { class: "py-2.5 text-right whitespace-nowrap" });
-      const actionsGroup = el("div", { class: "inline-flex items-center gap-2" });
+      const actionsCell = el("td", { class: "text-right" });
+      const group = el("div", { class: "inline-flex items-center gap-1" });
 
       if (unit.active_state === "active") {
-        const restartBtn = button("Restart", "px-2 py-0.5 text-[11px]", async () => {
-          try {
-            await servicesApi.action(unit.name, "restart");
-            showToast({ title: `Restarted ${unit.name}`, tone: "ok" });
-            load();
-          } catch (err) {
-            showToast({ title: err instanceof Error ? err.message : String(err), tone: "error" });
-          }
-        });
-
-        const stopBtn = dangerButton("Stop", "px-2 py-0.5 text-[11px]", async () => {
-          try {
-            await servicesApi.action(unit.name, "stop");
-            showToast({ title: `Stopped ${unit.name}`, tone: "ok" });
-            load();
-          } catch (err) {
-            showToast({ title: err instanceof Error ? err.message : String(err), tone: "error" });
-          }
-        });
-        actionsGroup.append(restartBtn, stopBtn);
+        group.append(
+          btn("restart", () => void act(unit, "restart"), "ghost", true),
+          btn("stop", () => void act(unit, "stop"), "ghost", true),
+        );
       } else {
-        const startBtn = button(
-          "Start",
-          "px-2 py-0.5 text-[11px] border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/10",
-          async () => {
-            try {
-              await servicesApi.action(unit.name, "start");
-              showToast({ title: `Started ${unit.name}`, tone: "ok" });
-              load();
-            } catch (err) {
-              showToast({ title: err instanceof Error ? err.message : String(err), tone: "error" });
-            }
-          },
-        );
-        actionsGroup.append(startBtn);
+        group.append(btn("start", () => void act(unit, "start"), "ghost", true));
       }
 
-      // View Logs button
-      const logsBtn = button("Journal Logs", "px-2 py-0.5 text-[11px] text-sky-400 hover:text-sky-300", () => {
-        window.dispatchEvent(
-          new CustomEvent("stack-stack:logs-unit", {
-            detail: { unit: unit.name },
-          }),
-        );
-        location.hash = "#logs";
-      });
-      actionsGroup.append(logsBtn);
+      group.append(
+        btn("journal logs", () => {
+          window.dispatchEvent(
+            new CustomEvent("stack-stack:logs-unit", {
+              detail: { unit: unit.name },
+            }),
+          );
+          location.hash = "#logs";
+        }, "ghost", true),
+      );
 
-      actionsCell.append(actionsGroup);
-      row.append(nameCell, descCell, stateCell, actionsCell);
-      tbody.append(row);
+      actionsCell.append(group);
+      tbody.append(el("tr", {}, [nameCell, descCell, stateCell, actionsCell]));
     }
 
     table.append(thead, tbody);
     tableContainer.append(table);
-  };
+  }
 
-  const openCreateModal = () => {
+  async function act(unit: ServiceUnit, action: "start" | "stop" | "restart"): Promise<void> {
+    try {
+      await servicesApi.action(unit.name, action);
+      const past = action === "stop" ? "Stopped" : action === "start" ? "Started" : "Restarted";
+      showToast({ title: `${past} ${unit.name}`, tone: "ok" });
+      await load();
+    } catch (err) {
+      showToast({ title: errorText(err), tone: "error" });
+    }
+  }
+
+  function openCreateWizard(): void {
     let name = "";
     let description = "";
     let execStart = "";
     let workingDir = "";
     let restart = "always";
     let user = "root";
+    const failure = el("div", { class: "min-h-4 text-[11px] text-rose-400" });
 
-    openStepperModal(
-      "Create Host Service",
+    wizard(
+      "Create service",
       [
         {
-          title: "Service Identity",
-          description: "Name & purpose of this system daemon",
-          render: (container) => {
-            const nameInput = textInput(name, (v) => { name = v.trim(); }, {
-              placeholder: "e.g. backup-worker",
-            });
-            const descInput = textInput(description, (v) => { description = v; }, {
-              placeholder: "e.g. Background Backup Daemon",
-            });
-            container.append(
-              field("Service Name", nameInput, "Will create <name>.service in /etc/systemd/system/"),
-              field("Description", descInput),
+          title: "Identity",
+          description: "Name the service and say what it does. The name becomes the unit file, for example backup-worker.service.",
+          render: (host) => {
+            host.append(
+              field("Service name", textInput(name, (value) => { name = value.trim(); }, { placeholder: "e.g. backup-worker" }), "Will create <name>.service in /etc/systemd/system/"),
+              field("Description", textInput(description, (value) => { description = value; }, { placeholder: "e.g. Background Backup Daemon" })),
             );
           },
-          isValid: () => {
-            if (!name) {
-              showToast({ title: "Please provide a service name", tone: "error" });
-              return false;
-            }
-            return true;
-          },
+          isValid: () => name.trim().length > 0,
         },
         {
-          title: "Execution Command",
-          description: "Binary to execute and working directory",
-          render: (container) => {
-            const execInput = textInput(execStart, (v) => { execStart = v; }, {
-              placeholder: "e.g. /usr/local/bin/node /opt/app/index.js",
-            });
-            const workdirInput = textInput(workingDir, (v) => { workingDir = v.trim(); }, {
-              placeholder: "Optional: /opt/app",
-            });
-            container.append(
-              field("ExecStart", execInput, "Absolute binary path and arguments"),
-              field("WorkingDirectory", workdirInput, "Optional execution root directory"),
+          title: "ExecStart",
+          description: "The program systemd runs. Give an absolute path and any arguments.",
+          render: (host) => {
+            host.append(
+              field("Command", textInput(execStart, (value) => { execStart = value; }, { placeholder: "e.g. /usr/local/bin/node /opt/app/index.js" }), "Absolute binary path and arguments."),
+              field("Working directory", textInput(workingDir, (value) => { workingDir = value.trim(); }, { placeholder: "Optional: /opt/app" }), "Optional execution root directory."),
             );
           },
-          isValid: () => {
-            if (!execStart) {
-              showToast({ title: "Please provide an ExecStart command", tone: "error" });
-              return false;
-            }
-            return true;
-          },
+          isValid: () => execStart.trim().length > 0,
         },
         {
-          title: "Process Lifecycle",
-          description: "User execution and restart policies",
-          render: (container) => {
-            const userInput = textInput(user, (v) => { user = v.trim(); }, {
-              placeholder: "root",
-            });
-            const restartSelector = select(
-              restart,
-              [
-                ["always", "always (restart automatically on exit or crash)"],
-                ["on-failure", "on-failure (restart only if crashed)"],
-                ["no", "no (do not restart)"],
-              ],
-              (v) => { restart = v; },
-            );
-            container.append(
-              field("User", userInput, "System user to run this process as"),
-              field("Restart Policy", restartSelector),
+          title: "Lifecycle",
+          description: "Which user runs it and what happens when it exits.",
+          render: (host) => {
+            host.append(
+              field("User", textInput(user, (value) => { user = value.trim(); }, { placeholder: "root" }), "System user to run this process as."),
+              field("Restart policy", select(restart, RESTART_OPTIONS, (value) => { restart = value; })),
+              failure,
             );
           },
         },
       ],
-      {
-        finishLabel: "Create & Register",
-        onFinish: async () => {
-          try {
-            await servicesApi.create({
-              name,
-              description,
-              exec_start: execStart,
-              working_dir: workingDir || undefined,
-              restart,
-              user,
-            });
-            showToast({ title: `Created service ${name}.service`, tone: "ok" });
-            load();
-          } catch (err) {
-            showToast({ title: err instanceof Error ? err.message : String(err), tone: "error" });
-          }
-        },
+      async () => {
+        try {
+          await servicesApi.create({
+            name,
+            description,
+            exec_start: execStart,
+            working_dir: workingDir || undefined,
+            restart,
+            user,
+          });
+          showToast({ title: `Created service ${name}.service`, tone: "ok" });
+          await load();
+        } catch (err) {
+          failure.textContent = errorText(err);
+          throw err;
+        }
       },
     );
-  };
+  }
 
-  const load = async () => {
-    status.textContent = "Loading services…";
+  async function load(): Promise<void> {
+    setStatus("Loading services…");
     try {
       servicesList = await servicesApi.list();
       renderServices();
-      status.textContent = `${servicesList.length} services loaded`;
+      setStatus(`${servicesList.length} service${servicesList.length === 1 ? "" : "s"}`);
     } catch (err) {
-      status.textContent = "Error loading services";
-      tableContainer.replaceChildren(emptyNote(err instanceof Error ? err.message : String(err)));
+      setStatus("Error loading services", "error");
+      tableContainer.replaceChildren(emptyNote(errorText(err)));
     }
-  };
-
-  reload.addEventListener("click", () => void load());
-  createBtn.addEventListener("click", openCreateModal);
+  }
 
   void load();
 
-  return {
-    root,
-    onShow: () => void load(),
-  };
+  return { root, onShow: () => void load() };
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }

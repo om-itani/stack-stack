@@ -47,8 +47,16 @@ pub fn save_secrets(path: &Path, secrets: &AppSecrets) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Replace all `{{secret.NAME}}` and `{{ secret.NAME }}` placeholders with decrypted values.
-/// Returns an error if any requested secret is not configured.
+/// Replace `{{secret.NAME}}` and `{{ secret.NAME }}` placeholders with stored values.
+///
+/// A placeholder may carry a default: `{{secret.NAME:-fallback}}`. The fallback
+/// is used when the secret is not configured, which is how a template can ship
+/// a working out-of-the-box value without forcing the operator to invent one
+/// first. Only when there is no stored value *and* no default is the name
+/// reported as missing.
+///
+/// Returns an error listing every unresolved name, so one render reports all
+/// of them rather than failing on the first.
 pub fn interpolate_secrets(yaml: &str, secrets: &AppSecrets) -> Result<String, ApiError> {
     let mut missing = Vec::new();
     let mut result = String::with_capacity(yaml.len());
@@ -62,10 +70,18 @@ pub fn interpolate_secrets(yaml: &str, secrets: &AppSecrets) -> Result<String, A
             let actual_end = actual_start + end_pos + 2;
             let tag = &yaml[actual_start + 2..actual_start + end_pos].trim();
 
-            if let Some(secret_name) = tag.strip_prefix("secret.") {
-                let name = secret_name.trim();
+            if let Some(secret_spec) = tag.strip_prefix("secret.") {
+                // Split the optional `:-default`. A bare `NAME` has no default;
+                // `NAME:-fallback` uses the fallback when the secret is unset.
+                let (name, default) = match secret_spec.split_once(":-") {
+                    Some((name, fallback)) => (name.trim(), Some(fallback)),
+                    None => (secret_spec.trim(), None),
+                };
+
                 if let Some(value) = secrets.secrets.get(name) {
                     result.push_str(value);
+                } else if let Some(fallback) = default {
+                    result.push_str(fallback);
                 } else {
                     missing.push(name.to_string());
                 }
@@ -119,6 +135,36 @@ mod tests {
         let yaml = "services:\n  db:\n    password: {{secret.UNDEFINED_SECRET}}\n";
         let err = interpolate_secrets(yaml, &app_secrets).expect_err("should have failed");
         assert!(err.to_string().contains("UNDEFINED_SECRET"));
+    }
+
+    #[test]
+    fn default_value_is_used_when_secret_is_unset() {
+        // The catalog ships templates like
+        // `{{secret.CALAGOPUS_DB_PASSWORD:-calagopus_secret_pw}}`, so a missing
+        // secret must fall back rather than abort the whole render.
+        let app_secrets = AppSecrets::default();
+        let yaml = "password: {{secret.CALAGOPUS_DB_PASSWORD:-calagopus_secret_pw}}";
+        let rendered = interpolate_secrets(yaml, &app_secrets).expect("default should apply");
+        assert_eq!(rendered, "password: calagopus_secret_pw");
+    }
+
+    #[test]
+    fn a_configured_secret_beats_its_default() {
+        let mut app_secrets = AppSecrets::default();
+        app_secrets
+            .secrets
+            .insert("DB_PASS".to_string(), "real-value".to_string());
+        let yaml = "password: {{secret.DB_PASS:-fallback}}";
+        let rendered = interpolate_secrets(yaml, &app_secrets).expect("interpolation failed");
+        assert_eq!(rendered, "password: real-value");
+    }
+
+    #[test]
+    fn a_name_without_default_still_reports_missing() {
+        // Guards the fix from over-correcting: only `:-` creates a fallback.
+        let app_secrets = AppSecrets::default();
+        let yaml = "password: {{secret.NOPE}}";
+        assert!(interpolate_secrets(yaml, &app_secrets).is_err());
     }
 
     #[test]

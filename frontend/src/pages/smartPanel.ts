@@ -209,15 +209,15 @@ export function buildSmartPanel(): HTMLElement {
     }
 
     if (state.config.devices.length > 0) {
-      const table = el("table", { class: "w-full text-[11px]" });
+      const table = el("table", { class: "dtable" });
       table.append(
         el("thead", {}, [
           el("tr", {}, [
-            el("th", { class: "px-1 py-0.5 text-left text-[10px] uppercase text-neutral-600", text: "device" }),
-            el("th", { class: "px-1 py-0.5 text-left text-[10px] uppercase text-neutral-600", text: "type" }),
-            el("th", { class: "px-1 py-0.5 text-left text-[10px] uppercase text-neutral-600", text: "short" }),
-            el("th", { class: "px-1 py-0.5 text-left text-[10px] uppercase text-neutral-600", text: "long" }),
-            el("th", { class: "px-1 py-0.5" }),
+            el("th", { text: "Device" }),
+            el("th", { text: "Type" }),
+            el("th", { text: "Short test" }),
+            el("th", { text: "Long test" }),
+            el("th", {}),
           ]),
         ]),
       );

@@ -10,7 +10,7 @@
 import { debugApi, mcpApi } from "../api";
 import type { ConfigRef, PingReport } from "../api";
 import { showToast } from "../toast";
-import { badge, button, el, panel, select, textInput } from "../ui";
+import { badge, btn, dropdown, el, field, pageHead, panel, textInput } from "../ui";
 
 export interface PageHandle {
   root: HTMLElement;
@@ -30,8 +30,12 @@ function statusBadge(status: number, ok: boolean): HTMLElement {
 export function createDeveloperPage(): PageHandle {
   const root = el("div", { class: "flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4" });
 
-  const status = el("div", { class: "tabular text-[11px] text-neutral-500" });
-  const toolbar = el("section", { class: "panel flex flex-wrap items-center gap-2 px-3 py-2" });
+  const head = pageHead(
+    "Developer",
+    "Read-only diagnostics: ping every route, inspect the saved config, and read this service's own log.",
+  );
+  const status = head.sub;
+  const toolbar = head.actions;
 
   const pingHost = el("div", { class: "flex flex-col gap-2" });
   const configHost = el("div", { class: "flex flex-col gap-2" });
@@ -74,15 +78,14 @@ export function createDeveloperPage(): PageHandle {
     // Live AI Self-Test Runner
     const testOutput = el("pre", {
       class: "font-mono text-[11px] text-neutral-300 p-3 bg-[#090d16] rounded border border-white/5 overflow-x-auto min-h-16 whitespace-pre-wrap",
-      text: "Click 'Run AI Diagnostic Self-Test' to evaluate homeserver health, Samba (port 445), Docker, and system resources via MCP.",
+      text: "Run the AI diagnostic self-test to check homeserver health, Samba (port 445), Docker, and system resources via MCP.",
     });
 
-    const runTestBtn = button(
- "Run AI Diagnostic Self-Test",
-      "border-emerald-600 bg-emerald-500/20 text-emerald-300 font-semibold text-xs px-3 py-1.5 hover:bg-emerald-500/30",
+    const runTestBtn = btn(
+      "Run AI diagnostic self-test",
       async () => {
         runTestBtn.disabled = true;
-        runTestBtn.textContent = "Running Self-Test…";
+        runTestBtn.textContent = "Running self-test…";
         testOutput.textContent = "Executing self-test via MCP…";
         try {
           const report = await mcpApi.callTool("run_diagnostic_self_test");
@@ -93,7 +96,7 @@ export function createDeveloperPage(): PageHandle {
           showToast({ tone: "error", title: "Self-Test Error", message: errorText(err) });
         } finally {
           runTestBtn.disabled = false;
-          runTestBtn.textContent = "Run AI Diagnostic Self-Test";
+          runTestBtn.textContent = "Run AI diagnostic self-test";
         }
       },
     );
@@ -105,30 +108,25 @@ export function createDeveloperPage(): PageHandle {
     const probePortInput = textInput(String(probePort), (v) => { probePort = parseInt(v) || 445; }, { placeholder: "445" });
     const probeResult = el("span", { class: "text-xs font-mono text-neutral-400" });
 
-    const probeBtn = button(
-      "Probe Port",
-      "border-indigo-600 bg-indigo-500/20 text-indigo-300 text-xs px-3 py-1 hover:bg-indigo-500/30",
-      async () => {
-        probeBtn.disabled = true;
-        probeResult.textContent = "Probing…";
-        try {
-          const res = await mcpApi.callTool("test_network_port", { host: probeHost.trim(), port: probePort, timeout_seconds: 3 });
-          const parsed = JSON.parse(res);
-          probeResult.textContent = parsed.status || res;
-          probeResult.className = parsed.reachable ? "text-xs font-mono text-emerald-400" : "text-xs font-mono text-rose-400";
-        } catch (err) {
-          probeResult.textContent = errorText(err);
-          probeResult.className = "text-xs font-mono text-rose-400";
-        } finally {
-          probeBtn.disabled = false;
-        }
-      },
-    );
+    const probeBtn = btn("Probe port", async () => {
+      probeBtn.disabled = true;
+      probeResult.textContent = "Probing…";
+      try {
+        const res = await mcpApi.callTool("test_network_port", { host: probeHost.trim(), port: probePort, timeout_seconds: 3 });
+        const parsed = JSON.parse(res);
+        probeResult.textContent = parsed.status || res;
+        probeResult.className = parsed.reachable ? "text-xs font-mono text-emerald-400" : "text-xs font-mono text-rose-400";
+      } catch (err) {
+        probeResult.textContent = errorText(err);
+        probeResult.className = "text-xs font-mono text-rose-400";
+      } finally {
+        probeBtn.disabled = false;
+      }
+    }, "default", true);
 
-    const probeRow = el("div", { class: "flex flex-wrap items-center gap-2 p-2.5 bg-white/[0.02] border border-white/5 rounded-lg" }, [
-      el("span", { class: "text-xs font-semibold text-neutral-300", text: "Port Reachability Tester:" }),
-      fieldLike("Host", probeHostInput),
-      fieldLike("Port", probePortInput),
+    const probeRow = el("div", { class: "flex flex-wrap items-end gap-3 p-2.5 bg-white/[0.02] border border-white/5 rounded-lg" }, [
+      field("Host", probeHostInput, "Address of the machine to reach, e.g. 192.168.0.3 or 127.0.0.1."),
+      field("Port", probePortInput, "TCP port to test, e.g. 445 for Samba."),
       probeBtn,
       probeResult,
     ]);
@@ -144,10 +142,10 @@ export function createDeveloperPage(): PageHandle {
     status.textContent = text;
     status.className =
       tone === "error"
-        ? "tabular text-[11px] text-rose-400"
+        ? "page-head-sub tabular text-rose-400"
         : tone === "ok"
-          ? "tabular text-[11px] text-emerald-400"
-          : "tabular text-[11px] text-neutral-500";
+          ? "page-head-sub tabular text-emerald-400"
+          : "page-head-sub tabular text-neutral-500";
   }
 
   // -------------------------------------------------------------------------
@@ -214,20 +212,20 @@ export function createDeveloperPage(): PageHandle {
 
     // Never say "missing": a document that has not been written yet is still
     // shown, because the endpoint returns the effective (defaults-merged) JSON.
-    const options: [string, string][] = configs.map((entry) => [
-      entry.name,
-      entry.exists ? entry.name : `${entry.name} (defaults)`,
-    ]);
+    const configOptions: { value: string; label: string; hint?: string }[] = configs.map((entry) => ({
+      value: entry.name,
+      label: entry.name,
+      hint: entry.exists ? undefined : "defaults (no file written)",
+    }));
+    if (configOptions.length === 0) {
+      configOptions.push({ value: selectedConfig, label: selectedConfig });
+    }
+    const documentPicker = dropdown(selectedConfig, configOptions, (value) => {
+      selectedConfig = value;
+      void showConfig();
+    }, "Choose a document…");
     const bar = el("div", { class: "flex flex-wrap items-end gap-3" });
-    bar.append(
-      fieldLike(
-        "document",
-        select(selectedConfig, options.length ? options : [[selectedConfig, selectedConfig]], (value) => {
-          selectedConfig = value;
-          void showConfig();
-        }),
-      ),
-    );
+    bar.append(field("Document", documentPicker.root, "The saved config file to read back, merged with defaults."));
     card.body.append(bar);
 
     const pre = el("pre", {
@@ -266,7 +264,7 @@ export function createDeveloperPage(): PageHandle {
   async function loadSystemLog(): Promise<void> {
     const card = panel("system log");
     card.body.className = "flex flex-col gap-2 px-3 py-2";
-    const refresh = button("refresh", "", () => void loadSystemLog());
+    const refresh = btn("refresh", () => void loadSystemLog(), "default", true);
     card.body.append(
       el("div", { class: "flex flex-wrap items-center gap-2" }, [
         el("span", {
@@ -304,18 +302,16 @@ export function createDeveloperPage(): PageHandle {
   // -------------------------------------------------------------------------
 
   toolbar.append(
-    el("span", { class: "panel-title text-[10px]", text: "developer" }),
-    button("ping all endpoints", "text-emerald-400 hover:border-emerald-500", () => void pingAll()),
-    button("refresh configs", "", () => void loadConfigs()),
-    el("span", { class: "ml-auto" }),
-    button("force frontend error", "text-rose-400 hover:border-rose-500", () => {
+    btn("ping all endpoints", () => void pingAll()),
+    btn("refresh configs", () => void loadConfigs()),
+    btn("force frontend error", () => {
       // Thrown from a timer so it surfaces as a window `error`event, which is
       // exactly what the global boundary must catch.
       window.setTimeout(() => {
         throw new Error("Forced frontend error (Developer page)");
       });
-    }),
-    button("force api error", "text-rose-400 hover:border-rose-500", async () => {
+    }, "danger"),
+    btn("force api error", async () => {
       try {
         await debugApi.forceError();
         // Reaching here means the 400 was swallowed somewhere; say so loudly.
@@ -333,11 +329,10 @@ export function createDeveloperPage(): PageHandle {
           message: "The forced 400 was caught, logged and shown as a toast.",
         });
       }
-    }),
-    status,
+    }, "danger"),
   );
 
-  root.append(toolbar, mcpHost, pingHost, configHost, logHost);
+  root.append(head.root, mcpHost, pingHost, configHost, logHost);
 
   return {
     root,
@@ -350,10 +345,3 @@ export function createDeveloperPage(): PageHandle {
   };
 }
 
-/** A labelled field without pulling in the wider form helpers. */
-function fieldLike(label: string, control: HTMLElement): HTMLElement {
-  return el("label", { class: "flex flex-col gap-0.5 text-[10px] text-neutral-500" }, [
-    el("span", { text: label }),
-    control,
-  ]);
-}

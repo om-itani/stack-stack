@@ -157,6 +157,12 @@ pub fn installed_ids(cfg: &Config) -> Vec<String> {
 // ---------------------------------------------------------------------------
 
 /// Write the app's compose file and bring it up. Returns compose output.
+///
+/// If the template contains `{{secret.NAME}}` placeholders they are rendered the
+/// same way `deploy_stack` renders them: the persisted `docker-compose.yml` keeps
+/// the template (so re-installing does not bake a stale password into the file),
+/// and compose runs against a temporary 0600 file holding the substituted
+/// values, which is removed afterwards.
 pub async fn install(cfg: &Config, raw_id: &str) -> Result<String, ApiError> {
     let id = sanitize_app_id(raw_id)?.to_string();
     let app = catalog(cfg)
@@ -173,11 +179,43 @@ pub async fn install(cfg: &Config, raw_id: &str) -> Result<String, ApiError> {
     let dir = app_dir(cfg, &id);
     let compose = app.compose;
     let dir_for_write = dir.clone();
-    tokio::task::spawn_blocking(move || write_compose(&dir_for_write, compose.as_bytes()))
+    let bytes = compose.as_bytes().to_vec();
+    tokio::task::spawn_blocking(move || write_compose(&dir_for_write, &bytes))
         .await
         .map_err(|err| ApiError::internal(format!("install task failed: {err}")))??;
 
-    let output = run_compose(&dir, &["up", "-d"], cfg.compose_timeout_s).await?;
+    let has_secrets = compose.contains("{{secret.") || compose.contains("{{ secret.");
+    let (target_compose, temp_cleanup) = if has_secrets {
+        let secrets =
+            crate::services::secrets::load_secrets(std::path::Path::new(&cfg.app_secrets_path));
+        let rendered = crate::services::secrets::interpolate_secrets(&compose, &secrets)?;
+        let temp_path = dir.join(format!(".docker-compose.{}.rendered.tmp", std::process::id()));
+        std::fs::write(&temp_path, rendered.as_bytes())
+            .map_err(|err| ApiError::internal(format!("cannot write temporary compose: {err}")))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&temp_path, std::fs::Permissions::from_mode(0o600));
+        }
+        (temp_path.clone(), Some(temp_path))
+    } else {
+        (compose_path(cfg, &id), None)
+    };
+
+    let args = vec![
+        "-p".to_string(),
+        id.clone(),
+        "-f".to_string(),
+        target_compose.to_string_lossy().into_owned(),
+        "up".to_string(),
+        "-d".to_string(),
+        "--remove-orphans".to_string(),
+    ];
+    let run_res = run_compose_owned(&dir, args, cfg.compose_timeout_s).await;
+    if let Some(temp) = temp_cleanup {
+        let _ = std::fs::remove_file(temp);
+    }
+    let output = run_res?;
     tracing::info!(app = %id, "app-store install finished");
     Ok(output)
 }
