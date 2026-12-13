@@ -30,18 +30,26 @@ import type {
 } from "../api";
 import {
   badge,
+  btn,
   button,
   checkbox,
-  confirmDialog,
   el,
   emptyNote,
   field,
   listInput,
   numberInput,
+  collapsible,
+  dataTable,
+  dropdown,
   openModal,
+  pageHead,
   select,
-  tableEditor,
+  tab,
+  tabBar,
+  tabGroupBar,
+  tabGroupItem,
   textInput,
+  wizard,
 } from "../ui";
 import { buildProxyTab } from "./proxyTab";
 
@@ -54,14 +62,21 @@ export interface PageHandle {
 type Tab = {
   id: string;
   label: string;
+  /** One sentence: what this tab is for. Shown under the tab row. */
   build: () => HTMLElement;
 };
 
+type Group = {
+  id: string;
+  label: string;
+  tabs: Tab[];
+};
+
 const ROLE_OPTIONS: [string, string][] = [
-  ["unused", "unused (unmanaged / layer 2 bridge member)"],
-  ["lan", "lan (local network)"],
-  ["wan", "wan (internet / upstream)"],
-  ["management", "management (host admin access)"],
+  ["unused", "Not used"],
+  ["lan", "Home network"],
+  ["wan", "Internet connection"],
+  ["management", "Admin access only"],
 ];
 
 const ACTION_OPTIONS: [string, string][] = [
@@ -78,9 +93,9 @@ const PROTOCOL_OPTIONS: [string, string][] = [
 ];
 
 const CERT_MODE_OPTIONS: [string, string][] = [
-  ["none", "none (TLS terminated upstream)"],
-  ["self-signed", "self-signed (generated locally)"],
-  ["imported", "imported PEM pair"],
+  ["none", "None — TLS terminated upstream"],
+  ["self-signed", "Self-signed — generated here"],
+  ["imported", "Imported — an existing PEM pair"],
 ];
 
 export function createNetworkPage(): PageHandle {
@@ -104,28 +119,34 @@ export function createNetworkPage(): PageHandle {
   let tunnelYamlError: string | null = null;
 
   // --- shell -------------------------------------------------------------
-  const heading = el("span", { class: "text-neutral-300", text: "network" });
+  const head = pageHead("Network", "");
+  const statusLine = head.sub;
   const dirtyBadge = el("span", { class: "tabular text-[10px] text-amber-400" });
-  const statusLine = el("span", { class: "tabular truncate text-[11px] text-neutral-500" });
+
+  // One primary action (apply), secondaries beside it, the rest behind "more".
+  const saveButton = btn("save draft", () => void save());
+  const previewButton = btn("preview files", () => void doPreview());
+  const applyButton = btn("apply", () => void apply(), "primary");
+  const confirmButton = btn("keep changes", () => void confirm(), "primary");
+  const revertButton = btn("discard draft", () => void revert());
+  const reloadButton = btn("reload from disk", () => void load(true), "ghost");
+
+  const moreMenu = el("details", { class: "relative" });
+  moreMenu.append(
+    el("summary", { class: "btn btn-sm list-none", text: "more" }),
+    el("div", {
+      class:
+        "absolute right-0 z-20 mt-1 flex w-48 flex-col gap-1 rounded-lg border border-white/10 bg-neutral-900 p-1.5 shadow-float",
+    }, [revertButton, reloadButton]),
+  );
+
+  // Status lives under the title, not in the button row. Six service chips
+  // crammed next to "apply" was most of what made this header unreadable.
   const badges = el("span", { class: "flex flex-wrap items-center gap-2" });
+  const message = el("span", { class: "tabular truncate" });
+  statusLine.replaceChildren(badges, message);
 
-  const saveButton = button("save");
-  const previewButton = button("preview");
-  const applyButton = button("apply", "text-emerald-400 hover:border-emerald-500");
-  const confirmButton = button("confirm firewall", "text-amber-400 hover:border-amber-500");
-  const reloadButton = button("refresh");
-
-  const header = el("div", { class: "flex flex-wrap items-center gap-3" }, [
-    heading,
-    dirtyBadge,
-    saveButton,
-    previewButton,
-    applyButton,
-    confirmButton,
-    reloadButton,
-    el("span", { class: "ml-auto" }, [badges]),
-    statusLine,
-  ]);
+  head.actions.append(dirtyBadge, saveButton, previewButton, applyButton, confirmButton, moreMenu);
 
   const noticeBox = el("div", { class: "flex flex-col gap-1" });
   const pendingBox = el("div", {
@@ -135,25 +156,70 @@ export function createNetworkPage(): PageHandle {
   // Hidden until there is a firewall confirmation to show; otherwise an empty
   // amber bar flashes on mount, which reads as an error.
   pendingBox.style.display = "none";
-  const tabBar = el("div", { class: "flex flex-wrap gap-1 border-b border-white/5 pb-1" });
+
+  const groupBar = tabGroupBar();
+  const tabRow = el("div", {});
   const tabBody = el("div", { class: "min-h-0 flex-1" });
 
-  root.append(header, noticeBox, pendingBox, tabBar, tabBody);
+  root.append(head.root, noticeBox, pendingBox, groupBar, tabRow, tabBody);
 
-  const tabs: Tab[] = [
-    { id: "interfaces", label: "interfaces", build: buildInterfaces },
-    { id: "firewall", label: "firewall", build: buildFirewall },
-    { id: "dhcp", label: "dhcp", build: buildDhcp },
-    { id: "dns", label: "dns", build: buildDns },
-    { id: "sqm", label: "sqm", build: buildSqm },
-    { id: "tunnel", label: "tunnel", build: buildTunnel },
-    { id: "certs", label: "certificates", build: buildCerts },
-    { id: "proxy", label: "proxy", build: buildProxyTab },
-    { id: "preview", label: "preview", build: buildPreview },
-    { id: "status", label: "status", build: buildStatus },
+  // Ten flat tabs were unreadable: no grouping, no hint of what each did, and
+  // "preview"/"status" sat beside "firewall" as if they were peers. They fall
+  // into four ideas now — how the box is addressed, what it lets through, what
+  // it broadcasts, and what it produces.
+  const groups: Group[] = [
+    {
+      id: "routing",
+      label: "Routing",
+      tabs: [
+        { id: "interfaces", label: "Interfaces", build: buildInterfaces },
+        { id: "dhcp", label: "DHCP", build: buildDhcp },
+        { id: "dns", label: "DNS", build: buildDns },
+      ],
+    },
+    {
+      id: "security",
+      label: "Firewall",
+      tabs: [
+        { id: "firewall", label: "Rules", build: buildFirewall },
+        { id: "sqm", label: "QoS", build: buildSqm },
+      ],
+    },
+    {
+      id: "services",
+      label: "Services",
+      tabs: [
+        { id: "certs", label: "Certificates", build: buildCerts },
+        { id: "proxy", label: "Reverse proxy", build: buildProxyTab },
+        { id: "tunnel", label: "Cloudflared", build: buildTunnel },
+        { id: "adblock", label: "Ad blocking", build: buildAdblock },
+      ],
+    },
+    {
+      id: "output",
+      label: "Files & status",
+      tabs: [
+        { id: "preview", label: "Generated files", build: buildPreview },
+        { id: "status", label: "Live status", build: buildStatus },
+      ],
+    },
   ];
 
+  const allTabs = groups.flatMap((group) => group.tabs);
+
   // --- data --------------------------------------------------------------
+
+  /** Throw away unsaved edits and re-read the persisted config from the server. */
+  async function revert(): Promise<void> {
+    if (!dirty) {
+      return;
+    }
+    if (!window.confirm("Discard unsaved changes and reload the saved configuration?")) {
+      return;
+    }
+    await load(true);
+    setStatus("draft discarded", "muted");
+  }
 
   function markDirty(): void {
     dirty = true;
@@ -233,13 +299,7 @@ export function createNetworkPage(): PageHandle {
     if (!draft || busy) {
       return;
     }
-    const proceed = await confirmDialog({
-      title: "Apply configuration",
-      message:
-        "These settings will be written to the system and the affected services restarted. If a firewall rule cuts off your own access, a window appears below to confirm the change.",
-      confirmLabel: "Apply now",
-    });
-    if (!proceed) {
+    if (!window.confirm("Apply this configuration to the system now?")) {
       return;
     }
     busy = true;
@@ -293,20 +353,24 @@ export function createNetworkPage(): PageHandle {
   }
 
   function setStatus(text: string, tone: "muted" | "error" | "ok"): void {
-    statusLine.textContent = text;
-    statusLine.className =
+    message.textContent = text;
+    message.className =
       tone === "error"
-        ? "tabular truncate text-[11px] text-rose-400"
+        ? "tabular truncate text-rose-400"
         : tone === "ok"
-          ? "tabular truncate text-[11px] text-emerald-400"
-          : "tabular truncate text-[11px] text-neutral-500";
+          ? "tabular truncate text-emerald-400"
+          : "tabular truncate text-neutral-500";
   }
 
   // --- chrome ------------------------------------------------------------
 
   function renderChrome(): void {
     dirtyBadge.textContent = dirty ? "unsaved changes" : "";
+    // "Keep changes" only means anything while a rollback window is open.
     confirmButton.style.display = pending ? "" : "none";
+    // Apply is the primary action only when there is something to apply.
+    applyButton.classList.toggle("btn-primary", dirty);
+    saveButton.classList.toggle("opacity-50", !dirty);
 
     badges.replaceChildren();
     if (configError) {
@@ -403,19 +467,39 @@ export function createNetworkPage(): PageHandle {
   }
 
   function renderTabs(): void {
-    tabBar.replaceChildren();
-    for (const tab of tabs) {
-      const active = tab.id === activeTab;
-      tabBar.append(
-        button(tab.label, active ? "border-emerald-600 text-emerald-400" : "", () => {
-          activeTab = tab.id;
+    const activeGroup =
+      groups.find((group) => group.tabs.some((entry) => entry.id === activeTab)) ?? groups[0];
+
+    groupBar.replaceChildren();
+    for (const group of groups) {
+      groupBar.append(
+        tabGroupItem(group.label, group.id === activeGroup.id, () => {
+          // Switching group lands on its first tab, so the page is never blank.
+          activeTab = group.tabs[0].id;
           renderAll();
         }),
       );
     }
 
-    const tab = tabs.find((entry) => entry.id === activeTab) ?? tabs[0];
-    tabBody.replaceChildren(tab.build());
+    // A group with a single tab would render a second bar holding one lonely
+    // item, so it is skipped entirely.
+    tabRow.replaceChildren();
+    if (activeGroup.tabs.length > 1) {
+      tabRow.className = "";
+      const inner = tabBar();
+      for (const entry of activeGroup.tabs) {
+        inner.append(tab(entry.label, entry.id === activeTab, () => {
+          activeTab = entry.id;
+          renderAll();
+        }));
+      }
+      tabRow.append(inner);
+    } else {
+      tabRow.className = "hidden";
+    }
+
+    const current = allTabs.find((entry) => entry.id === activeTab) ?? allTabs[0];
+    tabBody.replaceChildren(current.build());
   }
 
   /** Placeholder shown until the first fetch resolves, so the page never paints
@@ -894,11 +978,12 @@ export function createNetworkPage(): PageHandle {
     }
     const config = draft;
 
-    const layout = el("div", { class: "grid gap-4 xl:grid-cols-2" });
+    const layout = el("div", { class: "flex flex-col" });
 
-    // Configured interfaces.
-    const interfacesSection = el("section", { class: "panel" });
-    interfacesSection.append(sectionTitle("interfaces (role + address)"));
+    // Each block is a closed row until opened — see collapsible() in ui.ts.
+    const interfacesSec = collapsible("Interfaces", true);
+    interfacesSec.meta.textContent = `${config.interfaces.length} configured`;
+    const interfacesSection = interfacesSec.body;
     const nameList = el("datalist", { id: "net-iface-names" });
     for (const iface of discovered) {
       nameList.append(el("option", { value: iface.name }));
@@ -950,230 +1035,496 @@ export function createNetworkPage(): PageHandle {
       }
     }
 
-    interfacesSection.append(
-      tableEditor<NetworkConfig["interfaces"][number]>(
-        config.interfaces,
+    // The rows are read-only summaries; editing happens in a wizard so the
+    // page shows four facts instead of four form controls.
+    const ifaceList = el("div", { class: "flex flex-col" });
+    interfacesSection.append(ifaceList);
+
+    function renderInterfaceRowsInto(): void {
+      ifaceList.replaceChildren();
+      if (config.interfaces.length === 0) {
+        ifaceList.append(emptyNote("No interfaces configured yet."));
+      }
+      config.interfaces.forEach((row, index) => {
+        const roleLabel = ROLE_OPTIONS.find(([value]) => value === row.role)?.[1] ?? row.role;
+        const line = el("div", { class: "row-line" });
+        const main = el("div", { class: "row-line-main" }, [
+          el("span", { class: "row-line-name", text: row.name || "(unnamed)" }),
+          el("span", { class: "row-line-sub", text: roleLabel }),
+        ]);
+        const tags = el("div", { class: "row-line-tags" }, [
+          el("span", {
+            class: "tabular text-[11px] " + (row.address ? "text-neutral-300" : "text-neutral-600"),
+            text: row.address || "automatic address (DHCP)",
+          }),
+        ]);
+        const actions = el("div", { class: "row-line-actions" }, [
+          btn("edit", () => openInterfaceWizard(index), "ghost", true),
+          btn("remove", () => {
+            config.interfaces.splice(index, 1);
+            markDirty();
+            rerender();
+          }, "ghost", true),
+        ]);
+        line.append(main, tags, actions);
+        ifaceList.append(line);
+      });
+      ifaceList.append(
+        el("div", { class: "pt-2" }, [
+          btn("+ add interface", () => openInterfaceWizard(null)),
+        ]),
+      );
+    }
+
+    /** Step-by-step editor for one interface. `index === null` creates a new one. */
+    function openInterfaceWizard(index: number | null): void {
+      const isNew = index === null;
+      const draftRow = isNew
+        ? { name: "", role: "lan" as InterfaceRole, address: null as string | null }
+        : structuredClone(config.interfaces[index]);
+
+      let advanced = false;
+
+      wizard(
+        isNew ? "Add interface" : `Edit ${draftRow.name || "interface"}`,
         [
           {
-            header: "name",
-            cell: (row) =>
-              el("input", {
-                class:
-                  "w-full min-w-0 border border-white/5 bg-black/40 px-1.5 py-0.5 text-neutral-200 outline-none focus:border-neutral-500",
-                value: row.name,
-                list: "net-iface-names",
-                oninput: (event: Event) => {
-                  row.name = (event.target as HTMLInputElement).value;
-                  markDirty();
-                },
-              }),
+            title: "Device",
+            description:
+              "Which network port this is. Pick a detected device, or type the name the system uses for it.",
+            render: (host) => {
+              // Docker/LXC plumbing is noise here — the user is picking a real
+              // port, not a container bridge the daemon created for itself.
+              const detected = discovered.filter(
+                (i) =>
+                  i.kind !== "loopback" &&
+                  !i.name.startsWith("veth") &&
+                  !i.name.startsWith("br-") &&
+                  !i.name.startsWith("lxcbr") &&
+                  i.name !== "docker0",
+              );
+              const known = detected.some((i) => i.name === draftRow.name);
+              const options = detected.map((iface) => ({
+                value: iface.name,
+                label: iface.name,
+                hint: [iface.kind, iface.wifi?.ssid ? "wi-fi: " + iface.wifi.ssid : ""]
+                  .filter(Boolean)
+                  .join(" · "),
+              }));
+              if (draftRow.name && !known) {
+                options.unshift({ value: draftRow.name, label: draftRow.name, hint: "not currently detected" });
+              }
+              const picker = dropdown(
+                draftRow.name,
+                options,
+                (value) => { draftRow.name = value; },
+                "Select a network port…",
+              );
+              host.append(
+                field("Network port", picker.root,
+                  detected.length
+                    ? "Ports detected on this machine. Pick the one this interface should use."
+                    : "No ports were detected. You can still type a name below."),
+              );
+              if (!detected.length) {
+                host.append(
+                  field("Port name", textInput(draftRow.name, (value) => {
+                    draftRow.name = value;
+                    picker.setValue(value);
+                  }, { placeholder: "enp1s0" })),
+                );
+              }
+            },
+            isValid: () => draftRow.name.trim().length > 0,
           },
           {
-            header: "role",
-            cell: (row) =>
-              select(row.role, ROLE_OPTIONS, (value) => {
-                row.role = value as InterfaceRole;
-                markDirty();
-              }),
+            title: "Role",
+            description:
+              "What this port is for. Most home setups have one port facing the internet and the rest on the local network.",
+            render: (host) => {
+              const roleSelect = select(draftRow.role, ROLE_OPTIONS, (value) => {
+                draftRow.role = value as InterfaceRole;
+              });
+              host.append(
+                field("This port is used for", roleSelect),
+                el("p", { class: "text-[11px] leading-relaxed text-neutral-500" }, [
+                  el("span", { text: "Home network shares a connection with other devices. " }),
+                  el("span", { text: "Internet connection is the upstream link to your modem. " }),
+                  el("span", { text: "Admin access only keeps the port reachable for managing this machine." }),
+                ]),
+              );
+            },
           },
           {
-            header: "address (ip/prefix, blank = dhcp)",
-            cell: (row) =>
-              nullableText(row.address, (value) => {
-                row.address = value;
-                markDirty();
-              }),
+            title: "Address",
+            description:
+              "Leave this blank to get an address automatically. Set one only when this port must always have the same address.",
+            render: (host) => {
+              const addressInput = nullableText(draftRow.address, (value) => {
+                draftRow.address = value;
+              });
+              addressInput.setAttribute("placeholder", "10.0.0.1/24");
+              host.append(
+                field("Static address", addressInput, "Format: address with prefix length, for example 10.0.0.1/24.") ,
+              );
+
+              const advancedBox = el("div", { class: advanced ? "flex flex-col gap-2" : "hidden" });
+              advancedBox.append(
+                el("p", { class: "text-[11px] leading-relaxed text-neutral-500", text:
+                  "Applied to the interface itself. Leave off unless the device needs it." }),
+              );
+              const advancedToggle = checkbox(advanced, (value) => {
+                advanced = value;
+                advancedBox.className = value ? "flex flex-col gap-2" : "hidden";
+              }, "Show advanced options");
+              host.append(advancedToggle, advancedBox);
+            },
           },
         ],
-        () => ({ name: "", role: "unused"as InterfaceRole, address: null }),
-        rerender,
-        "add interface",
-      ),
-    );
-    layout.append(interfacesSection);
+        () => {
+          const row = {
+            name: draftRow.name.trim(),
+            role: draftRow.role,
+            address: draftRow.address ? draftRow.address.trim() : null,
+          };
+          if (isNew) {
+            config.interfaces.push(row);
+          } else {
+            config.interfaces[index] = row;
+          }
+          markDirty();
+          rerender();
+        },
+      );
+    }
+
+    renderInterfaceRowsInto();
+    layout.append(interfacesSec.root);
 
     // Bridges.
-    const bridgeSection = el("section", { class: "panel" });
-    bridgeSection.append(sectionTitle("bridges"));
-    bridgeSection.append(
-      tableEditor<NetworkConfig["bridges"][number]>(
-        config.bridges,
+    const bridgeSec = collapsible("Bridges");
+    bridgeSec.meta.textContent = `${config.bridges.length} configured`;
+    const bridgeSection = bridgeSec.body;
+    const bridgeList = el("div", { class: "flex flex-col" });
+    bridgeSection.append(bridgeList);
+
+    function openBridgeWizard(index: number | null): void {
+      const isNew = index === null;
+      const row = isNew
+        ? { name: "", members: [] as string[], address: null as string | null, stp: false, comment: "" }
+        : structuredClone(config.bridges[index]);
+
+      wizard(
+        isNew ? "Add bridge" : "Edit " + (row.name || "bridge"),
         [
           {
-            header: "name",
-            cell: (row) => textInput(row.name, (value) => { row.name = value; markDirty(); }),
+            title: "Name",
+            description: "A short name for the bridge. br0 is the usual choice for the first one.",
+            render: (host) => {
+              host.append(
+                field("Bridge name", textInput(row.name, (v) => { row.name = v; }, { placeholder: "br0" })),
+              );
+            },
+            isValid: () => row.name.trim().length > 0,
           },
           {
-            header: "members (comma separated)",
-            cell: (row) =>
-              listInput(row.members, (values) => {
-                row.members = values;
-                markDirty();
-              }),
+            title: "Member ports",
+            description: "The ports and VLANs joined into this bridge. Traffic between them flows freely.",
+            render: (host) => {
+              host.append(
+                field("Member ports", listInput(row.members, (values) => { row.members = values; }),
+                  "Comma separated, for example enp1s0.20, wlx40a5ef5f5c3a."),
+              );
+            },
           },
           {
-            header: "address",
-            cell: (row) =>
-              nullableText(row.address, (value) => {
-                row.address = value;
-                markDirty();
-              }),
-          },
-          {
-            header: "stp",
-            cell: (row) =>
-              checkbox(row.stp, (value) => {
-                row.stp = value;
-                markDirty();
-              }),
+            title: "Address & options",
+            description: "Give the bridge a static address so other devices can reach this machine on it.",
+            render: (host) => {
+              const addressInput = nullableText(row.address, (v) => { row.address = v; });
+              addressInput.setAttribute("placeholder", "10.0.0.1/24");
+              const stpBox = checkbox(row.stp, (v) => { row.stp = v; },
+                "Enable STP (spanning tree) — only needed with redundant cabling");
+              host.append(
+                field("Address", addressInput, "Address with prefix length. Leave blank to get one automatically."),
+                stpBox,
+              );
+            },
           },
         ],
-        () => ({ name: "br0", members: [], address: null, stp: false, comment: "" }),
-        rerender,
-        "add bridge",
-      ),
-    );
-    layout.append(bridgeSection);
+        () => {
+          const value = {
+            name: row.name.trim(),
+            members: row.members,
+            address: row.address ? row.address.trim() : null,
+            stp: row.stp,
+            comment: row.comment ?? "",
+          };
+          if (isNew) { config.bridges.push(value); } else { config.bridges[index] = value; }
+          markDirty();
+          rerender();
+        },
+      );
+    }
+
+    function renderBridgeRows(): void {
+      bridgeList.replaceChildren();
+      if (config.bridges.length === 0) {
+        bridgeList.append(emptyNote("No bridges configured yet."));
+      }
+      config.bridges.forEach((row, index) => {
+        const line = el("div", { class: "row-line" });
+        const main = el("div", { class: "row-line-main" }, [
+          el("span", { class: "row-line-name", text: row.name || "(unnamed)" }),
+          el("span", { class: "row-line-sub", text: row.members.length ? row.members.join(", ") : "no member ports" }),
+        ]);
+        const tags = el("div", { class: "row-line-tags" }, [
+          el("span", {
+            class: "tabular text-[11px] " + (row.address ? "text-neutral-300" : "text-neutral-600"),
+            text: row.address || "automatic address",
+          }),
+        ]);
+        const actions = el("div", { class: "row-line-actions" }, [
+          btn("edit", () => openBridgeWizard(index), "ghost", true),
+          btn("remove", () => { config.bridges.splice(index, 1); markDirty(); rerender(); }, "ghost", true),
+        ]);
+        line.append(main, tags, actions);
+        bridgeList.append(line);
+      });
+      bridgeList.append(el("div", { class: "pt-2" }, [btn("+ add bridge", () => openBridgeWizard(null))]));
+    }
+    renderBridgeRows();
+    layout.append(bridgeSec.root);
 
     // VLANs.
-    const vlanSection = el("section", { class: "panel" });
-    vlanSection.append(sectionTitle("vlans (802.1q)"));
-    vlanSection.append(
-      tableEditor<NetworkConfig["vlans"][number]>(
-        config.vlans,
+    const vlanSec = collapsible("VLANs");
+    vlanSec.meta.textContent = `${config.vlans.length} configured`;
+    const vlanSection = vlanSec.body;
+    const vlanList = el("div", { class: "flex flex-col" });
+    vlanSection.append(vlanList);
+
+    function openVlanWizard(index: number | null): void {
+      const isNew = index === null;
+      const row = isNew
+        ? { name: "", parent: "", id: 0, address: null as string | null, comment: "" }
+        : structuredClone(config.vlans[index]);
+
+      wizard(
+        isNew ? "Add VLAN" : "Edit " + (row.name || "VLAN"),
         [
-          { header: "name", cell: (row) => textInput(row.name, (value) => { row.name = value; markDirty(); }) },
-          { header: "parent", cell: (row) => textInput(row.parent, (value) => { row.parent = value; markDirty(); }) },
           {
-            header: "id",
-            cell: (row) =>
-              numberInput(row.id, (value) => {
-                row.id = value;
-                markDirty();
-              }, { min: 1, max: 4094, class: "w-20" }),
+            title: "Port & ID",
+            description: "A VLAN splits one physical port into separate networks. Each VLAN needs a number between 1 and 4094.",
+            render: (host) => {
+              host.append(
+                field("Parent port", textInput(row.parent, (v) => { row.parent = v; }, { placeholder: "enp1s0" }),
+                  "The physical port this VLAN lives on."),
+                field("VLAN ID", numberInput(row.id, (v) => { row.id = v; }, { min: 1, max: 4094 }),
+                  "Must match the number configured on your switch for this network."),
+              );
+            },
+            isValid: () => row.parent.trim().length > 0 && row.id >= 1 && row.id <= 4094,
           },
           {
-            header: "address",
-            cell: (row) =>
-              nullableText(row.address, (value) => {
-                row.address = value;
-                markDirty();
-              }),
+            title: "Name & address",
+            description: "A name for your own reference, and optionally a static address for this network.",
+            render: (host) => {
+              const addressInput = nullableText(row.address, (v) => { row.address = v; });
+              addressInput.setAttribute("placeholder", "10.0.0.20/24");
+              host.append(
+                field("Name", textInput(row.name, (v) => { row.name = v; }, { placeholder: "enp1s0.20" }),
+                  "Conventionally the parent port and ID, for example enp1s0.20."),
+                field("Address", addressInput, "Leave blank if this VLAN has no address on this machine."),
+              );
+            },
+            isValid: () => row.name.trim().length > 0,
           },
         ],
-        () => ({ name: "", parent: "", id: 0, address: null, comment: "" }),
-        rerender,
-        "add vlan",
-      ),
-    );
-    layout.append(vlanSection);
+        () => {
+          const value = {
+            name: row.name.trim(),
+            parent: row.parent.trim(),
+            id: row.id,
+            address: row.address ? row.address.trim() : null,
+            comment: row.comment ?? "",
+          };
+          if (isNew) { config.vlans.push(value); } else { config.vlans[index] = value; }
+          markDirty();
+          rerender();
+        },
+      );
+    }
+
+    function renderVlanRows(): void {
+      vlanList.replaceChildren();
+      if (config.vlans.length === 0) {
+        vlanList.append(emptyNote("No VLANs configured yet."));
+      }
+      config.vlans.forEach((row, index) => {
+        const line = el("div", { class: "row-line" });
+        const main = el("div", { class: "row-line-main" }, [
+          el("span", { class: "row-line-name", text: row.name || "(unnamed)" }),
+          el("span", { class: "row-line-sub", text: row.parent + " · VLAN " + row.id }),
+        ]);
+        const tags = el("div", { class: "row-line-tags" }, [
+          el("span", {
+            class: "tabular text-[11px] " + (row.address ? "text-neutral-300" : "text-neutral-600"),
+            text: row.address || "no address",
+          }),
+        ]);
+        const actions = el("div", { class: "row-line-actions" }, [
+          btn("edit", () => openVlanWizard(index), "ghost", true),
+          btn("remove", () => { config.vlans.splice(index, 1); markDirty(); rerender(); }, "ghost", true),
+        ]);
+        line.append(main, tags, actions);
+        vlanList.append(line);
+      });
+      vlanList.append(el("div", { class: "pt-2" }, [btn("+ add VLAN", () => openVlanWizard(null))]));
+    }
+    renderVlanRows();
+    layout.append(vlanSec.root);
 
     // WiFi access point.
     const wifi = config.wifi;
-    const wifiSection = el("section", { class: "panel" });
-    wifiSection.append(sectionTitle("wifi access point"));
-    const wifiGrid = el("div", { class: "grid grid-cols-2 gap-2 p-3" });
-    wifiGrid.append(
-      el("div", { class: "col-span-2" }, [
-        checkbox(wifi.enabled, (value) => { wifi.enabled = value; markDirty(); }, "enable hotspot"),
-      ]),
-    );
-
+    const wifiSec = collapsible("Wi-Fi hotspot");
+    wifiSec.meta.textContent = config.wifi && config.wifi.enabled ? "enabled" : "disabled";
+    const wifiSection = wifiSec.body;
     const wifiInterfaces = discovered.filter((i) => i.kind === "wifi" || Boolean(i.wifi));
-    if (wifiInterfaces.length > 0) {
-      wifiGrid.append(
-        field(
-          "radio interface",
-          select(
-            wifi.interface,
-            [
-              ["", "select radio interface…"],
-              ...wifiInterfaces.map((i): [string, string] => [
-                i.name,
-                `${i.name}${i.wifi?.ssid ? ` (${i.wifi.ssid})` : ""}${i.wifi?.ap_capable ? " [AP capable]" : ""}`,
-              ]),
-            ],
-            (value) => {
-              wifi.interface = value;
-              markDirty();
-            },
-          ),
-        ),
-      );
-    } else {
-      wifiGrid.append(
-        field(
-          "radio interface",
-          textInput(
-            wifi.interface,
-            (value) => {
-              wifi.interface = value;
-              markDirty();
-            },
-            { placeholder: "e.g. wlan0" },
-          ),
-        ),
-      );
-      wifiGrid.append(
-        el("div", {
-          class: "col-span-2 text-[10px] text-amber-400/90",
-          text: "⚠ No wireless radio interface detected on this host. Ensure wireless hardware is connected and drivers/firmware are installed (e.g. iw, wireless-tools).",
-        }),
-      );
-    }
 
     // hostapd is reported alongside the other daemons, so this is a real
     // answer rather than a lookup that always misses. "Not installed" and
     // "installed but stopped" are different problems and get different advice.
     const hostapdService = status?.services.find((s) => s.unit.startsWith("hostapd"));
-    if (!hostapdService || hostapdService.state === "unavailable") {
-      wifiGrid.append(
-        el("div", {
-          class: "col-span-2 text-[10px] text-neutral-400",
-          text: "ℹ hostapd is required to serve a Wi-Fi hotspot (run 'apt install hostapd iw').",
-        }),
-      );
-    } else if (!hostapdService.active) {
-      wifiGrid.append(
-        el("div", {
-          class: "col-span-2 text-[10px] text-amber-400/90",
-          text: "⚠ hostapd is installed but not running — applying this section will start it.",
-        }),
+    const hostapdNote =
+      !hostapdService || hostapdService.state === "unavailable"
+        ? "hostapd is required to serve a Wi-Fi hotspot (install it with: apt install hostapd iw)."
+        : !hostapdService.active
+          ? "hostapd is installed but not running — applying this section will start it."
+          : null;
+
+    function openWifiWizard(): void {
+      wizard(
+        "Wi-Fi hotspot",
+        [
+          {
+            title: "Radio",
+            description:
+              "A hotspot turns a wireless adapter into an access point other devices can join.",
+            render: (host) => {
+              host.append(
+                checkbox(wifi.enabled, (v) => { wifi.enabled = v; }, "Broadcast a Wi-Fi network"),
+              );
+              if (wifiInterfaces.length > 0) {
+                host.append(
+                  field("Wireless adapter", select(wifi.interface, [
+                    ["", "select adapter…"],
+                    ...wifiInterfaces.map((i): [string, string] => [
+                      i.name,
+                      i.name + (i.wifi?.ssid ? " (" + i.wifi.ssid + ")" : "") + (i.wifi?.ap_capable ? " — supports access point mode" : ""),
+                    ]),
+                  ], (value) => { wifi.interface = value; })),
+                );
+              } else {
+                host.append(
+                  field("Wireless adapter", textInput(wifi.interface, (v) => { wifi.interface = v; },
+                    { placeholder: "wlan0" }),
+                    "No wireless adapter was detected. Check the hardware and that its driver is installed."),
+                );
+              }
+              if (hostapdNote) {
+                host.append(el("p", { class: "text-[11px] leading-relaxed text-amber-400", text: hostapdNote }));
+              }
+            },
+            isValid: () => !wifi.enabled || wifi.interface.trim().length > 0,
+          },
+          {
+            title: "Network name & security",
+            description: "What people see when they look for the network, and how they get in.",
+            render: (host) => {
+              host.append(
+                field("Network name (SSID)", textInput(wifi.ssid, (v) => { wifi.ssid = v; }, { placeholder: "Home" })),
+                field("Password", textInput(wifi.passphrase, (v) => { wifi.passphrase = v; }, { type: "password", placeholder: "at least 8 characters" }),
+                  "At least 8 characters for WPA2 and WPA3."),
+                field("Security", select(wifi.security, [
+                  ["wpa2", "WPA2 — most compatible"],
+                  ["wpa2wpa3", "WPA2 + WPA3 — transition mode"],
+                  ["wpa3", "WPA3 — most secure, newer devices only"],
+                  ["open", "Open — no password"],
+                ], (value) => { wifi.security = value; })),
+              );
+            },
+            isValid: () => !wifi.enabled || wifi.ssid.trim().length > 0,
+          },
+          {
+            title: "Radio settings",
+            description: "Leave these alone unless you are working around interference.",
+            render: (host) => {
+              host.append(
+                field("Band", select(wifi.band, [["2g", "2.4 GHz — longer range"], ["5g", "5 GHz — faster"]], (value) => { wifi.band = value; })),
+                field("Channel", numberInput(wifi.channel, (v) => { wifi.channel = v; }, { min: 0, max: 196 }),
+                  "0 picks a channel automatically."),
+                field("Country code", textInput(wifi.country, (v) => { wifi.country = v; }, { placeholder: "AU" }),
+                  "Regulates which channels and power levels are allowed."),
+                field("Bridge to", textInput(wifi.bridge, (v) => { wifi.bridge = v; }, { placeholder: "br0" }),
+                  "Wireless clients join this network, so they get addresses from the same DHCP server."),
+              );
+            },
+          },
+        ],
+        () => {
+          markDirty();
+          rerender();
+        },
       );
     }
 
-    wifiGrid.append(
-      field("ssid", textInput(wifi.ssid, (value) => { wifi.ssid = value; markDirty(); })),
-      field("passphrase", textInput(wifi.passphrase, (value) => { wifi.passphrase = value; markDirty(); }, { type: "password" })),
-      field("security", select(wifi.security, [["wpa2", "wpa2"], ["wpa2wpa3", "wpa2 + wpa3 (transition)"], ["wpa3", "wpa3"], ["open", "open"]], (value) => { wifi.security = value; markDirty(); })),
-      field("band", select(wifi.band, [["2g", "2.4 GHz"], ["5g", "5 GHz"]], (value) => { wifi.band = value; markDirty(); })),
-      field("channel (0 = auto)", numberInput(wifi.channel, (value) => { wifi.channel = value; markDirty(); }, { min: 0, max: 196 })),
-      field("country", textInput(wifi.country, (value) => { wifi.country = value; markDirty(); })),
-      field("bridge", textInput(wifi.bridge, (value) => { wifi.bridge = value; markDirty(); })),
-    );
-    wifiSection.append(wifiGrid);
-    layout.append(wifiSection);
+    function renderWifiSummary(): void {
+      wifiSection.replaceChildren();
+      const line = el("div", { class: "row-line" });
+      const main2 = el("div", { class: "row-line-main" }, [
+        el("span", { class: "row-line-name", text: wifi.ssid || "No network name set" }),
+        el("span", {
+          class: "row-line-sub",
+          text: wifi.enabled
+            ? (wifi.interface || "no adapter") + " · " + (wifi.band === "5g" ? "5 GHz" : "2.4 GHz") +
+              (wifi.channel ? " · channel " + wifi.channel : " · auto channel")
+            : "hotspot is off",
+        }),
+      ]);
+      const tags = el("div", { class: "row-line-tags" }, [
+        badge(wifi.enabled ? "on" : "off", wifi.enabled ? "ok" : "muted"),
+        badge(wifi.security, "muted"),
+      ]);
+      const actions = el("div", { class: "row-line-actions" }, [
+        btn("edit", () => openWifiWizard(), "ghost", true),
+      ]);
+      line.append(main2, tags, actions);
+      wifiSection.append(line);
+      if (wifi.enabled && hostapdNote) {
+        wifiSection.append(
+          el("p", { class: "px-1 pt-2 text-[11px] leading-relaxed text-amber-400", text: hostapdNote }),
+        );
+      }
+    }
+
+    renderWifiSummary();
+    layout.append(wifiSec.root);
 
     // Discovered hardware, for reference.
-    const liveSection = el("section", { class: "panel xl:col-span-2" });
-    const liveTitle = el("div", { class: "flex items-center justify-between border-b border-white/5 px-3 py-1.5" }, [
-      el("span", { class: "panel-title text-[10px]", text: "detected on this host" }),
-      button("refresh interfaces", "text-[10px] text-neutral-400 hover:text-white", () => void load(true)),
-    ]);
-    liveSection.append(liveTitle);
+    const liveSec = collapsible("Detected on this machine");
+    liveSec.meta.textContent = `${discovered.length} interfaces`;
+    const liveSection = liveSec.body;
+    liveSec.meta.append(
+      btn("refresh", () => void load(true), "ghost", true),
+    );
 
     function renderInterfaceRows(items: InterfaceInfo[]): HTMLElement {
-      const tableWrapper = el("div", { class: "overflow-x-auto" });
-      const node = document.createElement("table");
-      node.className = "w-full text-[11px]";
+      const tableWrapper = el("div", { class: "min-w-0 overflow-x-auto" });
+      const node = dataTable();
       node.append(
         el("thead", {}, [
-          el("tr", {}, ["name", "kind", "state", "mac", "mtu", "speed", "addresses", "wifi"].map((header) =>
-            el("th", {
-              class:
-                "border-b border-white/5 px-2 py-1 text-left text-[10px] uppercase tracking-wide text-neutral-600",
-              text: header,
-            }),
+          el("tr", {}, ["Name", "Kind", "State", "MAC", "MTU", "Speed", "Addresses", "Wi-Fi"].map((header) =>
+            el("th", { text: header }),
           )),
         ]),
       );
@@ -1214,40 +1565,36 @@ export function createNetworkPage(): PageHandle {
         }),
       );
     } else {
-      const isContainerOrVirtual = (iface: InterfaceInfo) =>
-        iface.kind === "virtual" ||
-        iface.kind === "loopback" ||
-        iface.name.startsWith("br-") ||
-        iface.name.startsWith("veth") ||
-        iface.name === "docker0" ||
-        iface.name === "lxcbr0";
+      /*
+       * Only the interfaces that describe how this machine is actually wired.
+       *
+       * Docker and LXC create a bridge per network, and the daemon names them
+       * however the compose file asked — calagopus_nw, not just br-abc123 — so
+       * a name-prefix test let container networks through. A bridge whose name
+       * is not one this page manages is container plumbing either way, and
+       * listing it invites the operator to "fix" something Docker owns.
+       */
+      const managed = new Set(config.bridges.map((b) => b.name));
+      const essential = discovered.filter((iface) => {
+        if (iface.kind === "loopback" || iface.kind === "virtual") return false;
+        if (iface.name.startsWith("veth") || iface.name.startsWith("br-")) return false;
+        if (iface.name === "docker0" || iface.name === "lxcbr0") return false;
+        // A virtual bridge we do not manage is a container network.
+        if (iface.kind === "bridge" && !managed.has(iface.name)) return false;
+        return true;
+      });
 
-      const physicalInterfaces = discovered.filter((i) => !isContainerOrVirtual(i));
-      const containerInterfaces = discovered.filter(isContainerOrVirtual);
-
-      if (physicalInterfaces.length > 0) {
-        liveSection.append(renderInterfaceRows(physicalInterfaces));
+      if (essential.length > 0) {
+        liveSection.append(renderInterfaceRows(essential));
       } else {
         liveSection.append(
           el("div", {
             class: "px-3 py-2 text-neutral-500",
-            text: "no physical network interfaces detected",
+            text: "no network interfaces detected",
           }),
         );
       }
-
-      if (containerInterfaces.length > 0) {
-        const details = el("details", { class: "border-t border-white/5 px-2 py-2" });
-        const summary = el("summary", {
-          class:
-            "cursor-pointer text-[10px] uppercase tracking-wide text-neutral-500 hover:text-neutral-300 py-1 select-none",
-          text: `container & virtual networks (${containerInterfaces.length})`,
-        });
-        details.append(summary, renderInterfaceRows(containerInterfaces));
-        liveSection.append(details);
-      }
     }
-    layout.append(liveSection);
 
     return layout;
   }
@@ -1259,177 +1606,184 @@ export function createNetworkPage(): PageHandle {
       return el("div");
     }
     const firewall = draft.firewall;
-    const layout = el("div", { class: "grid gap-4 xl:grid-cols-2" });
+    const portForwards = draft.port_forwards;
+    const layout = el("div", { class: "flex flex-col gap-3" });
 
-    const policy = el("section", { class: "panel" });
-    policy.append(sectionTitle("policy"));
-    const policyGrid = el("div", { class: "grid grid-cols-2 gap-2 p-3" });
-    policyGrid.append(
-      field(
-        "default input policy",
-        select(firewall.default_input, ACTION_OPTIONS, (value) => {
-          firewall.default_input = value as FirewallAction;
-          markDirty();
-        }),
-      ),
-      field(
-        "LAN interface",
-        select(
-          firewall.lan_interface ?? "",
-          [
-            ["", "none / auto (strict policy)"],
-            ...discovered.map((i): [string, string] => [i.name, i.name]),
-          ],
-          (value) => {
-            firewall.lan_interface = value ? value : null;
-            markDirty();
+    // --- policy ----------------------------------------------------------
+    const policy = collapsible("Policy", true);
+    policy.meta.textContent = firewall.default_input;
+
+    function openPolicyWizard(): void {
+      wizard(
+        "Firewall policy",
+        [
+          {
+            title: "Default answer",
+            description:
+              "What happens to incoming connections that no rule matches. Dropping is the safe default.",
+            render: (host) => {
+              host.append(
+                field("Unmatched connections", select(firewall.default_input, [
+                  ["drop", "Drop them — silent, safest"],
+                  ["reject", "Reject them — tells the sender"],
+                  ["accept", "Accept them — open, not recommended"],
+                ], (v) => { firewall.default_input = v as FirewallAction; })),
+              );
+            },
           },
-        ),
-      ),
-      field(
-        "management ports",
-        listInput(firewall.management_ports.map(String), (values) => {
-          firewall.management_ports = values.map((value) => Number.parseInt(value, 10) || 0);
-          markDirty();
-        }, { numeric: true }),
-      ),
-      el("div", { class: "col-span-2 flex gap-4" }, [
-        checkbox(firewall.allow_established, (value) => { firewall.allow_established = value; markDirty(); }, "allow established/related"),
-        checkbox(firewall.allow_icmp, (value) => { firewall.allow_icmp = value; markDirty(); }, "allow ICMP"),
-      ]),
-    );
-    policy.append(policyGrid);
-    layout.append(policy);
-
-    const forwardsSection = el("section", { class: "panel" });
-    const fwdHeader = el("div", { class: "flex items-center justify-between px-3 py-2 border-b border-white/5" });
-    fwdHeader.append(
-      el("div", { class: "flex items-center gap-2" }, [
-        el("span", { class: "font-semibold text-xs text-neutral-200", text: "Port Forwards (DNAT)" }),
-        el("span", { class: "text-[11px] text-neutral-500", text: "· Expose internal servers to external WAN" }),
-      ]),
-      button("+ Add Port Forward", "border-sky-600 bg-sky-500/20 text-sky-300 font-semibold hover:bg-sky-500/30 px-2.5 py-1 text-xs shadow-sm", () => {
-        openPortForwardModal();
-      }),
-    );
-    forwardsSection.append(fwdHeader);
-
-    if (draft.port_forwards.length === 0) {
-      forwardsSection.append(el("div", { class: "p-3" }, [emptyNote("No port forwards configured. Click '+ Add Port Forward' above to expose a service.")]));
-    } else {
-      const fwdTable = el("table", { class: "w-full text-xs text-left" });
-      fwdTable.append(
-        el("thead", {}, [
-          el("tr", { class: "border-b border-white/10 text-[10px] uppercase text-neutral-500 tracking-wider" }, [
-            el("th", { class: "py-2 px-3", text: "Service ID" }),
-            el("th", { class: "py-2 px-3", text: "Protocol" }),
-            el("th", { class: "py-2 px-3", text: "WAN Port" }),
-            el("th", { class: "py-2 px-3", text: "LAN Target" }),
-            el("th", { class: "py-2 px-3", text: "Status" }),
-            el("th", { class: "py-2 px-3", text: "Comment" }),
-            el("th", { class: "py-2 px-3 text-right", text: "Actions" }),
-          ]),
-        ]),
+          {
+            title: "Trusted network",
+            description:
+              "Devices on this network are allowed in. Pick the port your home devices connect through.",
+            render: (host) => {
+              // Container bridges are managed by Docker and LXC, not by the
+              // operator — offering one as the home network would be a trap.
+              const usable = discovered.filter(
+                (i) =>
+                  i.kind !== "loopback" &&
+                  !i.name.startsWith("veth") &&
+                  !i.name.startsWith("br-") &&
+                  !i.name.startsWith("lxcbr") &&
+                  i.name !== "docker0",
+              );
+              const options = [
+                { value: "", label: "None", hint: "every device is treated as untrusted" },
+                ...usable.map((i) => ({ value: i.name, label: i.name, hint: i.kind })),
+              ];
+              host.append(
+                field("Home network port", dropdown(firewall.lan_interface ?? "", options, (value) => {
+                  firewall.lan_interface = value ? value : null;
+                }, "Select a port…").root),
+                field("Admin ports", listInput(firewall.management_ports.map(String), (values) => {
+                  firewall.management_ports = values.map((v) => Number.parseInt(v, 10) || 0);
+                }, { numeric: true }),
+                "Ports kept reachable for managing this machine, for example 22 and 443."),
+              );
+            },
+          },
+          {
+            title: "Behaviour",
+            description: "Two switches that decide how replies and diagnostics are handled.",
+            render: (host) => {
+              host.append(
+                checkbox(firewall.allow_established, (v) => { firewall.allow_established = v; },
+                  "Allow replies to connections this machine started"),
+                checkbox(firewall.allow_icmp, (v) => { firewall.allow_icmp = v; },
+                  "Allow ping (ICMP)"),
+              );
+            },
+          },
+        ],
+        () => { markDirty(); rerender(); },
       );
-      const fwdTbody = el("tbody", { class: "divide-y divide-white/5 font-mono text-[11px]" });
-      draft.port_forwards.forEach((row, idx) => {
-        const tr = el("tr", { class: "hover:bg-white/[0.02]" });
-        tr.append(
-          el("td", { class: "py-2 px-3 text-sky-300 font-semibold", text: row.id }),
-          el("td", { class: "py-2 px-3 text-neutral-300 uppercase", text: row.protocol }),
-          el("td", { class: "py-2 px-3 text-emerald-400 font-medium", text: String(row.external_port) }),
-          el("td", { class: "py-2 px-3 text-neutral-200", text: `${row.internal_ip}:${row.internal_port}` }),
-          el("td", { class: "py-2 px-3 font-sans" }, [
-            row.enabled ? badge("Enabled", "ok") : badge("Disabled", "muted"),
-          ]),
-          el("td", { class: "py-2 px-3 font-sans text-neutral-400 text-xs truncate max-w-xs", text: row.comment || "—" }),
-          el("td", { class: "py-2 px-3 text-right font-sans" }, [
-            button("Edit", "mr-1 text-xs text-neutral-300 hover:text-white px-2 py-0.5", () => openPortForwardModal(row, idx)),
-            button("Delete", "text-xs text-rose-400 hover:text-rose-300 px-2 py-0.5", () => {
-              void askConfirm("Delete port forward", `“${row.id}” will no longer forward to the internal server.`, true).then((confirmed) => {
-  if (!confirmed) return;
-                draft?.port_forwards.splice(idx, 1);
-                markDirty();
-                rerender();
-              });
-            }),
-          ]),
-        );
-        fwdTbody.append(tr);
-      });
-      fwdTable.append(fwdTbody);
-      forwardsSection.append(fwdTable);
     }
-    layout.append(forwardsSection);
 
-    const rulesSection = el("section", { class: "panel xl:col-span-2" });
-    const rulesHeader = el("div", { class: "flex items-center justify-between px-3 py-2 border-b border-white/5" });
-    rulesHeader.append(
-      el("div", { class: "flex items-center gap-2" }, [
-        el("span", { class: "font-semibold text-xs text-neutral-200", text: "Firewall Input Rules" }),
-        el("span", { class: "text-[11px] text-neutral-500", text: "· Custom packet filtering on incoming host traffic" }),
-      ]),
-      button("+ Add Input Rule", "border-sky-600 bg-sky-500/20 text-sky-300 font-semibold hover:bg-sky-500/30 px-2.5 py-1 text-xs shadow-sm", () => {
-        openFirewallRuleModal();
-      }),
-    );
-    rulesSection.append(rulesHeader);
+    function renderPolicySummary(): void {
+      policy.body.replaceChildren();
+      const line = el("div", { class: "row-line" });
+      const main = el("div", { class: "row-line-main" }, [
+        el("span", {
+          class: "row-line-name",
+          text: firewall.default_input === "accept" ? "Open — unmatched traffic is allowed"
+            : firewall.default_input === "reject" ? "Closed — unmatched traffic is rejected"
+            : "Closed — unmatched traffic is dropped",
+        }),
+        el("span", {
+          class: "row-line-sub",
+          text: (firewall.lan_interface ? "trusted: " + firewall.lan_interface : "no trusted network") +
+            " · admin ports " + (firewall.management_ports.join(", ") || "none"),
+        }),
+      ]);
+      const tags = el("div", { class: "row-line-tags" }, [
+        badge(firewall.default_input, firewall.default_input === "accept" ? "warn" : "ok"),
+      ]);
+      const actions = el("div", { class: "row-line-actions" }, [
+        btn("edit", () => openPolicyWizard(), "ghost", true),
+      ]);
+      line.append(main, tags, actions);
+      policy.body.append(line);
+    }
+    renderPolicySummary();
+    layout.append(policy.root);
 
-    if (firewall.rules.length === 0) {
-      rulesSection.append(el("div", { class: "p-3" }, [emptyNote("No custom input rules defined. Click '+ Add Input Rule' above to create one.")]));
-    } else {
-      const rulesTable = el("table", { class: "w-full text-xs text-left" });
-      rulesTable.append(
-        el("thead", {}, [
-          el("tr", { class: "border-b border-white/10 text-[10px] uppercase text-neutral-500 tracking-wider" }, [
-            el("th", { class: "py-2 px-3", text: "Rule ID" }),
-            el("th", { class: "py-2 px-3", text: "Action" }),
-            el("th", { class: "py-2 px-3", text: "Protocol" }),
-            el("th", { class: "py-2 px-3", text: "Port" }),
-            el("th", { class: "py-2 px-3", text: "Source" }),
-            el("th", { class: "py-2 px-3", text: "Status" }),
-            el("th", { class: "py-2 px-3", text: "Comment" }),
-            el("th", { class: "py-2 px-3 text-right", text: "Actions" }),
-          ]),
-        ]),
+    // --- port forwards ---------------------------------------------------
+    const forwards = collapsible("Port forwards", true);
+    forwards.meta.textContent = portForwards.length + " rules";
+
+    function renderForwards(): void {
+      forwards.body.replaceChildren();
+      if (portForwards.length === 0) {
+        forwards.body.append(emptyNote("Nothing is forwarded from the internet."));
+      }
+      portForwards.forEach((row, index) => {
+        const line = el("div", { class: "row-line" });
+        const main = el("div", { class: "row-line-main" }, [
+          el("span", { class: "row-line-name", text: row.id }),
+          el("span", {
+            class: "row-line-sub",
+            text: row.protocol.toUpperCase() + " " + row.external_port + " → " + row.internal_ip + ":" + row.internal_port,
+          }),
+        ]);
+        const tags = el("div", { class: "row-line-tags" }, [
+          row.enabled ? badge("on", "ok") : badge("off", "muted"),
+        ]);
+        const actions = el("div", { class: "row-line-actions" }, [
+          btn("edit", () => openPortForwardModal(row, index), "ghost", true),
+          btn("remove", () => {
+            portForwards.splice(index, 1);
+            markDirty();
+            rerender();
+          }, "ghost", true),
+        ]);
+        line.append(main, tags, actions);
+        forwards.body.append(line);
+      });
+      forwards.body.append(
+        el("div", { class: "pt-2" }, [btn("+ add port forward", () => openPortForwardModal(), "default", true)]),
       );
-      const rulesTbody = el("tbody", { class: "divide-y divide-white/5 font-mono text-[11px]" });
-      firewall.rules.forEach((row, idx) => {
-        const tr = el("tr", { class: "hover:bg-white/[0.02]" });
-        tr.append(
-          el("td", { class: "py-2 px-3 text-neutral-200 font-semibold", text: row.id }),
-          el("td", { class: "py-2 px-3 font-sans" }, [
-            row.action === "accept"
-              ? badge("ACCEPT", "ok")
-              : row.action === "reject"
-                ? badge("REJECT", "warn")
-                : badge("DROP", "err"),
-          ]),
-          el("td", { class: "py-2 px-3 text-neutral-300 uppercase", text: row.protocol }),
-          el("td", { class: "py-2 px-3 text-neutral-200", text: row.port ? String(row.port) : "any" }),
-          el("td", { class: "py-2 px-3 text-neutral-400", text: row.source || "LAN / any" }),
-          el("td", { class: "py-2 px-3 font-sans" }, [
-            row.enabled ? badge("Enabled", "ok") : badge("Disabled", "muted"),
-          ]),
-          el("td", { class: "py-2 px-3 font-sans text-neutral-400 text-xs truncate max-w-xs", text: row.comment || "—" }),
-          el("td", { class: "py-2 px-3 text-right font-sans" }, [
-            button("Edit", "mr-1 text-xs text-neutral-300 hover:text-white px-2 py-0.5", () => openFirewallRuleModal(row, idx)),
-            button("Delete", "text-xs text-rose-400 hover:text-rose-300 px-2 py-0.5", () => {
-              void askConfirm("Delete firewall rule", `The rule “${row.id}” is removed from the draft. Nothing changes until you apply.`, true).then((confirmed) => {
-  if (!confirmed) return;
-                firewall.rules.splice(idx, 1);
-                markDirty();
-                rerender();
-              });
-            }),
-          ]),
-        );
-        rulesTbody.append(tr);
-      });
-      rulesTable.append(rulesTbody);
-      rulesSection.append(rulesTable);
     }
-    layout.append(rulesSection);
+    renderForwards();
+    layout.append(forwards.root);
+
+    // --- input rules -----------------------------------------------------
+    const rules = collapsible("Input rules", true);
+    rules.meta.textContent = firewall.rules.length + " rules";
+
+    function renderRules(): void {
+      rules.body.replaceChildren();
+      if (firewall.rules.length === 0) {
+        rules.body.append(emptyNote("No custom rules. The default policy above applies to everything."));
+      }
+      firewall.rules.forEach((row, index) => {
+        const line = el("div", { class: "row-line" });
+        const main = el("div", { class: "row-line-main" }, [
+          el("span", { class: "row-line-name", text: row.id }),
+          el("span", {
+            class: "row-line-sub",
+            text: row.protocol.toUpperCase() + " " + (row.port ?? "any") + " from " + (row.source || "anywhere"),
+          }),
+        ]);
+        const tags = el("div", { class: "row-line-tags" }, [
+          row.action === "accept" ? badge("allow", "ok") : row.action === "reject" ? badge("reject", "warn") : badge("drop", "err"),
+          row.enabled ? badge("on", "muted") : badge("off", "muted"),
+        ]);
+        const actions = el("div", { class: "row-line-actions" }, [
+          btn("edit", () => openFirewallRuleModal(row, index), "ghost", true),
+          btn("remove", () => {
+            firewall.rules.splice(index, 1);
+            markDirty();
+            rerender();
+          }, "ghost", true),
+        ]);
+        line.append(main, tags, actions);
+        rules.body.append(line);
+      });
+      rules.body.append(
+        el("div", { class: "pt-2" }, [btn("+ add input rule", () => openFirewallRuleModal(), "default", true)]),
+      );
+    }
+    renderRules();
+    layout.append(rules.root);
 
     return layout;
   }
@@ -1441,114 +1795,198 @@ export function createNetworkPage(): PageHandle {
       return el("div");
     }
     const dhcp = draft.dhcp;
-    const layout = el("div", { class: "grid gap-4 xl:grid-cols-2" });
+    const interfaces = draft.interfaces;
+    const layout = el("div", { class: "flex flex-col gap-3" });
 
     const hasStaticAddress = (name: string): boolean => {
       if (!name) return true;
-      const iface = draft?.interfaces.find((i) => i.name === name);
-      if (iface?.address) return true;
-      const br = draft?.bridges.find((b) => b.name === name);
-      if (br?.address) return true;
-      const vl = draft?.vlans.find((v) => v.name === name);
-      if (vl?.address) return true;
+      if (interfaces.find((i) => i.name === name)?.address) return true;
+      if (draft?.bridges.find((b) => b.name === name)?.address) return true;
+      if (draft?.vlans.find((v) => v.name === name)?.address) return true;
       return false;
     };
 
-    const nicOptions: [string, string][] = [
-      ["", "select interface…"],
-      ...discovered.map((i): [string, string] => [
-        i.name,
-        `${i.name}${!hasStaticAddress(i.name) ? " (no static IP)" : ""}`,
-      ]),
+    const nicOptions = [
+      { value: "", label: "None", hint: "pick the network this machine serves" },
+      ...discovered
+        .filter((i) => i.kind !== "loopback" && !i.name.startsWith("veth") && !i.name.startsWith("br-") && i.name !== "docker0" && i.name !== "lxcbr0")
+        .map((i) => ({
+          value: i.name,
+          label: i.name,
+          hint: hasStaticAddress(i.name) ? i.kind : i.kind + " · no static address",
+        })),
     ];
 
-    const main = el("section", { class: "panel" });
-    main.append(sectionTitle("dhcp server"));
-    const grid = el("div", { class: "grid grid-cols-2 gap-2 p-3" });
-    grid.append(
-      el("div", { class: "col-span-2" }, [
-        checkbox(dhcp.enabled, (value) => { dhcp.enabled = value; markDirty(); }, "serve DHCP"),
-      ]),
-      field(
-        "interface",
-        select(dhcp.interface, nicOptions, (value) => {
-          dhcp.interface = value;
-          markDirty();
-          rerender();
-        }),
-      ),
-      field("domain", textInput(dhcp.domain, (value) => { dhcp.domain = value; markDirty(); })),
-      field("range start", textInput(dhcp.range_start, (value) => { dhcp.range_start = value; markDirty(); })),
-      field("range end", textInput(dhcp.range_end, (value) => { dhcp.range_end = value; markDirty(); })),
-      field("gateway", textInput(dhcp.gateway, (value) => { dhcp.gateway = value; markDirty(); })),
-      field("lease", textInput(dhcp.lease, (value) => { dhcp.lease = value; markDirty(); })),
-      field("dns servers", listInput(dhcp.dns_servers, (values) => { dhcp.dns_servers = values; markDirty(); })),
-    );
+    /**
+     * Lease time as a preset list with a custom escape hatch.
+     *
+     * dnsmasq takes a plain string ("12h", "infinite"), so a bare text box
+     * invited typos. The common choices are one click, and anything else falls
+     * back to free text.
+     */
+    function leasePicker(): HTMLElement {
+      const PRESETS = ["1h", "12h", "24h", "168h", "infinite"];
+      const LABELS: Record<string, string> = {
+        "1h": "1 hour",
+        "12h": "12 hours",
+        "24h": "1 day",
+        "168h": "1 week",
+        infinite: "Forever",
+      };
+      const wrapper = el("div", { class: "flex flex-col gap-1.5" });
+      const known = PRESETS.includes(dhcp.lease);
+      const customInput = textInput(dhcp.lease, (v) => { dhcp.lease = v; }, { placeholder: "e.g. 48h" });
+      customInput.style.display = known ? "none" : "";
+      wrapper.append(
+        dropdown(
+          known ? dhcp.lease : "custom",
+          [
+            ...PRESETS.map((value) => ({ value, label: LABELS[value] })),
+            { value: "custom", label: "Custom…" },
+          ],
+          (value) => {
+            const isCustom = value === "custom";
+            customInput.style.display = isCustom ? "" : "none";
+            if (!isCustom) {
+              dhcp.lease = value;
+              customInput.value = value;
+            }
+          },
+        ).root,
+        customInput,
+      );
+      return wrapper;
+    }
 
-    if (dhcp.enabled && dhcp.interface && !hasStaticAddress(dhcp.interface)) {
-      grid.append(
-        el("div", {
-          class: "col-span-2 text-[10px] text-amber-400/90",
-          text: `⚠ Interface "${dhcp.interface}" has no static IP address configured. dnsmasq requires a static IP address to bind and serve DHCP leases.`,
-        }),
+    const server = collapsible("DHCP server", true);
+    server.meta.textContent = dhcp.enabled ? "enabled" : "disabled";
+
+    function openDhcpWizard(): void {
+      wizard(
+        "DHCP server",
+        [
+          {
+            title: "Where it serves",
+            description:
+              "DHCP hands out addresses automatically. Pick which network this machine should serve addresses on.",
+            render: (host) => {
+              host.append(
+                checkbox(dhcp.enabled, (v) => { dhcp.enabled = v; }, "Serve addresses on this network"),
+                field("Network", dropdown(dhcp.interface, nicOptions, (value) => {
+                  dhcp.interface = value;
+                }, "Select a network…").root,
+                "Usually the local network bridge, for example br0."),
+              );
+              if (dhcp.interface && !hasStaticAddress(dhcp.interface)) {
+                host.append(
+                  el("p", {
+                    class: "text-[11px] leading-relaxed text-amber-400",
+                    text: "This port has no static address yet. DHCP needs one to listen on — set an address under Interfaces first.",
+                  }),
+                );
+              }
+            },
+          },
+          {
+            title: "Address range",
+            description:
+              "The pool of addresses devices may be given. Pick a range that does not overlap anything you set by hand.",
+            render: (host) => {
+              host.append(
+                field("First address", textInput(dhcp.range_start, (v) => { dhcp.range_start = v; }, { placeholder: "10.0.0.100" })),
+                field("Last address", textInput(dhcp.range_end, (v) => { dhcp.range_end = v; }, { placeholder: "10.0.0.200" })),
+                field("Router (gateway)", textInput(dhcp.gateway, (v) => { dhcp.gateway = v; }, { placeholder: "10.0.0.1" }),
+                  "The address devices use to reach other networks. Usually this machine."),
+              );
+            },
+            isValid: () => dhcp.range_start.trim().length > 0 && dhcp.range_end.trim().length > 0,
+          },
+          {
+            title: "Names & timeouts",
+            description: "Optional. Leave the defaults if you are not sure.",
+            render: (host) => {
+              host.append(
+                field("Domain name", textInput(dhcp.domain, (v) => { dhcp.domain = v; }, { placeholder: "home.lan" }),
+                  "The suffix devices receive, so the tablet is reachable as tablet.home.lan."),
+                field("Lease time", leasePicker(),
+                  "How long a device keeps its address. 12 hours is typical at home; forever suits fixed devices."),
+                field("DNS servers", listInput(dhcp.dns_servers, (values) => { dhcp.dns_servers = values; }),
+                  "Comma separated. Point this at the machine itself to use its resolver."),
+              );
+            },
+          },
+        ],
+        () => { markDirty(); rerender(); },
       );
     }
 
-    main.append(grid);
-    layout.append(main);
-
-    const reservations = el("section", { class: "panel" });
-    const resHeader = el("div", { class: "flex items-center justify-between px-3 py-2 border-b border-white/5" });
-    resHeader.append(
-      el("div", { class: "flex items-center gap-2" }, [
-        el("span", { class: "font-semibold text-xs text-neutral-200", text: "Static DHCP Reservations" }),
-        el("span", { class: "text-[11px] text-neutral-500", text: "· Map persistent IPs to device MAC addresses" }),
-      ]),
-      button("+ Add Static Lease", "border-sky-600 bg-sky-500/20 text-sky-300 font-semibold hover:bg-sky-500/30 px-2.5 py-1 text-xs shadow-sm", () => {
-        openDhcpReservationModal();
-      }),
-    );
-    reservations.append(resHeader);
-
-    if (dhcp.reservations.length === 0) {
-      reservations.append(el("div", { class: "p-3" }, [emptyNote("No static reservations yet. Click '+ Add Static Lease' above to pin an IP.")]));
-    } else {
-      const resTable = el("table", { class: "w-full text-xs text-left" });
-      resTable.append(
-        el("thead", {}, [
-          el("tr", { class: "border-b border-white/10 text-[10px] uppercase text-neutral-500 tracking-wider" }, [
-            el("th", { class: "py-2 px-3", text: "Device Name" }),
-            el("th", { class: "py-2 px-3", text: "MAC Address" }),
-            el("th", { class: "py-2 px-3", text: "Static Assigned IP" }),
-            el("th", { class: "py-2 px-3 text-right", text: "Actions" }),
-          ]),
-        ]),
-      );
-      const resTbody = el("tbody", { class: "divide-y divide-white/5 font-mono text-[11px]" });
-      dhcp.reservations.forEach((row, idx) => {
-        const tr = el("tr", { class: "hover:bg-white/[0.02]" });
-        tr.append(
-          el("td", { class: "py-2 px-3 text-neutral-200 font-sans font-medium", text: row.name || "Unnamed Device" }),
-          el("td", { class: "py-2 px-3 text-sky-300", text: row.mac }),
-          el("td", { class: "py-2 px-3 text-emerald-400 font-semibold", text: row.ip }),
-          el("td", { class: "py-2 px-3 text-right font-sans" }, [
-            button("Edit", "mr-1 text-xs text-neutral-300 hover:text-white px-2 py-0.5", () => openDhcpReservationModal(row, idx)),
-            button("Delete", "text-xs text-rose-400 hover:text-rose-300 px-2 py-0.5", () => {
-              void askConfirm("Delete DHCP reservation", `“${row.name || row.mac}” will no longer receive this fixed address.`, true).then((confirmed) => {
-  if (!confirmed) return;
-                dhcp.reservations.splice(idx, 1);
-                markDirty();
-                rerender();
-              });
-            }),
-          ]),
+    function renderDhcpSummary(): void {
+      server.body.replaceChildren();
+      const line = el("div", { class: "row-line" });
+      const main = el("div", { class: "row-line-main" }, [
+        el("span", { class: "row-line-name", text: dhcp.enabled ? "Serving addresses" : "Not serving addresses" }),
+        el("span", {
+          class: "row-line-sub",
+          text: dhcp.enabled
+            ? dhcp.range_start + " – " + dhcp.range_end + " on " + (dhcp.interface || "no network")
+            : "devices will not receive an address from this machine",
+        }),
+      ]);
+      const tags = el("div", { class: "row-line-tags" }, [
+        badge(dhcp.enabled ? "on" : "off", dhcp.enabled ? "ok" : "muted"),
+      ]);
+      const actions = el("div", { class: "row-line-actions" }, [
+        btn("edit", () => openDhcpWizard(), "ghost", true),
+      ]);
+      line.append(main, tags, actions);
+      server.body.append(line);
+      if (dhcp.enabled && dhcp.interface && !hasStaticAddress(dhcp.interface)) {
+        server.body.append(
+          el("p", {
+            class: "px-1 pt-2 text-[11px] leading-relaxed text-amber-400",
+            text: '"' + dhcp.interface + '" has no static address, so DHCP cannot start. Set one under Interfaces.',
+          }),
         );
-        resTbody.append(tr);
-      });
-      resTable.append(resTbody);
-      reservations.append(resTable);
+      }
     }
-    layout.append(reservations);
+    renderDhcpSummary();
+    layout.append(server.root);
+
+    // --- static leases ---------------------------------------------------
+    const reservations = collapsible("Static leases", true);
+    reservations.meta.textContent = dhcp.reservations.length + " pinned";
+
+    function renderReservations(): void {
+      reservations.body.replaceChildren();
+      if (dhcp.reservations.length === 0) {
+        reservations.body.append(emptyNote("No device has a pinned address."));
+      }
+      dhcp.reservations.forEach((row, index) => {
+        const line = el("div", { class: "row-line" });
+        const main = el("div", { class: "row-line-main" }, [
+          el("span", { class: "row-line-name", text: row.name || row.mac }),
+          el("span", { class: "row-line-sub", text: row.mac }),
+        ]);
+        const tags = el("div", { class: "row-line-tags" }, [
+          el("span", { class: "tabular text-[11px] text-neutral-300", text: row.ip }),
+        ]);
+        const actions = el("div", { class: "row-line-actions" }, [
+          btn("edit", () => openDhcpReservationModal(row, index), "ghost", true),
+          btn("remove", () => {
+            dhcp.reservations.splice(index, 1);
+            markDirty();
+            rerender();
+          }, "ghost", true),
+        ]);
+        line.append(main, tags, actions);
+        reservations.body.append(line);
+      });
+      reservations.body.append(
+        el("div", { class: "pt-2" }, [btn("+ pin a device", () => openDhcpReservationModal(), "default", true)]),
+      );
+    }
+    renderReservations();
+    layout.append(reservations.root);
 
     return layout;
   }
@@ -1560,106 +1998,134 @@ export function createNetworkPage(): PageHandle {
       return el("div");
     }
     const dns = draft.dns;
-    const layout = el("div", { class: "grid gap-4 xl:grid-cols-2" });
+    const layout = el("div", { class: "flex flex-col gap-3" });
 
-    const server = el("section", { class: "panel" });
-    server.append(sectionTitle("unbound resolver"));
-    const grid = el("div", { class: "grid grid-cols-2 gap-2 p-3" });
-    grid.append(
-      el("div", { class: "col-span-2" }, [
-        checkbox(dns.enabled, (value) => { dns.enabled = value; markDirty(); }, "enable unbound"),
-      ]),
-      field("listen addresses", listInput(dns.listen, (values) => { dns.listen = values; markDirty(); })),
-      field("upstreams (blank = full recursion)", listInput(dns.upstreams, (values) => { dns.upstreams = values; markDirty(); })),
-      field("cache min ttl", numberInput(dns.cache_min_ttl, (value) => { dns.cache_min_ttl = value; markDirty(); }, { min: 0 })),
-      field("cache max ttl", numberInput(dns.cache_max_ttl, (value) => { dns.cache_max_ttl = value; markDirty(); })),
-      field("cache size (MiB)", numberInput(dns.cache_size_mb, (value) => { dns.cache_size_mb = value; markDirty(); }, { min: 1 })),
-      field("threads", numberInput(dns.threads, (value) => { dns.threads = value; markDirty(); }, { min: 1, max: 32 })),
-      field("blocklist file (optional)", nullableText(dns.blocklist_file, (value) => { dns.blocklist_file = value; markDirty(); })),
-      el("div", { class: "col-span-2 flex gap-4" }, [
-        checkbox(dns.dnssec, (value) => { dns.dnssec = value; markDirty(); }, "DNSSEC validation"),
-        checkbox(dns.qname_minimisation, (value) => { dns.qname_minimisation = value; markDirty(); }, "QNAME minimisation"),
-      ]),
-    );
-    server.append(grid);
-    layout.append(server);
+    const server = collapsible("Unbound resolver", true);
+    server.meta.textContent = dns.enabled ? "enabled" : "disabled";
 
-    const rewrites = el("section", { class: "panel" });
-    const rewritesHeader = el("div", { class: "flex items-center justify-between px-3 py-2 border-b border-white/5" });
-    rewritesHeader.append(
-      el("div", { class: "flex items-center gap-2" }, [
-        el("span", { class: "font-semibold text-xs text-neutral-200", text: "Local DNS Rewrites" }),
-        el("span", { class: "text-[11px] text-neutral-500", text: "· Custom domain mappings and apex wildcards (*.domain)" }),
-      ]),
-      button("+ Add DNS Rewrite", "border-sky-600 bg-sky-500/20 text-sky-300 font-semibold hover:bg-sky-500/30 px-2.5 py-1 text-xs shadow-sm", () => {
-        openDnsRewriteModal();
-      }),
-    );
-    rewrites.append(rewritesHeader);
-
-    if (dns.rewrites.length === 0) {
-      rewrites.append(el("div", { class: "p-3" }, [emptyNote("No local DNS rewrites configured. Click '+ Add DNS Rewrite' above to map a local domain.")]));
-    } else {
-      const rewritesTable = el("table", { class: "w-full text-xs text-left" });
-      rewritesTable.append(
-        el("thead", {}, [
-          el("tr", { class: "border-b border-white/10 text-[10px] uppercase text-neutral-500 tracking-wider" }, [
-            el("th", { class: "py-2 px-3", text: "Domain / Host" }),
-            el("th", { class: "py-2 px-3", text: "Target IP Address" }),
-            el("th", { class: "py-2 px-3", text: "Comment" }),
-            el("th", { class: "py-2 px-3 text-right", text: "Actions" }),
-          ]),
-        ]),
+    function openDnsWizard(): void {
+      wizard(
+        "Unbound resolver",
+        [
+          {
+            title: "Resolver",
+            description:
+              "This machine can answer DNS queries for your network, caching answers and blocking trackers.",
+            render: (host) => {
+              host.append(
+                checkbox(dns.enabled, (v) => { dns.enabled = v; }, "Answer DNS queries on this machine"),
+                field("Listen on", listInput(dns.listen, (values) => { dns.listen = values; }),
+                  "Addresses to accept queries on. Usually this machine's network address."),
+              );
+            },
+          },
+          {
+            title: "Upstream",
+            description:
+              "Where unanswered queries go. Leaving this blank makes the machine resolve everything itself, which is private but slower on first lookup.",
+            render: (host) => {
+              host.append(
+                field("Forward to", listInput(dns.upstreams, (values) => { dns.upstreams = values; }),
+                  "Optional. Comma separated, for example 1.1.1.1, 9.9.9.9. Blank means full recursion."),
+              );
+            },
+          },
+          {
+            title: "Cache & safety",
+            description: "How long answers are remembered, and whether responses are verified.",
+            render: (host) => {
+              host.append(
+                field("Minimum cache time (seconds)", numberInput(dns.cache_min_ttl, (v) => { dns.cache_min_ttl = v; }, { min: 0 })),
+                field("Maximum cache time (seconds)", numberInput(dns.cache_max_ttl, (v) => { dns.cache_max_ttl = v; }, { min: 0 })),
+                field("Cache size (MB)", numberInput(dns.cache_size_mb, (v) => { dns.cache_size_mb = v; }, { min: 1 })),
+                field("Worker threads", numberInput(dns.threads, (v) => { dns.threads = v; }, { min: 1, max: 32 })),
+                checkbox(dns.dnssec, (v) => { dns.dnssec = v; }, "Verify DNSSEC signatures"),
+                checkbox(dns.qname_minimisation, (v) => { dns.qname_minimisation = v; },
+                  "Send less of each name upstream (QNAME minimisation)"),
+              );
+            },
+          },
+        ],
+        () => { markDirty(); rerender(); },
       );
-      const rewritesTbody = el("tbody", { class: "divide-y divide-white/5 font-mono text-[11px]" });
-      dns.rewrites.forEach((row, idx) => {
-        const tr = el("tr", { class: "hover:bg-white/[0.02]" });
-        tr.append(
-          el("td", { class: "py-2 px-3 text-sky-300 font-semibold", text: row.host }),
-          el("td", { class: "py-2 px-3 text-emerald-400 font-medium", text: row.address }),
-          el("td", { class: "py-2 px-3 font-sans text-neutral-400 text-xs truncate max-w-xs", text: row.comment || "—" }),
-          el("td", { class: "py-2 px-3 text-right font-sans" }, [
-            button("Edit", "mr-1 text-xs text-neutral-300 hover:text-white px-2 py-0.5", () => openDnsRewriteModal(row, idx)),
-            button("Delete", "text-xs text-rose-400 hover:text-rose-300 px-2 py-0.5", () => {
-              void askConfirm("Delete local name", `“${row.host}” will no longer resolve to the local address.`, true).then((confirmed) => {
-  if (!confirmed) return;
-                dns.rewrites.splice(idx, 1);
-                markDirty();
-                rerender();
-              });
-            }),
-          ]),
-        );
-        rewritesTbody.append(tr);
-      });
-      rewritesTable.append(rewritesTbody);
-      rewrites.append(rewritesTable);
     }
-    layout.append(rewrites);
 
-    const blocked = el("section", { class: "panel xl:col-span-2" });
-    blocked.append(sectionTitle("blocked domains (answered NXDOMAIN, subtree included)"));
-    const blockedGrid = el("div", { class: "grid grid-cols-1 gap-2 p-3" });
-    blockedGrid.append(
-      field("domains", listInput(dns.blocked_domains, (values) => { dns.blocked_domains = values; markDirty(); }, { placeholder: "ads.example.com, tracker.example.net" })),
-    );
-    blocked.append(blockedGrid);
-    layout.append(blocked);
+    function renderDnsSummary(): void {
+      server.body.replaceChildren();
+      const line = el("div", { class: "row-line" });
+      const main = el("div", { class: "row-line-main" }, [
+        el("span", { class: "row-line-name", text: dns.enabled ? "Answering queries" : "Not answering queries" }),
+        el("span", {
+          class: "row-line-sub",
+          text: (dns.listen.length ? dns.listen.join(", ") : "no listen address") +
+            " · " + (dns.upstreams.length ? "forwarding to " + dns.upstreams.join(", ") : "full recursion"),
+        }),
+      ]);
+      const tags = el("div", { class: "row-line-tags" }, [
+        badge(dns.enabled ? "on" : "off", dns.enabled ? "ok" : "muted"),
+        badge(dns.dnssec ? "DNSSEC" : "no DNSSEC", "muted"),
+      ]);
+      const actions = el("div", { class: "row-line-actions" }, [
+        btn("edit", () => openDnsWizard(), "ghost", true),
+      ]);
+      line.append(main, tags, actions);
+      server.body.append(line);
+    }
+    renderDnsSummary();
+    layout.append(server.root);
 
-    // Adblock is driven by its own endpoints, not by the draft: toggling or
-    // refreshing a list must not require a full network apply, and the backend
-    // preserves these fields when the DNS form is saved.
-    const adblock = el("section", { class: "panel xl:col-span-2" });
-    adblock.append(sectionTitle("adblock (blocklists compiled into unbound local zones)"));
-    const adblockBody = el("div", { class: "flex flex-col gap-3 p-3" });
-    adblock.append(adblockBody);
-    layout.append(adblock);
-    void refreshBlocklists(adblockBody);
+    // --- local rewrites --------------------------------------------------
+    const rewrites = collapsible("Local names", true);
+    rewrites.meta.textContent = dns.rewrites.length + " rewrites";
+
+    function renderRewrites(): void {
+      rewrites.body.replaceChildren();
+      if (dns.rewrites.length === 0) {
+        rewrites.body.append(emptyNote("No local names are mapped."));
+      }
+      dns.rewrites.forEach((row, index) => {
+        const line = el("div", { class: "row-line" });
+        const main = el("div", { class: "row-line-main" }, [
+          el("span", { class: "row-line-name", text: row.host }),
+          el("span", { class: "row-line-sub", text: row.comment || "no note" }),
+        ]);
+        const tags = el("div", { class: "row-line-tags" }, [
+          el("span", { class: "tabular text-[11px] text-neutral-300", text: row.address }),
+        ]);
+        const actions = el("div", { class: "row-line-actions" }, [
+          btn("edit", () => openDnsRewriteModal(row, index), "ghost", true),
+          btn("remove", () => {
+            dns.rewrites.splice(index, 1);
+            markDirty();
+            rerender();
+          }, "ghost", true),
+        ]);
+        line.append(main, tags, actions);
+        rewrites.body.append(line);
+      });
+      rewrites.body.append(
+        el("div", { class: "pt-2" }, [btn("+ add local name", () => openDnsRewriteModal(), "default", true)]),
+      );
+    }
+    renderRewrites();
+    layout.append(rewrites.root);
 
     return layout;
   }
 
-  // --- adblock -----------------------------------------------------------
+  // --- tab: ad blocking --------------------------------------------------
+
+  /**
+   * Blocklists used to sit at the bottom of the DNS tab, under a nine-field
+   * resolver form. It is its own job — you manage sources and allowlists, not
+   * resolver tuning — so it moved to Services as a first-class tab.
+   */
+  function buildAdblock(): HTMLElement {
+    const section = collapsible("Ad blocking", true);
+    section.meta.textContent = "compiled into local zones";
+    void refreshBlocklists(section.body);
+    return el("div", { class: "flex flex-col" }, [section.root]);
+  }
 
   async function refreshBlocklists(host: HTMLElement): Promise<void> {
     host.replaceChildren(el("div", { class: "text-[11px] text-neutral-500", text: "loading…" }));
@@ -1803,7 +2269,7 @@ export function createNetworkPage(): PageHandle {
       void save(`${newName.trim()} added`);
     });
     addLine.append(
-      field("name", textInput("", (value) => { newName = value; }, { placeholder: "My list" })),
+      field("Name", textInput("", (value) => { newName = value; }, { placeholder: "My list" })),
       field("url", textInput("", (value) => { newUrl = value; }, { placeholder: "https://example.com/hosts" })),
       add,
     );
@@ -1874,45 +2340,96 @@ export function createNetworkPage(): PageHandle {
       return el("div");
     }
     const sqm = draft.sqm;
-    const section = el("section", { class: "panel" });
-    section.append(sectionTitle("bufferbloat control (cake)"));
-    const grid = el("div", { class: "grid grid-cols-2 gap-2 p-3 xl:grid-cols-4" });
-    const wanOptions: [string, string][] = [
-      ["", "select WAN interface…"],
-      ...discovered.map((i): [string, string] => [
-        i.name,
-        `${i.name}${draft?.interfaces.some((iface) => iface.name === i.name && iface.role === "wan") ? " (WAN)" : ""}`,
-      ]),
-    ];
+    const section = collapsible("QoS / traffic shaping", true);
+    section.meta.textContent = sqm.enabled ? "enabled" : "disabled";
+    const body = section.body;
 
-    grid.append(
-      el("div", { class: "col-span-full" }, [
-        checkbox(sqm.enabled, (value) => { sqm.enabled = value; markDirty(); }, "enable SQM"),
-      ]),
-      field(
-        "wan interface",
-        select(sqm.interface, wanOptions, (value) => {
-          sqm.interface = value;
-          markDirty();
+    const interfaces = draft.interfaces;
+    const wanOptions = discovered.map((i) => ({
+      value: i.name,
+      label: i.name,
+      hint: interfaces.some((iface) => iface.name === i.name && iface.role === "wan")
+        ? "internet connection"
+        : undefined,
+    }));
+
+    function openSqmWizard(): void {
+      wizard(
+        "QoS / traffic shaping",
+        [
+          {
+            title: "Link",
+            description:
+              "Shaping keeps one large download from ruining a video call for everyone else. It needs to know your real connection speed.",
+            render: (host) => {
+              host.append(
+                checkbox(sqm.enabled, (v) => { sqm.enabled = v; }, "Limit traffic to keep latency low"),
+                field("Internet connection", dropdown(sqm.interface, wanOptions, (value) => {
+                  sqm.interface = value;
+                }, "Select the internet port…").root,
+                "The port that faces your modem."),
+              );
+            },
+          },
+          {
+            title: "Speed",
+            description:
+              "Enter what a speed test reports, then reduce it slightly. Running the queue at the true speed is what causes lag spikes.",
+            render: (host) => {
+              host.append(
+                field("Download (kbit/s)", numberInput(sqm.download_kbps, (v) => { sqm.download_kbps = v; }, { min: 1 }),
+                  "Roughly 85–95% of your measured download speed."),
+                field("Upload (kbit/s)", numberInput(sqm.upload_kbps, (v) => { sqm.upload_kbps = v; }, { min: 1 }),
+                  "Roughly 85–95% of your measured upload speed."),
+              );
+            },
+            isValid: () => sqm.download_kbps > 0 && sqm.upload_kbps > 0,
+          },
+          {
+            title: "Advanced",
+            description: "Leave these alone unless your connection needs them.",
+            render: (host) => {
+              host.append(
+                field("Link layer", select(sqm.link_layer, [
+                  ["ethernet", "Ethernet"],
+                  ["atm", "ATM (VDSL)"],
+                  ["none", "None"],
+                ], (value) => { sqm.link_layer = value; })),
+                field("Per-packet overhead (bytes)", numberInput(sqm.overhead, (v) => { sqm.overhead = v; })),
+                field("Ingress device", textInput(sqm.ifb, (v) => { sqm.ifb = v; }, { placeholder: "ifb0" })),
+                checkbox(sqm.diffserv4, (v) => { sqm.diffserv4 = v; }, "Prioritise by traffic type (diffserv4)"),
+              );
+            },
+          },
+        ],
+        () => { markDirty(); rerender(); },
+      );
+    }
+
+    function renderSqmSummary(): void {
+      body.replaceChildren();
+      const line = el("div", { class: "row-line" });
+      const main = el("div", { class: "row-line-main" }, [
+        el("span", { class: "row-line-name", text: sqm.enabled ? "Shaping traffic" : "Not shaping traffic" }),
+        el("span", {
+          class: "row-line-sub",
+          text: sqm.enabled
+            ? sqm.interface + " · down " + sqm.download_kbps + " / up " + sqm.upload_kbps + " kbit/s"
+            : "one large transfer can raise latency for everything else",
         }),
-      ),
-      field("download kbit/s", numberInput(sqm.download_kbps, (value) => { sqm.download_kbps = value; markDirty(); }, { min: 1 })),
-      field("upload kbit/s", numberInput(sqm.upload_kbps, (value) => { sqm.upload_kbps = value; markDirty(); }, { min: 1 })),
-      field("link layer", select(sqm.link_layer, [["ethernet", "ethernet"], ["atm", "atm"], ["none", "none"]], (value) => { sqm.link_layer = value; markDirty(); })),
-      field("overhead (bytes)", numberInput(sqm.overhead, (value) => { sqm.overhead = value; markDirty(); })),
-      field("ingress ifb device", textInput(sqm.ifb, (value) => { sqm.ifb = value; markDirty(); })),
-      el("div", { class: "col-span-full" }, [
-        checkbox(sqm.diffserv4, (value) => { sqm.diffserv4 = value; markDirty(); }, "diffserv4"),
-      ]),
-    );
-    section.append(grid);
-    section.append(
-      el("div", {
-        class: "px-3 pb-3 text-[10px] text-neutral-600",
-        text: "Set the bandwidth to about 85-95% of what a speed test reports; that is what keeps the queue draining.",
-      }),
-    );
-    return section;
+      ]);
+      const tags = el("div", { class: "row-line-tags" }, [
+        badge(sqm.enabled ? "on" : "off", sqm.enabled ? "ok" : "muted"),
+      ]);
+      const actions = el("div", { class: "row-line-actions" }, [
+        btn("edit", () => openSqmWizard(), "ghost", true),
+      ]);
+      line.append(main, tags, actions);
+      body.append(line);
+    }
+    renderSqmSummary();
+
+    return el("div", { class: "flex flex-col" }, [section.root]);
   }
 
   // --- tab: tunnel -------------------------------------------------------
@@ -2075,13 +2592,12 @@ export function createNetworkPage(): PageHandle {
     if (tunnel.enabled || tunnel.tunnel_id) {
       headerActions.append(
         button("remove tunnel", "text-[10px] text-rose-400 hover:text-rose-300 hover:border-rose-500/30", () => {
-          void askConfirm("Remove tunnel", "Disconnect and remove this Cloudflare Tunnel? This will disable cloudflared and clear the tunnel ID.", true).then((confirmed) => {
-  if (!confirmed) return;
+          if (window.confirm("Disconnect and remove this Cloudflare Tunnel? This will disable cloudflared and clear the tunnel ID.")) {
             tunnel.enabled = false;
             tunnel.tunnel_id = "";
             markDirty();
             rerender();
-          });
+          }
         }),
       );
     }
@@ -2183,13 +2699,12 @@ export function createNetworkPage(): PageHandle {
             ]),
           ]),
           button("Disconnect", "text-rose-400 hover:text-rose-300 text-xs border-rose-500/20 hover:bg-rose-500/10 px-2 py-1", () => {
-            void askConfirm("Clear tunnel configuration", "Disconnect and clear this tunnel configuration?", true).then((confirmed) => {
-  if (!confirmed) return;
+            if (window.confirm("Disconnect and clear this tunnel configuration?")) {
               tunnel.enabled = false;
               tunnel.tunnel_id = "";
               markDirty();
               rerender();
-            });
+            }
           }),
         ])
       : null;
@@ -2247,12 +2762,11 @@ export function createNetworkPage(): PageHandle {
     if (tunnel.ingress.length > 0) {
       ingHeaderActions.append(
         button("Clear All", "text-rose-400 hover:text-rose-300 text-[11px] px-2 py-1 hover:border-rose-500/30", () => {
-          void askConfirm("Remove all hostnames", "Remove all public tunnel hostnames?", true).then((confirmed) => {
-  if (!confirmed) return;
+          if (window.confirm("Remove all public tunnel hostnames?")) {
             tunnel.ingress = [];
             markDirty();
             rerender();
-          });
+          }
         }),
       );
     }
@@ -2302,12 +2816,11 @@ export function createNetworkPage(): PageHandle {
           el("td", { class: "py-2 px-3 text-right font-sans" }, [
             button("Edit", "mr-1 text-xs text-neutral-300 hover:text-white px-2 py-0.5", () => openTunnelIngressModal(row, idx)),
             button("Delete", "text-xs text-rose-400 hover:text-rose-300 px-2 py-0.5", () => {
-              void askConfirm("Delete public hostname", `“${row.hostname}” is removed from the tunnel.`, true).then((confirmed) => {
-  if (!confirmed) return;
+              if (window.confirm(`Delete public hostname '${row.hostname}'?`)) {
                 tunnel.ingress.splice(idx, 1);
                 markDirty();
                 rerender();
-              });
+              }
             }),
           ]),
         );
@@ -2328,83 +2841,122 @@ export function createNetworkPage(): PageHandle {
       return el("div");
     }
     const certs = draft.certs;
-    const layout = el("div", { class: "grid gap-4 xl:grid-cols-2" });
+    const layout = el("div", { class: "flex flex-col gap-3" });
 
-    const config = el("section", { class: "panel" });
-    config.append(sectionTitle("certificate settings"));
-    const grid = el("div", { class: "grid grid-cols-2 gap-2 p-3" });
-    grid.append(
-      field(
-        "mode",
-        select(certs.mode, CERT_MODE_OPTIONS, (value) => {
-          certs.mode = value as CertMode;
-          markDirty();
+    const config = collapsible("Certificate settings", true);
+    config.meta.textContent = certs.mode === "imported" ? "imported" : certs.mode === "none" ? "off" : "self-signed";
+    const configBody = config.body;
+
+    function openCertWizard(): void {
+      let certName = "local";
+      wizard(
+        "Certificate settings",
+        [
+          {
+            title: "How certificates are made",
+            description:
+              "Browsers warn on an unverified connection. Pick how this machine should obtain its certificates.",
+            render: (host) => {
+              host.append(
+                field("Method", select(certs.mode, CERT_MODE_OPTIONS, (value) => {
+                  certs.mode = value as CertMode;
+                }), "Self-signed works offline. Imported accepts a Cloudflare Origin certificate or any PEM pair."),
+                el("div", { class: "rounded-lg border border-white/10 bg-white/[0.03] p-3 text-[11px] leading-relaxed text-neutral-400" }, [
+                  el("div", { class: "mb-1.5 font-semibold text-neutral-200", text: "Let's Encrypt (recommended)" }),
+                  el("p", { text:
+                    "A real certificate browsers trust with no setup. Issued by DNS challenge against Cloudflare and renewed automatically by certbot on this machine." }),
+                  el("div", { class: "mt-2" }, [
+                    btn("issue a certificate", () => { openAcmeModal(certs.domains[0] || "wildcard"); }, "default", true),
+                  ]),
+                ]),
+                field("Storage folder", textInput(certs.directory, (v) => { certs.directory = v; }),
+                  "Where certificate files are kept on this machine."),
+              );
+            },
+          },
+          {
+            title: "Names",
+            description: "Which hostnames the certificate should be valid for.",
+            render: (host) => {
+              host.append(
+                field("Domains", listInput(certs.domains, (values) => { certs.domains = values; }, { placeholder: "example.com, *.example.com" }),
+                  "Comma separated. A wildcard (*.example.com) covers every subdomain."),
+                field("Which one is active", nullableText(certs.active, (v) => { certs.active = v; }),
+                  "Optional. Leave blank to use the only certificate."),
+              );
+            },
+          },
+          {
+            title: "Create",
+            description: "Give the certificate a name, then choose how to create it after saving.",
+            render: (host) => {
+              const nameInput = textInput(certName, (v) => { certName = v; });
+              host.append(
+                field("Certificate name", nameInput, "A short label, for example local or wildcard-omaritani."),
+                el("div", { class: "flex flex-wrap gap-2 pt-1" }, [
+                  btn("generate self-signed", () => { void generate(certName); }, "default", true),
+                  btn("import PEM", () => { openImportCertModal(certName); }, "default", true),
+                  btn("issue with Let's Encrypt", () => { openAcmeModal(certName); }, "default", true),
+                ]),
+                el("p", { class: "text-[11px] leading-relaxed text-neutral-500",
+                  text: "These run after the settings are saved. Import accepts a Cloudflare Origin certificate or any PEM pair; generation needs openssl on the machine." }),
+              );
+            },
+          },
+        ],
+        () => { markDirty(); rerender(); },
+      );
+    }
+
+    function renderCertSummary(): void {
+      configBody.replaceChildren();
+      const line = el("div", { class: "row-line" });
+      const main = el("div", { class: "row-line-main" }, [
+        el("span", { class: "row-line-name", text: CERT_MODE_OPTIONS.find(([v]) => v === certs.mode)?.[1] ?? certs.mode }),
+        el("span", {
+          class: "row-line-sub",
+          text: (certs.domains.length ? certs.domains.join(", ") : "no domains set") + " · " + certs.directory,
         }),
-      ),
-      field("directory", textInput(certs.directory, (value) => { certs.directory = value; markDirty(); })),
-      field("domains", listInput(certs.domains, (values) => { certs.domains = values; markDirty(); }, { placeholder: "example.com, *.example.com" })),
-      field("active certificate", nullableText(certs.active, (value) => { certs.active = value; markDirty(); })),
-    );
-    config.append(grid);
+      ]);
+      const tags = el("div", { class: "row-line-tags" }, [
+        badge(String(certificates.length) + " installed", certificates.length ? "ok" : "muted"),
+      ]);
+      const actions = el("div", { class: "row-line-actions" }, [
+        btn("edit", () => openCertWizard(), "ghost", true),
+      ]);
+      line.append(main, tags, actions);
+      configBody.append(line);
+    }
+    renderCertSummary();
 
-    const actions = el("div", { class: "flex flex-wrap gap-2 px-3 pb-3" });
-    const nameInput = textInput("local", () => {});
-    actions.append(
-      el("span", { class: "flex items-center gap-2" }, [
-        el("span", { class: "text-[10px] uppercase text-neutral-600", text: "name" }),
-        nameInput,
-      ]),
-      button("generate self-signed", "text-emerald-400 hover:border-emerald-500", () => {
-        void generate(nameInput.value);
-      }),
-      button("import PEM", "", () => {
-        openImportCertModal(nameInput.value);
-      }),
-      button("issue Let's Encrypt / ACME", "text-sky-400 hover:border-sky-500", () => {
-        openAcmeModal(nameInput.value);
-      }),
-    );
-    config.append(actions);
-    config.append(
-      el("div", {
-        class: "px-3 pb-3 text-[10px] text-neutral-600",
-        text: "Import accepts a Cloudflare Origin certificate and key (or any PEM pair). Generation needs openssl on the host.",
-      }),
-    );
-    layout.append(config);
+    layout.append(config.root);
 
-    const list = el("section", { class: "panel" });
-    list.append(sectionTitle("installed certificates"));
+    const list = collapsible("Installed certificates", true);
     if (certificates.length === 0) {
-      list.append(el("div", { class: "px-3 py-2 text-neutral-600", text: "no certificates found" }));
+      list.body.append(emptyNote("No certificates found."));
     }
     for (const cert of certificates) {
-      const row = el("div", { class: "border-b border-white/5 px-3 py-2 text-[11px]" });
-      row.append(
-        el("div", { class: "flex items-baseline gap-2" }, [
-          el("span", { class: "text-neutral-200", text: cert.name }),
-          cert.active ? el("span", { class: "text-[10px] text-emerald-400", text: "active" }) : el("span"),
-          cert.key_matches === false
-            ? el("span", { class: "text-[10px] text-rose-400", text: "key mismatch" })
-            : el("span"),
-          el("span", { class: "ml-auto" }, [
-            button("remove", "text-rose-400 hover:border-rose-500", () => {
-              void removeCert(cert.name);
-            }),
-          ]),
-        ]),
-        el("div", { class: "text-neutral-500", text: cert.subject ?? "—" }),
-        el("div", { class: "text-neutral-600", text: cert.sans.join(", ") || "no SANs" }),
-        el("div", {
-          class: "text-neutral-600",
-          text: cert.days_remaining === null
-            ? "expiry unknown"
-            : `${cert.days_remaining} day(s) remaining (${cert.not_after ?? ""})`,
+      const line = el("div", { class: "row-line" });
+      const main = el("div", { class: "row-line-main" }, [
+        el("span", { class: "row-line-name", text: cert.name }),
+        el("span", { class: "row-line-sub", text: cert.sans.join(", ") || "no associated names" }),
+      ]);
+      const tags = el("div", { class: "row-line-tags" }, [
+        cert.active ? badge("active", "ok") : badge("inactive", "muted"),
+        cert.key_matches === false ? badge("key mismatch", "err") : badge(""),
+        el("span", {
+          class: "tabular text-[11px] " + ((cert.days_remaining ?? 99) < 21 ? "text-amber-400" : "text-neutral-500"),
+          text: cert.days_remaining === null ? "expiry unknown" : cert.days_remaining + " days left",
         }),
-      );
-      list.append(row);
+      ]);
+      const actions = el("div", { class: "row-line-actions" }, [
+        btn("renew", () => { void renewCert(cert.name); }, "ghost", true),
+        btn("remove", () => { void removeCert(cert.name); }, "ghost", true),
+      ]);
+      line.append(main, tags, actions);
+      list.body.append(line);
     }
-    layout.append(list);
+    layout.append(list.root);
 
     return layout;
   }
@@ -2555,17 +3107,23 @@ export function createNetworkPage(): PageHandle {
 
 
 
+  /**
+   * Renew is a re-issue, not a separate backend operation.
+   *
+   * Nothing on this box "renews" a certificate in place: the ACME path issues
+   * a fresh one under the same name and the deploy hook on the host installs
+   * it. Opening that flow is both honest and the same code path a scheduled
+   * renewal takes.
+   */
+  function renewCert(name: string): void {
+    openAcmeModal(name);
+  }
+
   async function removeCert(name: string): Promise<void> {
     if (busy) {
       return;
     }
-    const confirmed = await confirmDialog({
-      title: "Delete certificate",
-      message: `The certificate "${name}" is removed. Any route using it stops serving HTTPS until another is installed.`,
-      confirmLabel: "Delete certificate",
-      danger: true,
-    });
-    if (!confirmed) {
+    if (!window.confirm(`Delete certificate ${name}?`)) {
       return;
     }
     busy = true;
@@ -2731,14 +3289,9 @@ function serviceNote(unit: string): string | undefined {
 
 function sectionTitle(text: string): HTMLElement {
   return el("div", {
-    class: "panel-title border-b border-white/5 px-3 py-1.5 text-[10px]",
+    class: "panel-title border-b border-white/5 px-3.5 py-2",
     text,
   });
-}
-
-/** Ask in the app's own dialog; returns the promise a click handler awaits. */
-function askConfirm(title: string, message: string, danger: boolean): Promise<boolean> {
-  return confirmDialog({ title, message, confirmLabel: danger ? "Delete" : "Continue", danger });
 }
 
 function errorText(err: unknown): string {
