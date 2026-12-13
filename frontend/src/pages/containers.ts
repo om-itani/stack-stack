@@ -330,7 +330,7 @@ export function createContainersPage(): PageHandle {
         {
           title: "What are you adding?",
           description:
-            "Pick a ready-made app, search Docker Hub for an image, or write the compose document yourself.",
+            "Add an app — from the built-in catalog or by searching Docker Hub — or write a compose document yourself.",
           render: (host) => {
             const option = (title: string, detail: string, onPick: () => void): HTMLElement => {
               const card = el("button", {
@@ -347,14 +347,9 @@ export function createContainersPage(): PageHandle {
             };
             host.append(
               option(
-                "A ready-made app",
-                "Sonarr, Jellyfin, Immich, Nextcloud and others, with storage and ports already configured.",
+                "An app",
+                "Browse 89 ready-made apps with their storage and ports already configured, or search Docker Hub for anything else.",
                 () => openCatalogModal(),
-              ),
-              option(
-                "Something from Docker Hub",
-                "Search any image by name. You choose the volumes, ports and environment afterwards.",
-                () => openCatalogModal(""),
               ),
               option(
                 "My own compose file",
@@ -384,7 +379,6 @@ export function createContainersPage(): PageHandle {
     let query = "";
     let catalog: App[] = [];
     let hubResults: HubRepo[] | null = null;
-    let busySearch = false;
 
     const search = textInput(searchText, (value) => {
       query = value;
@@ -394,9 +388,18 @@ export function createContainersPage(): PageHandle {
     const status = el("span", { class: "tabular text-[11px] text-neutral-500" });
     const results = el("div", { class: "flex max-h-[60vh] flex-col gap-2 overflow-y-auto" });
 
+    /**
+     * A sequence number, not a busy flag.
+     *
+     * Typing fires one refresh per keystroke. A flag would drop the newer
+     * search; no flag at all lets a slow Docker Hub reply land after a faster
+     * later one and show results for a query the user has already changed. Each
+     * run takes a ticket, and only the newest ticket is allowed to paint.
+     */
+    let searchSeq = 0;
+
     async function refresh(): Promise<void> {
-      if (busySearch) return;
-      busySearch = true;
+      const ticket = ++searchSeq;
       status.textContent = query ? "searching…" : "";
 
       const needle = query.trim().toLowerCase();
@@ -408,24 +411,29 @@ export function createContainersPage(): PageHandle {
           app.tags.some((tag) => tag.toLowerCase().includes(needle)),
       );
 
+      // Show the local results immediately; Docker Hub is only consulted when
+      // the catalog has nothing, since its entries are better and a network
+      // round trip on every keystroke is wasteful.
       hubResults = null;
-      // Only reach for Docker Hub when the local catalog has nothing: the
-      // catalog entries are better, and searching the network on every
-      // keystroke is wasteful.
       if (needle && matches.length === 0) {
+        paint(matches);
         try {
           const found = await hubApi.search(query.trim());
+          if (ticket !== searchSeq) return; // a newer search won
           hubResults = found.available ? found.results : null;
           if (!found.available) {
-            status.textContent = "Docker Hub search is unavailable on this host";
+            status.textContent = "Docker Hub search is unavailable on this host — showing catalog only";
           }
         } catch (err) {
+          if (ticket !== searchSeq) return;
+          hubResults = null;
           status.textContent = errorText(err);
         }
       }
 
+      if (ticket !== searchSeq) return;
+
       paint(matches);
-      busySearch = false;
     }
 
     function paint(matches: App[]): void {
@@ -458,7 +466,13 @@ export function createContainersPage(): PageHandle {
       }
 
       if (matches.length === 0) {
-        results.append(emptyNote(query ? "No app matches that search." : "No apps in the catalog."));
+        results.append(
+          emptyNote(
+            query
+              ? "Nothing in the catalog or on Docker Hub matches that. Try a shorter name."
+              : "The catalog has not loaded yet.",
+          ),
+        );
         return;
       }
 
