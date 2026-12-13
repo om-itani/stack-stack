@@ -9,7 +9,22 @@
 
 import { storageApi } from "../api";
 import type { BlockDevice, StorageState } from "../api";
-import { badge, button, bytes, dangerButton, el, emptyNote, field, openModal, textInput } from "../ui";
+import {
+  badge,
+  btn,
+  button,
+  bytes,
+  collapsible,
+  dangerButton,
+  dropdown,
+  el,
+  emptyNote,
+  field,
+  openModal,
+  pageHead,
+  rowLine,
+  textInput,
+} from "../ui";
 
 export interface PageHandle {
   root: HTMLElement;
@@ -22,17 +37,28 @@ const MOUNT_PREFIX = "/mnt/";
 /** The `dmesg`-style set the backend refuses to unmount; mirrored for the UI. */
 const PROTECTED_MOUNTS = ["/", "/boot", "/etc", "/usr", "/var", "/sys", "/proc", "/dev", "/run"];
 
+/** Idle spindown choices, in minutes. Kept in one place for the sleep modal. */
+const SLEEP_CHOICES: { value: string; label: string }[] = [
+  { value: "0", label: "Never" },
+  { value: "5", label: "After 5 minutes idle" },
+  { value: "10", label: "After 10 minutes idle" },
+  { value: "15", label: "After 15 minutes idle" },
+  { value: "30", label: "After 30 minutes idle" },
+  { value: "60", label: "After 1 hour idle" },
+  { value: "120", label: "After 2 hours idle" },
+];
+
 export function createStoragePage(): PageHandle {
   const root = el("div", { class: "flex min-h-0 flex-1 flex-col gap-3 p-4" });
 
-  const toolbar = el("section", { class: "panel flex flex-wrap items-center gap-3 px-3 py-2" });
-  const heading = el("span", { class: "panel-title text-[10px]", text: "storage" });
-  const reload = button("refresh");
-  const status = el("span", { class: "tabular truncate text-[11px] text-neutral-500" });
-  toolbar.append(heading, reload, status);
+  const head = pageHead("Storage", "");
+  const status = head.sub;
 
-  const host = el("div", { class: "flex flex-col gap-3" });
-  root.append(toolbar, host);
+  const reload = btn("refresh", () => void load());
+  head.actions.append(reload);
+
+  const host = el("div", { class: "flex flex-col" });
+  root.append(head.root, host);
 
   let busy = false;
 
@@ -40,10 +66,10 @@ export function createStoragePage(): PageHandle {
     status.textContent = text;
     status.className =
       tone === "error"
-        ? "tabular truncate text-[11px] text-rose-400"
+        ? "page-head-sub tabular truncate text-rose-400"
         : tone === "ok"
-          ? "tabular truncate text-[11px] text-emerald-400"
-          : "tabular truncate text-[11px] text-neutral-500";
+          ? "page-head-sub tabular truncate text-emerald-400"
+          : "page-head-sub tabular truncate text-neutral-500";
   }
 
   async function load(): Promise<void> {
@@ -64,179 +90,205 @@ export function createStoragePage(): PageHandle {
   function render(state: StorageState): void {
     host.replaceChildren();
     if (state.devices.length === 0) {
-      host.append(emptyNote("lsblk reported no block devices"));
+      host.append(emptyNote("No physical disks were reported."));
       return;
     }
     for (const device of state.devices) {
-      host.append(diskPanel(device, state));
+      host.append(diskSection(device, state));
     }
   }
 
-  function diskPanel(disk: BlockDevice, state: StorageState): HTMLElement {
-    const panel = el("section", { class: "panel flex flex-col" });
+  /** A collapsible per disk: a one-line summary that opens to the device rows. */
+  function diskSection(disk: BlockDevice, state: StorageState): HTMLElement {
+    const section = collapsible(disk.path);
+    section.meta.textContent = diskSummary(disk);
 
-    const head = el("div", {
-      class: "flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-white/5 px-3 py-2",
-    });
-    head.append(
-      el("span", { class: "font-medium text-neutral-100", text: disk.path }),
-      el("span", {
-        class: "truncate text-[11px] text-neutral-500",
-        text: disk.model ?? disk.kind,
-      }),
-    );
-
-    const isOptical =
-      disk.kind === "rom" ||
-      disk.name.startsWith("sr") ||
-      disk.name.startsWith("cdrom") ||
-      disk.name.startsWith("dvd") ||
-      disk.path.includes("/sr");
-
-    if (!isOptical && (disk.rotational || (disk.kind === "disk" && disk.name.startsWith("sd")))) {
-      const powerBadge = badge("checking…", "muted");
-      head.append(powerBadge);
-
-      storageApi.powerStatus(disk.path).then((res) => {
-        if (res.state.includes("unsupported")) {
-          powerBadge.remove();
-        } else if (res.state.includes("standby") || res.state.includes("sleep")) {
-          powerBadge.textContent = "standby (sleeping)";
-          powerBadge.className = "rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-400";
-        } else {
-          powerBadge.textContent = "active / spinning";
-          powerBadge.className = "rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-400";
-        }
-      }).catch(() => {
-        powerBadge.textContent = "rotational HDD";
-      });
-
-      const spindownSelect = el("select", {
-        class: "border border-white/10 bg-black/40 px-1.5 py-0.5 text-[10px] text-neutral-300 rounded",
-        title: "Idle spindown timeout (auto-saves to disk)",
-      }, [
-        el("option", { value: "0", text: "Sleep: Never" }),
-        el("option", { value: "5", text: "Sleep: 5 min idle" }),
-        el("option", { value: "10", text: "Sleep: 10 min idle" }),
-        el("option", { value: "15", text: "Sleep: 15 min idle" }),
-        el("option", { value: "30", text: "Sleep: 30 min idle" }),
-        el("option", { value: "60", text: "Sleep: 1 hour idle" }),
-        el("option", { value: "120", text: "Sleep: 2 hours idle" }),
-      ]) as HTMLSelectElement;
-
-      if (disk.spindown_timeout !== undefined && disk.spindown_timeout !== null) {
-        spindownSelect.value = String(disk.spindown_timeout);
-      }
-
-      const saveBadge = el("span", {
-        class: "text-[10px] text-emerald-400 font-mono transition-opacity duration-300 opacity-0",
-        text: "✓ auto-saved",
-      });
-
-      spindownSelect.addEventListener("change", async () => {
-        const mins = parseInt(spindownSelect.value, 10);
-        try {
-          const res = await storageApi.spindown(disk.path, mins);
-          setStatus(res.message, "ok");
-          saveBadge.classList.remove("opacity-0");
-          setTimeout(() => saveBadge.classList.add("opacity-0"), 2500);
-        } catch (e) {
-          setStatus(errorText(e), "error");
-        }
-      });
-
-      const sleepBtn = button("spin down now", "text-[10px] text-sky-400 border border-sky-500/20 hover:bg-sky-500/10", async () => {
-        try {
-          const res = await storageApi.standby(disk.path);
-          setStatus(res.message, "ok");
-          powerBadge.textContent = "standby (sleeping)";
-          powerBadge.className = "rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-400";
-        } catch (e) {
-          setStatus(errorText(e), "error");
-        }
-      });
-
-      head.append(spindownSelect, saveBadge, sleepBtn);
-    }
-
-    head.append(
-      el("span", { class: "tabular ml-auto text-[11px] text-neutral-500", text: bytes(disk.size_bytes) }),
-    );
-    panel.append(head);
-
-    const rows = el("div", { class: "flex flex-col divide-y divide-white/5" });
-    rows.append(deviceRow(disk, state, disk.children.length === 0));
+    const rows = el("div", { class: "flex flex-col" });
+    rows.append(deviceRow(disk, state, disk.children.length === 0, false));
     for (const child of disk.children) {
-      rows.append(deviceRow(child, state, true));
+      rows.append(deviceRow(child, state, true, true));
     }
-    panel.append(rows);
-    return panel;
+    section.body.append(rows);
+    return section.root;
+  }
+
+  /** The right-aligned summary under the collapsible heading. */
+  function diskSummary(disk: BlockDevice): string {
+    const parts = [bytes(disk.size_bytes)];
+    if (disk.fstype) {
+      parts.push(disk.fstype);
+    } else if (disk.children.length > 0) {
+      parts.push(`${disk.children.length} partition${disk.children.length === 1 ? "" : "s"}`);
+    } else if (isOptical(disk)) {
+      parts.push("optical drive");
+    } else {
+      parts.push("unformatted");
+    }
+    if (disk.mountpoint) {
+      parts.push(`mounted at ${disk.mountpoint}`);
+    }
+    if (disk.spindown_timeout !== undefined && disk.spindown_timeout !== null) {
+      parts.push(disk.spindown_timeout > 0 ? `sleeps after ${disk.spindown_timeout} min` : "never sleeps");
+    }
+    return parts.join(" · ");
   }
 
   /** One device line with its state badges and the actions it may offer. */
-  function deviceRow(device: BlockDevice, state: StorageState, actionsAllowed: boolean): HTMLElement {
-    const row = el("div", { class: "flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-[11px]" });
-
-    row.append(
-      el("span", { class: "tabular min-w-24 text-neutral-200", text: device.path }),
-      el("span", { class: "tabular text-neutral-500", text: bytes(device.size_bytes) }),
-    );
-
+  function deviceRow(
+    device: BlockDevice,
+    state: StorageState,
+    actionsAllowed: boolean,
+    indented: boolean,
+  ): HTMLElement {
     const mounted = Boolean(device.mountpoint);
     const isRoot = state.root_device === device.path;
-    const isOptical =
-      device.kind === "rom" ||
-      device.name.startsWith("sr") ||
-      device.path.includes("/sr");
+    const optical = isOptical(device);
     const isPartitionedDisk = device.kind === "disk" && device.children.length > 0;
 
+    const tags: (Node | string)[] = [
+      el("span", { class: "tabular text-[11px] text-neutral-500", text: bytes(device.size_bytes) }),
+    ];
     if (device.fstype) {
-      row.append(badge(device.fstype, "muted"));
-    } else if (isOptical) {
-      row.append(badge("empty", "muted"));
+      tags.push(badge(device.fstype, "muted"));
+    } else if (optical) {
+      tags.push(badge("empty", "muted"));
     } else if (isPartitionedDisk) {
-      row.append(badge("partitioned", "muted"));
+      tags.push(badge("partitioned", "muted"));
     } else if (device.kind === "disk" || device.kind === "part") {
-      row.append(badge("unformatted", "warn"));
+      tags.push(badge("unformatted", "warn"));
     }
     if (mounted) {
-      row.append(badge(`mounted at ${device.mountpoint}`, "ok"));
+      tags.push(badge(`mounted at ${device.mountpoint}`, "ok"));
     }
     if (device.label) {
-      row.append(el("span", { class: "text-neutral-600", text: device.label }));
+      tags.push(el("span", { class: "text-neutral-600", text: device.label }));
     }
     if (isRoot) {
-      row.append(badge("root filesystem", "err"));
+      tags.push(badge("root filesystem", "err"));
     }
 
-    const actions = el("span", { class: "ml-auto flex gap-2" });
+    // A rotational disk reports whether it is currently spinning. The badge is
+    // filled in asynchronously so a slow drive probe never blocks the page. The
+    // sleep editor belongs to the whole disk, so it stays on the top-level row.
+    const spinnable =
+      !indented &&
+      !optical &&
+      (Boolean(device.rotational) || (device.kind === "disk" && device.name.startsWith("sd")));
+    let powerBadge: HTMLElement | null = null;
+    if (spinnable) {
+      powerBadge = badge("checking…", "muted");
+      tags.push(powerBadge);
+    }
+
+    const actions: (Node | string)[] = [];
+    if (spinnable) {
+      actions.push(btn("edit", () => openSleepModal(device, powerBadge), "ghost", true));
+    }
     if (actionsAllowed) {
       const canFormat =
         !mounted &&
         !isRoot &&
-        !isOptical &&
+        !optical &&
         !hasMountedDescendant(device) &&
         (device.kind === "part" || (device.kind === "disk" && device.children.length === 0));
       if (canFormat) {
-        actions.append(
-          button("format…", "text-[10px] text-amber-400", () => openFormat(device, state)),
-        );
+        actions.push(btn("format…", () => openFormat(device, state), "ghost", true));
       }
       if (!mounted && !isRoot && device.fstype && !hasMountedDescendant(device)) {
-        actions.append(
-          button("mount…", "text-[10px] text-emerald-400", () => openMount(device)),
-        );
+        actions.push(btn("mount…", () => openMount(device), "ghost", true));
       }
       if (mounted && !isProtected(device.mountpoint ?? "")) {
-        actions.append(
-          button("unmount", "text-[10px] text-rose-400", () => void unmount(device)),
-        );
+        actions.push(btn("unmount", () => void unmount(device), "ghost", true));
       }
     }
-    if (actions.childElementCount > 0) {
-      row.append(actions);
+
+    const line = rowLine({
+      name: device.path,
+      sub: device.model ?? device.kind,
+      tags,
+      actions,
+    });
+    if (indented) {
+      line.classList.add("pl-4");
     }
-    return row;
+
+    if (powerBadge) {
+      void storageApi
+        .powerStatus(device.path)
+        .then((res) => {
+          if (res.state.includes("unsupported")) {
+            powerBadge?.remove();
+          } else if (res.state.includes("standby") || res.state.includes("sleep")) {
+            powerBadge!.textContent = "standby (sleeping)";
+            powerBadge!.className =
+              "rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-400";
+          } else {
+            powerBadge!.textContent = "active / spinning";
+            powerBadge!.className =
+              "rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-400";
+          }
+        })
+        .catch(() => {
+          powerBadge!.textContent = "rotational HDD";
+        });
+    }
+
+    return line;
+  }
+
+  /** Per-disk sleep settings, opened from the row's edit button. */
+  function openSleepModal(disk: BlockDevice, powerBadge: HTMLElement | null): void {
+    const modal = openModal(`Sleep settings · ${disk.path}`, "max-w-md");
+
+    let minutes = disk.spindown_timeout ?? 0;
+    const picker = dropdown(
+      String(minutes),
+      SLEEP_CHOICES,
+      async (value) => {
+        minutes = Number.parseInt(value, 10) || 0;
+        try {
+          const res = await storageApi.spindown(disk.path, minutes);
+          disk.spindown_timeout = minutes;
+          setStatus(res.message, "ok");
+        } catch (err) {
+          setStatus(errorText(err), "error");
+        }
+      },
+      "Choose a timeout",
+    );
+
+    modal.body.append(
+      field(
+        "Sleep after",
+        picker.root,
+        "Spin the disk down after this much idle time. It wakes automatically on the next access.",
+      ),
+    );
+
+    const feedback = el("div", { class: "tabular text-[11px] text-neutral-500" });
+    const sleepNow = button(
+      "sleep now",
+      "text-sky-400 border border-sky-500/20 hover:bg-sky-500/10",
+      async () => {
+        try {
+          const res = await storageApi.standby(disk.path);
+          setStatus(res.message, "ok");
+          if (powerBadge) {
+            powerBadge.textContent = "standby (sleeping)";
+            powerBadge.className =
+              "rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-400";
+          }
+          feedback.textContent = "put to sleep";
+        } catch (err) {
+          feedback.className = "tabular text-[11px] text-rose-400";
+          feedback.textContent = errorText(err);
+          setStatus(errorText(err), "error");
+        }
+      },
+    );
+
+    const close = button("close", "", () => modal.close());
+    modal.body.append(el("div", { class: "flex flex-wrap items-center gap-2" }, [sleepNow, close, feedback]));
   }
 
   function openFormat(device: BlockDevice, state: StorageState): void {
@@ -248,20 +300,19 @@ export function createStoragePage(): PageHandle {
       el("div", {
         class: "border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-300",
         text:
-          `This erases everything on ${device.path} (${bytes(device.size_bytes)}`+
+          `This erases everything on ${device.path} (${bytes(device.size_bytes)}` +
           `${device.model ? `, ${device.model}` : ""}). There is no undo.`,
       }),
     );
-    const select = el(
-      "select",
-      { class: "border border-white/5 bg-black/40 px-2 py-1 text-neutral-200" },
-      state.formats.map((name) => el("option", { value: name, text: name })),
-    ) as HTMLSelectElement;
-    fs = select.value || fs;
-    select.addEventListener("change", () => {
-      fs = select.value;
-    });
-    modal.body.append(field("filesystem", select));
+    const fsPicker = dropdown(
+      fs,
+      state.formats.map((name) => ({ value: name, label: name })),
+      (value) => {
+        fs = value;
+      },
+      "Choose a filesystem",
+    );
+    modal.body.append(field("filesystem", fsPicker.root));
 
     const typed = textInput(
       "",
@@ -377,12 +428,20 @@ export function createStoragePage(): PageHandle {
     await load();
   }
 
-  reload.addEventListener("click", () => void load());
-
   return {
     root,
     onShow: () => void load(),
   };
+}
+
+function isOptical(device: BlockDevice): boolean {
+  return (
+    device.kind === "rom" ||
+    device.name.startsWith("sr") ||
+    device.name.startsWith("cdrom") ||
+    device.name.startsWith("dvd") ||
+    device.path.includes("/sr")
+  );
 }
 
 function hasMountedDescendant(device: BlockDevice): boolean {

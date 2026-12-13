@@ -48,6 +48,8 @@ export interface Network {
   tx_bytes: number;
   rx_bps: number;
   tx_bps: number;
+  /** "ethernet", "wifi", "bridge", "virtual" or "unknown". */
+  kind?: string;
 }
 
 export interface Smart {

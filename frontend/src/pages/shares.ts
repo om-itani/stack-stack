@@ -9,7 +9,25 @@
 import { filesApi, nfsApi, sambaApi } from "../api";
 import type { NfsState, SambaState, SmbConfig, SmbShare, StepResult } from "../api";
 import { showToast } from "../toast";
-import { button, checkbox, el, emptyNote, field, openModal, panel, textInput } from "../ui";
+import {
+  badge,
+  btn,
+  button,
+  checkbox,
+  collapsible,
+  dataTable,
+  el,
+  emptyNote,
+  field,
+  openModal,
+  pageHead,
+  rowLine,
+  sectionList,
+  tab as tabButton,
+  tabBar,
+  textInput,
+  wizard,
+} from "../ui";
 
 export interface PageHandle {
   root: HTMLElement;
@@ -39,7 +57,7 @@ function freshShare(): SmbShare {
 export function createSharesPage(): PageHandle {
   const root = el("div", { class: "flex min-h-0 flex-1 flex-col gap-2 p-3" });
 
-  let tab: "samba" | "nfs" = "samba";
+  let activeTab: "samba" | "nfs" = "samba";
   let samba: SambaState | null = null;
   let nfs: NfsState | null = null;
   let draft: SmbConfig | null = null;
@@ -48,25 +66,30 @@ export function createSharesPage(): PageHandle {
   let status = "";
   let loaded = false;
 
-  const statusLine = el("span", { class: "tabular text-[11px] text-neutral-500" });
-  const tabBar = el("div", { class: "flex gap-1 border-b border-white/5 pb-1" });
+  // Which sections the user has opened, remembered across the frequent
+  // re-renders so opening "Network shares" survives a status change.
+  const openSections = new Map<string, boolean>();
+
+  const head = pageHead("Shares", "");
+  const statusLine = head.sub;
+
+  const refreshButton = btn("refresh", () => void load());
+  const saveButton = btn("save draft", () => void saveDraft());
+  const applyButton = btn("apply", () => void (activeTab === "samba" ? applyDraft() : applyNfs()), "primary");
+  head.actions.append(saveButton, refreshButton, applyButton);
+
+  const tabs = tabBar();
   const body = el("div", { class: "flex min-h-0 flex-1 flex-col gap-2" });
 
-  const refreshButton = button("refresh", "", () => void load());
-  const saveButton = button("save", "", () => void saveDraft());
-  const applyButton = button("apply", "text-emerald-400 hover:border-emerald-500", () =>
-    void (tab === "samba" ? applyDraft() : applyNfs()),
-  );
+  root.append(head.root, tabs, body);
 
-  const header = el("div", { class: "flex flex-wrap items-center gap-2" }, [
-    el("span", { class: "text-neutral-300", text: "shares" }),
-    refreshButton,
-    saveButton,
-    applyButton,
-    el("span", { class: "ml-auto" }, [statusLine]),
-  ]);
-
-  root.append(header, tabBar, body);
+  function section(id: string, title: string, meta: string, startOpen = false) {
+    const open = openSections.has(id) ? Boolean(openSections.get(id)) : startOpen;
+    const sec = collapsible(title, open);
+    sec.meta.textContent = meta;
+    sec.root.addEventListener("toggle", () => openSections.set(id, sec.root.open));
+    return sec;
+  }
 
   function syncDraftUsers(): void {
     if (!draft) return;
@@ -184,20 +207,20 @@ export function createSharesPage(): PageHandle {
 
   function render(): void {
     statusLine.textContent = status;
-    saveButton.disabled = busy || tab !== "samba";
+    saveButton.disabled = busy || activeTab !== "samba";
     applyButton.disabled = busy;
 
-    tabBar.replaceChildren();
+    tabs.replaceChildren();
     for (const entry of ["samba", "nfs"] as const) {
-      tabBar.append(
-        button(entry, entry === tab ? "text-emerald-400" : "", () => {
-          tab = entry;
+      tabs.append(
+        tabButton(entry === "samba" ? "Samba" : "NFS", entry === activeTab, () => {
+          activeTab = entry;
           steps = null;
           render();
         }),
       );
     }
-    applyButton.textContent = tab === "samba" ? "apply samba" : "apply nfs";
+    applyButton.textContent = activeTab === "samba" ? "apply samba" : "apply nfs";
 
     body.replaceChildren();
     if (!loaded) {
@@ -205,7 +228,7 @@ export function createSharesPage(): PageHandle {
       return;
     }
 
-    if (tab === "samba") {
+    if (activeTab === "samba") {
       if (!samba || !draft) {
         body.append(emptyNote(status || "the Samba API is unavailable"));
         return;
@@ -214,10 +237,30 @@ export function createSharesPage(): PageHandle {
       if (problems) body.append(problems);
       const report = reportPanel();
       if (report) body.append(report);
-      body.append(sambaSettings());
-      body.append(sharesEditor());
-      body.append(accountsPanel());
-      body.append(previewPanel("smb.conf", samba.preview));
+
+      const settings = section("samba-settings", "Samba service", draft.enabled ? "enabled" : "off", true);
+      settings.body.append(sambaSettingsBody());
+      body.append(settings.root);
+
+      const shares = section(
+        "samba-shares",
+        "Network shares",
+        `${draft.shares.length} configured`,
+      );
+      shares.body.append(sharesEditorBody());
+      body.append(shares.root);
+
+      const accounts = section(
+        "samba-accounts",
+        "Samba accounts",
+        `${samba.users.length} account${samba.users.length === 1 ? "" : "s"}`,
+      );
+      accounts.body.append(accountsBody());
+      body.append(accounts.root);
+
+      const preview = section("samba-preview", "smb.conf", "rendered preview");
+      preview.body.append(previewBody(samba.preview));
+      body.append(preview.root);
     } else {
       if (!nfs) {
         body.append(emptyNote(status || "the NFS API is unavailable"));
@@ -227,10 +270,26 @@ export function createSharesPage(): PageHandle {
       if (problems) body.append(problems);
       const report = reportPanel();
       if (report) body.append(report);
-      body.append(nfsSettings());
-      body.append(exportsEditor());
-      body.append(previewPanel("/etc/exports.d/stack-stack.exports", nfs.preview));
-      body.append(activeExports());
+
+      const settings = section("nfs-settings", "NFS service", nfs.config.enabled ? "enabled" : "off", true);
+      settings.body.append(nfsSettingsBody());
+      body.append(settings.root);
+
+      const exports = section(
+        "nfs-exports",
+        "NFS exports",
+        `${nfs.config.exports.length} configured`,
+      );
+      exports.body.append(exportsEditorBody());
+      body.append(exports.root);
+
+      const preview = section("nfs-preview", "exports file", "rendered preview");
+      preview.body.append(previewBody(nfs.preview));
+      body.append(preview.root);
+
+      const active = section("nfs-active", "Active exports (host)", `${nfs.active.length} live`);
+      active.body.append(activeExportsBody());
+      body.append(active.root);
     }
   }
 
@@ -244,11 +303,10 @@ export function createSharesPage(): PageHandle {
     return box;
   }
 
-  function sambaSettings(): HTMLElement {
-    const { root: card, body: cardBody } = panel("samba");
-    cardBody.className = "flex flex-col gap-3 p-3";
+  function sambaSettingsBody(): HTMLElement {
+    const cardBody = el("div", { class: "flex flex-col gap-3" });
 
-    if (!draft) return card;
+    if (!draft) return cardBody;
     if (!draft.interfaces) draft.interfaces = [];
 
     const topRow = el("div", { class: "flex flex-wrap items-end gap-3" }, [
@@ -262,7 +320,7 @@ export function createSharesPage(): PageHandle {
     }, { placeholder: "e.g. 192.168.0.0/16 10.0.0.0/8 (Leave empty for all home LAN subnets)" });
 
     const hostsSection = field(
-      "Allowed Client Networks (hosts allow)",
+      "Allowed client networks",
       hostsInput,
       samba?.lan_cidr
         ? `Active auto-detected networks: ${samba.lan_cidr}`
@@ -271,7 +329,7 @@ export function createSharesPage(): PageHandle {
 
     const ifaceSection = el("div", { class: "flex flex-col gap-1.5 p-3 bg-white/[0.02] border border-white/5 rounded-lg" });
     ifaceSection.append(
-      el("span", { class: "text-xs font-semibold text-neutral-300", text: "Network Adapters (Interfaces)" }),
+      el("span", { class: "text-xs font-semibold text-neutral-300", text: "Network adapters" }),
       el("span", { class: "text-[11px] text-neutral-400", text: "Select which network adapters Samba binds to. If none selected, Samba listens on all adapters." }),
     );
 
@@ -294,7 +352,7 @@ export function createSharesPage(): PageHandle {
     ifaceSection.append(ifacePills);
 
     cardBody.append(topRow, hostsSection, ifaceSection);
-    return card;
+    return cardBody;
   }
 
   function openFolderPicker(title: string, onSelect: (path: string) => void): void {
@@ -469,105 +527,106 @@ export function createSharesPage(): PageHandle {
     modal.body.append(footer);
   }
 
-  function openShareModal(share?: SmbShare, editIdx?: number): void {
-    const modal = openModal(share ? `Edit Share: ${share.name}` : "Create Samba Network Share", "max-w-xl");
-    modal.body.className = "flex flex-col gap-4";
-
+  function openShareWizard(share?: SmbShare, editIdx?: number): void {
     const s: SmbShare = share ? structuredClone(share) : freshShare();
-    const errorEl = el("div", { class: "text-xs text-rose-400 min-h-4" });
 
-    const nameInput = textInput(s.name, (v) => { s.name = v; }, { placeholder: "e.g. media, backups, docs" });
-    const pathInput = textInput(s.path, (v) => { s.path = v; }, { placeholder: "/srv/media or /home/omar/share" });
-    const browseBtn = button("Browse…", "border-white/10 hover:border-white/30 text-xs px-2.5", () => {
-      openFolderPicker("Choose Share Directory", (chosen) => {
-        s.path = chosen;
-        pathInput.value = chosen;
-      });
-    });
-    const pathRow = el("div", { class: "flex items-center gap-1.5" }, [pathInput, browseBtn]);
+    wizard(
+      share ? `Edit share · ${share.name}` : "Create network share",
+      [
+        {
+          title: "Basics",
+          description: "Name the share and add an optional description people will see when browsing the network.",
+          render: (host) => {
+            host.append(
+              field("Share name", textInput(s.name, (v) => { s.name = v; }, { placeholder: "e.g. media, backups, docs" }),
+                "Name of the network share as shown on Windows and macOS."),
+              field("Description", textInput(s.comment, (v) => { s.comment = v; }, { placeholder: "Windows/Mac network share" })),
+            );
+          },
+          isValid: () => s.name.trim().length > 0,
+        },
+        {
+          title: "Folder",
+          description: "The directory on this machine that the share exposes.",
+          render: (host) => {
+            const pathInput = textInput(s.path, (v) => { s.path = v; }, { placeholder: "/srv/media or /home/omar/share" });
+            const browseBtn = button("Browse…", "border-white/10 hover:border-white/30 text-xs px-2.5", () => {
+              openFolderPicker("Choose Share Directory", (chosen) => {
+                s.path = chosen;
+                pathInput.value = chosen;
+              });
+            });
+            host.append(
+              field("Host folder", el("div", { class: "flex items-center gap-1.5" }, [pathInput, browseBtn]),
+                "Directory on the physical host filesystem to share."),
+            );
+          },
+          isValid: () => s.path.trim().length > 0,
+        },
+        {
+          title: "Access",
+          description: "Who this share is for, and whether visitors can change what is in it.",
+          render: (host) => {
+            const permissionsSection = el("div", { class: "flex flex-col gap-2 p-3 bg-white/[0.02] border border-white/5 rounded-lg" }, [
+              el("span", { class: "text-xs font-semibold text-neutral-300", text: "Visibility & writes" }),
+              el("div", { class: "grid grid-cols-1 md:grid-cols-3 gap-2" }, [
+                checkbox(s.browsable, (v) => { s.browsable = v; }, "Visible in network browsers / Finder"),
+                checkbox(s.read_only, (v) => { s.read_only = v; }, "Read-only"),
+                checkbox(s.guest_ok, (v) => { s.guest_ok = v; }, "Allow guest access"),
+              ]),
+            ]);
 
-    const commentInput = textInput(s.comment, (v) => { s.comment = v; }, { placeholder: "Windows/Mac network share" });
-
-    const browsableBox = checkbox(s.browsable, (v) => { s.browsable = v; }, "Browsable (Visible in network browsers / Finder)");
-    const roBox = checkbox(s.read_only, (v) => { s.read_only = v; }, "Read-Only (Protect share against writes & deletes)");
-    const guestBox = checkbox(s.guest_ok, (v) => { s.guest_ok = v; }, "Guest Access (Allow connection without user login)");
-
-    const permissionsSection = el("div", { class: "flex flex-col gap-2 p-3 bg-white/[0.02] border border-white/5 rounded-lg" }, [
-      el("span", { class: "text-xs font-semibold text-neutral-300", text: "Access & Visibility" }),
-      el("div", { class: "grid grid-cols-1 md:grid-cols-3 gap-2" }, [browsableBox, roBox, guestBox]),
-    ]);
-
-    // Valid Users
-    const usersBox = el("div", { class: "flex flex-col gap-2 p-3 bg-white/[0.02] border border-white/5 rounded-lg" });
-    usersBox.append(el("span", { class: "text-xs font-semibold text-neutral-300", text: "Authorized Users (Empty allows all logged-in accounts)" }));
-
-    const userPills = el("div", { class: "flex flex-wrap gap-2" });
-    if (samba?.users && samba.users.length > 0) {
-      for (const u of samba.users) {
-        const isSelected = s.valid_users.includes(u.username);
-        const pill = checkbox(isSelected, (checked) => {
-          if (checked) {
-            if (!s.valid_users.includes(u.username)) s.valid_users.push(u.username);
-          } else {
-            s.valid_users = s.valid_users.filter((x) => x !== u.username);
-          }
-        }, u.username);
-        userPills.append(pill);
-      }
-    } else {
-      userPills.append(el("span", { class: "text-xs text-neutral-500 italic", text: "No Samba accounts created yet." }));
-    }
-    usersBox.append(userPills);
-
-    const hostsInput = textInput(s.hosts_allow || "", (v) => {
-      s.hosts_allow = v.trim() ? v.trim() : null;
-    }, { placeholder: "e.g. 192.168.0.0/24 or 192.168.0.50 (Leave blank for all)" });
-
-    modal.body.append(
-      field("Share Name", nameInput, "Name of the network share as shown on Windows / macOS."),
-      field("Host Path", pathRow, "Directory on the physical host filesystem to share."),
-      field("Comment / Description", commentInput),
-      permissionsSection,
-      usersBox,
-      field("Allowed Client IPs / Subnets", hostsInput, "Optional: Restrict access to this share by client IP or subnet (space-separated). Leave empty for default."),
-      errorEl,
+            const usersBox = el("div", { class: "flex flex-col gap-2 p-3 bg-white/[0.02] border border-white/5 rounded-lg" });
+            usersBox.append(el("span", { class: "text-xs font-semibold text-neutral-300", text: "Authorized users (empty allows all logged-in accounts)" }));
+            const userPills = el("div", { class: "flex flex-wrap gap-2" });
+            if (samba?.users && samba.users.length > 0) {
+              for (const u of samba.users) {
+                const isSelected = s.valid_users.includes(u.username);
+                userPills.append(checkbox(isSelected, (checked) => {
+                  if (checked) {
+                    if (!s.valid_users.includes(u.username)) s.valid_users.push(u.username);
+                  } else {
+                    s.valid_users = s.valid_users.filter((x) => x !== u.username);
+                  }
+                }, u.username));
+              }
+            } else {
+              userPills.append(el("span", { class: "text-xs text-neutral-500 italic", text: "No Samba accounts created yet." }));
+            }
+            usersBox.append(userPills);
+            host.append(permissionsSection, usersBox);
+          },
+        },
+        {
+          title: "Network",
+          description: "Optionally restrict this share to certain client addresses.",
+          render: (host) => {
+            const hostsInput = textInput(s.hosts_allow || "", (v) => {
+              s.hosts_allow = v.trim() ? v.trim() : null;
+            }, { placeholder: "e.g. 192.168.0.0/24 or 192.168.0.50 (blank allows all)" });
+            host.append(
+              field("Allowed client IPs / subnets", hostsInput,
+                "Optional: restrict access to this share by client IP or subnet (space-separated). Leave empty for default."),
+            );
+          },
+        },
+      ],
+      () => {
+        s.name = s.name.trim();
+        s.path = s.path.trim();
+        if (editIdx !== undefined && draft) {
+          draft.shares[editIdx] = s;
+        } else if (draft) {
+          draft.shares.push(s);
+        }
+        syncDraftUsers();
+        render();
+      },
+      "max-w-xl",
     );
-
-    const submitBtn = button("Save Share", "border-emerald-600 bg-emerald-500/20 text-emerald-300 font-semibold hover:bg-emerald-500/30 px-4 py-1.5 text-xs shadow-sm", () => {
-      errorEl.textContent = "";
-      if (!s.name.trim()) {
-        errorEl.textContent = "Share name is required.";
-        return;
-      }
-      if (!s.path.trim()) {
-        errorEl.textContent = "Host path is required.";
-        return;
-      }
-
-      s.name = s.name.trim();
-      s.path = s.path.trim();
-
-      if (editIdx !== undefined && draft) {
-        draft.shares[editIdx] = s;
-      } else if (draft) {
-        draft.shares.push(s);
-      }
-      syncDraftUsers();
-      modal.close();
-      render();
-    });
-
-    const footer = el("div", { class: "flex items-center justify-end gap-2 pt-2 border-t border-white/10" }, [
-      button("Cancel", "text-neutral-400 hover:text-white text-xs", () => modal.close()),
-      submitBtn,
-    ]);
-    modal.body.append(footer);
   }
 
-  function openAddExportModal(existing?: NfsState["config"]["exports"][number], editIdx?: number): void {
-    const modal = openModal(existing ? "Edit NFS Export" : "Create NFS Export", "max-w-lg");
-    modal.body.className = "flex flex-col gap-3";
-
+  function openExportWizard(existing?: NfsState["config"]["exports"][number], editIdx?: number): void {
     let path = existing?.path || "/srv/share";
     let clients = existing?.clients.join(", ") || "192.168.0.0/24";
     let ro = existing?.ro ?? false;
@@ -575,205 +634,156 @@ export function createSharesPage(): PageHandle {
     let no_subtree_check = existing?.no_subtree_check ?? true;
     let root_squash = existing?.root_squash ?? true;
 
-    const errorEl = el("div", { class: "text-xs text-rose-400 min-h-4" });
+    wizard(
+      existing ? "Edit NFS export" : "Create NFS export",
+      [
+        {
+          title: "Location",
+          description: "The folder to export over NFS, and the clients allowed to mount it.",
+          render: (host) => {
+            const pathInput = textInput(path, (v) => { path = v; }, { placeholder: "/srv/nfs/share" });
+            const browseBtn = button("Browse…", "border-white/10 hover:border-white/30 text-xs px-2.5", () => {
+              openFolderPicker("Choose NFS Export Directory", (chosen) => {
+                path = chosen;
+                pathInput.value = chosen;
+              });
+            });
+            host.append(
+              field("Export folder", el("div", { class: "flex items-center gap-1.5" }, [pathInput, browseBtn]),
+                "Directory on host to export over NFS."),
+              field("Allowed clients", textInput(clients, (v) => { clients = v; }, { placeholder: "* or 192.168.0.0/24 or 192.168.0.50" }),
+                "IP address, subnet CIDR, or '*' for all LAN clients. Comma separated."),
+            );
+          },
+          isValid: () => path.trim().length > 0,
+        },
+        {
+          title: "Options",
+          description: "How the export behaves for the clients that mount it.",
+          render: (host) => {
+            host.append(
+              el("div", { class: "flex flex-col gap-2 p-3 bg-white/[0.02] border border-white/5 rounded-lg" }, [
+                el("span", { class: "text-xs font-semibold text-neutral-300", text: "NFS export options" }),
+                el("div", { class: "grid grid-cols-1 md:grid-cols-2 gap-2" }, [
+                  checkbox(ro, (v) => { ro = v; }, "Read-only (ro)"),
+                  checkbox(sync, (v) => { sync = v; }, "Synchronous (sync — safe against host power loss)"),
+                  checkbox(no_subtree_check, (v) => { no_subtree_check = v; }, "No subtree check (recommended for speed)"),
+                  checkbox(root_squash, (v) => { root_squash = v; }, "Root squash (map remote root to nobody for security)"),
+                ]),
+              ]),
+            );
+          },
+        },
+      ],
+      () => {
+        const clientList = clients.split(",").map((s) => s.trim()).filter(Boolean);
+        if (clientList.length === 0) clientList.push("*");
 
-    const pathInput = textInput(path, (v) => { path = v; }, { placeholder: "/srv/nfs/share" });
-    const browseBtn = button("Browse…", "border-white/10 hover:border-white/30 text-xs px-2.5", () => {
-      openFolderPicker("Choose NFS Export Directory", (chosen) => {
-        path = chosen;
-        pathInput.value = chosen;
-      });
-    });
-    const pathRow = el("div", { class: "flex items-center gap-1.5" }, [pathInput, browseBtn]);
-    const clientsInput = textInput(clients, (v) => { clients = v; }, { placeholder: "* or 192.168.0.0/24 or 192.168.0.50" });
+        const entry = {
+          path: path.trim(),
+          clients: clientList,
+          ro,
+          sync,
+          no_subtree_check,
+          root_squash,
+        };
 
-    const roBox = checkbox(ro, (v) => { ro = v; }, "Read-Only (ro)");
-    const syncBox = checkbox(sync, (v) => { sync = v; }, "Synchronous (sync - safe against host power loss)");
-    const subtreeBox = checkbox(no_subtree_check, (v) => { no_subtree_check = v; }, "No Subtree Check (recommended for speed)");
-    const squashBox = checkbox(root_squash, (v) => { root_squash = v; }, "Root Squash (map remote root to nobody for security)");
-
-    modal.body.append(
-      field("Export Path", pathRow, "Directory on host to export over NFS."),
-      field("Allowed Clients", clientsInput, "IP address, subnet CIDR, or '*' for all LAN clients."),
-      el("div", { class: "flex flex-col gap-2 p-3 bg-white/[0.02] border border-white/5 rounded-lg" }, [
-        el("span", { class: "text-xs font-semibold text-neutral-300", text: "NFS Export Options" }),
-        el("div", { class: "grid grid-cols-1 md:grid-cols-2 gap-2" }, [roBox, syncBox, subtreeBox, squashBox]),
-      ]),
-      errorEl,
+        if (editIdx !== undefined && nfs) {
+          nfs.config.exports[editIdx] = entry;
+        } else if (nfs) {
+          nfs.config.exports.push(entry);
+        }
+        render();
+      },
+      "max-w-lg",
     );
-
-    const submitBtn = button("Save Export", "border-emerald-600 bg-emerald-500/20 text-emerald-300 font-semibold hover:bg-emerald-500/30 px-4 py-1.5 text-xs shadow-sm", () => {
-      errorEl.textContent = "";
-      if (!path.trim()) {
-        errorEl.textContent = "Export path is required.";
-        return;
-      }
-      const clientList = clients.split(",").map((s) => s.trim()).filter(Boolean);
-      if (clientList.length === 0) clientList.push("*");
-
-      const entry = {
-        path: path.trim(),
-        clients: clientList,
-        ro,
-        sync,
-        no_subtree_check,
-        root_squash,
-      };
-
-      if (editIdx !== undefined && nfs) {
-        nfs.config.exports[editIdx] = entry;
-      } else if (nfs) {
-        nfs.config.exports.push(entry);
-      }
-      modal.close();
-      render();
-    });
-
-    const footer = el("div", { class: "flex items-center justify-end gap-2 pt-2 border-t border-white/10" }, [
-      button("Cancel", "text-neutral-400 hover:text-white text-xs", () => modal.close()),
-      submitBtn,
-    ]);
-    modal.body.append(footer);
   }
 
-  function sharesEditor(): HTMLElement {
-    const { root: card, body: cardBody } = panel("samba shares");
-    cardBody.className = "flex flex-col gap-3 p-3";
-
-    const topBar = el("div", { class: "flex items-center justify-between" });
-    topBar.append(
-      el("div", { class: "flex flex-col" }, [
-        el("span", { class: "font-semibold text-xs text-neutral-200", text: "Windows & macOS Network Shares" }),
-        el("span", { class: "text-[11px] text-neutral-400", text: "Shared folders accessible over SMB/CIFS across your home network." }),
-      ]),
-      button(
-        "+ Add Share",
-        "border-emerald-600 bg-emerald-500/20 text-emerald-300 font-semibold hover:bg-emerald-500/30 px-3 py-1.5 text-xs shadow-sm",
-        () => openShareModal(),
-      ),
-    );
-    cardBody.append(topBar);
+  function sharesEditorBody(): HTMLElement {
+    const wrap = el("div", { class: "flex flex-col gap-3" });
 
     if (!draft?.shares || draft.shares.length === 0) {
-      cardBody.append(emptyNote("No Samba network shares configured yet. Click '+ Add Share' above to create one."));
-      return card;
+      wrap.append(emptyNote("No Samba network shares configured yet."));
+      wrap.append(el("div", { class: "pt-2" }, [btn("+ add share", () => openShareWizard())]));
+      return wrap;
     }
 
-    const table = el("table", { class: "w-full text-xs text-left" });
+    const table = dataTable();
     table.append(
       el("thead", {}, [
-        el("tr", { class: "border-b border-white/10 text-[10px] uppercase text-neutral-500 tracking-wider" }, [
-          el("th", { class: "py-2 px-3", text: "Share Name" }),
-          el("th", { class: "py-2 px-3", text: "Host Path" }),
-          el("th", { class: "py-2 px-3", text: "Access Permissions" }),
-          el("th", { class: "py-2 px-3", text: "Allowed Users" }),
-          el("th", { class: "py-2 px-3 text-right", text: "Actions" }),
+        el("tr", {}, [
+          el("th", { text: "Share" }),
+          el("th", { text: "Folder" }),
+          el("th", { text: "Access" }),
+          el("th", { text: "Users" }),
+          el("th", { class: "text-right", text: "Actions" }),
         ]),
       ]),
     );
 
-    const tbody = el("tbody", { class: "divide-y divide-white/5 font-mono text-[11px]" });
+    const tbody = document.createElement("tbody");
     draft.shares.forEach((share, idx) => {
-      const tr = el("tr", { class: "hover:bg-white/[0.02] transition-colors" });
-
-      const nameTd = el("td", { class: "py-2 px-3 font-semibold text-neutral-100 font-sans" });
+      const nameTd = el("td", {});
       nameTd.append(
-        el("span", { text: share.name }),
-        share.comment ? el("span", { class: "block text-[10px] text-neutral-500 font-normal", text: share.comment }) : el("span"),
+        el("span", { class: "font-semibold text-neutral-100", text: share.name }),
+        share.comment
+          ? el("span", { class: "block text-[10px] text-neutral-500", text: share.comment })
+          : el("span"),
       );
 
-      const pathTd = el("td", { class: "py-2 px-3 text-emerald-400" }, [
-        el("span", { text: ` ${share.path}` }),
-      ]);
+      const pathTd = el("td", { class: "text-emerald-400 font-mono text-[11px]", text: share.path });
 
-      const accessTd = el("td", { class: "py-2 px-3 font-sans" });
-      const badges = el("div", { class: "flex items-center gap-1.5 text-[10px]" });
-      badges.append(
-        el("span", { class: `px-1.5 py-0.5 rounded border ${share.browsable ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300" : "border-neutral-700 text-neutral-500"}`, text: share.browsable ? "Browsable" : "Hidden" }),
-        el("span", { class: `px-1.5 py-0.5 rounded border ${share.read_only ? "border-amber-500/30 bg-amber-500/10 text-amber-300" : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"}`, text: share.read_only ? "Read-Only" : "Read/Write" }),
-        el("span", { class: `px-1.5 py-0.5 rounded border ${share.guest_ok ? "border-sky-500/30 bg-sky-500/10 text-sky-300" : "border-neutral-700 text-neutral-400"}`, text: share.guest_ok ? "Guest Allowed" : "Auth Required" }),
+      const accessTd = el("td", {});
+      const tags = el("div", { class: "flex flex-wrap items-center gap-1.5" });
+      tags.append(
+        badge(share.browsable ? "Browsable" : "Hidden", share.browsable ? "ok" : "muted"),
+        badge(share.read_only ? "Read-only" : "Read/write", share.read_only ? "warn" : "ok"),
+        badge(share.guest_ok ? "Guest allowed" : "Auth required", share.guest_ok ? "muted" : "muted"),
       );
       if (share.hosts_allow) {
-        badges.append(
-          el("span", {
-            class: "px-1.5 py-0.5 rounded border border-purple-500/30 bg-purple-500/10 text-purple-300 font-mono text-[9px]",
-            text: `IP: ${share.hosts_allow}`,
-          }),
-        );
+        tags.append(badge(`IP: ${share.hosts_allow}`, "muted"));
       }
-      accessTd.append(badges);
+      accessTd.append(tags);
 
-      const usersTd = el("td", { class: "py-2 px-3 font-sans text-[11px] text-neutral-300" });
-      usersTd.textContent = share.valid_users.length > 0 ? share.valid_users.join(", ") : "All authenticated users";
-
-      const actionsTd = el("td", { class: "py-2 px-3 text-right font-sans" });
-      const editBtn = button("Edit", "mr-1 text-[11px] text-neutral-300 hover:text-white px-2 py-0.5", () => openShareModal(share, idx));
-      const delBtn = button("Delete", "text-[11px] text-rose-400 hover:text-rose-300 px-2 py-0.5", () => {
-        if (window.confirm(`Delete share '${share.name}'?`)) {
-          draft?.shares.splice(idx, 1);
-          render();
-        }
+      const usersTd = el("td", {
+        class: "text-[11px] text-neutral-300",
+        text: share.valid_users.length > 0 ? share.valid_users.join(", ") : "All authenticated users",
       });
-      actionsTd.append(editBtn, delBtn);
 
-      tr.append(nameTd, pathTd, accessTd, usersTd, actionsTd);
-      tbody.append(tr);
+      const actionsTd = el("td", { class: "text-right" }, [
+        btn("edit", () => openShareWizard(share, idx), "ghost", true),
+        btn("remove", () => {
+          if (window.confirm(`Delete share '${share.name}'?`)) {
+            draft?.shares.splice(idx, 1);
+            render();
+          }
+        }, "ghost", true),
+      ]);
+
+      tbody.append(el("tr", {}, [nameTd, pathTd, accessTd, usersTd, actionsTd]));
     });
-
     table.append(tbody);
-    cardBody.append(table);
-    return card;
+
+    wrap.append(el("div", { class: "min-w-0 overflow-x-auto" }, [table]));
+    wrap.append(el("div", { class: "pt-2" }, [btn("+ add share", () => openShareWizard())]));
+    return wrap;
   }
 
-  function accountsPanel(): HTMLElement {
-    const { root: card, body: cardBody } = panel("samba accounts");
-    cardBody.className = "flex flex-col gap-3 p-3";
-
-    const topBar = el("div", { class: "flex items-center justify-between" });
-    topBar.append(
-      el("div", { class: "flex flex-col" }, [
-        el("span", { class: "font-semibold text-xs text-neutral-200", text: "Samba User Accounts" }),
-        el("span", { class: "text-[11px] text-neutral-400", text: "Authenticated accounts used to log in to protected network shares." }),
-      ]),
-      button(
-        "+ New Samba Account",
-        "border-emerald-600 bg-emerald-500/20 text-emerald-300 font-semibold hover:bg-emerald-500/30 px-3 py-1.5 text-xs shadow-sm",
-        () => openAddUserModal(),
-      ),
-    );
-    cardBody.append(topBar);
+  function accountsBody(): HTMLElement {
+    const wrap = el("div", { class: "flex flex-col" });
 
     if (samba!.users_error) {
-      cardBody.append(el("div", { class: "text-xs text-amber-400 p-2 rounded bg-amber-500/10 border border-amber-500/20", text: samba!.users_error }));
-      return card;
-    }
-    if (samba!.users.length === 0) {
-      cardBody.append(emptyNote("No Samba user accounts configured yet. Click '+ New Samba Account' above to create one."));
-      return card;
+      wrap.append(el("div", { class: "text-xs text-amber-400 p-2 rounded bg-amber-500/10 border border-amber-500/20", text: samba!.users_error }));
+      return wrap;
     }
 
-    const table = el("table", { class: "w-full text-xs text-left" });
-    table.append(
-      el("thead", {}, [
-        el("tr", { class: "border-b border-white/10 text-[10px] uppercase text-neutral-500 tracking-wider" }, [
-          el("th", { class: "py-2 px-3", text: "User" }),
-          el("th", { class: "py-2 px-3", text: "UID" }),
-          el("th", { class: "py-2 px-3 text-right", text: "Actions" }),
-        ]),
-      ]),
-    );
-    const tbody = el("tbody", { class: "divide-y divide-white/5" });
-    for (const user of samba!.users) {
-      const tr = el("tr", { class: "hover:bg-white/[0.02] transition-colors" });
-      tr.append(
-        el("td", { class: "py-2 px-3 font-semibold text-neutral-200 flex items-center gap-2" }, [
- el("span", { text: "" }),
-          el("span", { text: user.username }),
-        ]),
-        el("td", { class: "py-2 px-3 text-neutral-500 font-mono", text: user.uid ? String(user.uid) : "—" }),
-        el("td", { class: "py-2 px-3 text-right" }, [
-          button("Change Password", "mr-2 text-xs text-neutral-300 hover:text-white px-2 py-0.5", () => openSetPasswordModal(user.username)),
-          button("Delete", "text-xs text-rose-400 hover:text-rose-300 px-2 py-0.5", async () => {
+    const rows = samba!.users.map((user) =>
+      rowLine({
+        name: user.username,
+        sub: user.uid ? `Account UID ${user.uid}` : "No host UID",
+        actions: [
+          btn("change password", () => openSetPasswordModal(user.username), "ghost", true),
+          btn("delete", async () => {
             if (window.confirm(`Delete Samba user '${user.username}'?`)) {
               await withBusy(() => sambaApi.removeUser(user.username));
               if (draft) {
@@ -786,117 +796,71 @@ export function createSharesPage(): PageHandle {
               showToast({ tone: "ok", title: "User Removed", message: `Samba user '${user.username}' deleted.` });
               await load();
             }
-          }),
-        ]),
-      );
-      tbody.append(tr);
-    }
-    table.append(tbody);
-    cardBody.append(table);
-    return card;
+          }, "ghost", true),
+        ],
+      }),
+    );
+
+    wrap.append(sectionList(rows, "new samba account", () => openAddUserModal(), "No Samba user accounts configured yet."));
+    return wrap;
   }
 
-  function nfsSettings(): HTMLElement {
-    const { root: card, body: cardBody } = panel("nfs");
-    cardBody.className = "flex flex-wrap items-end gap-3 px-3 py-2";
-    cardBody.append(
+  function nfsSettingsBody(): HTMLElement {
+    return el("div", { class: "flex flex-wrap items-end gap-3" }, [
       field("enabled", checkbox(nfs!.config.enabled, (value) => (nfs!.config.enabled = value), "run nfs-server")),
       field("v4 only", checkbox(nfs!.config.v4, (value) => (nfs!.config.v4 = value), "NFSv4")),
-    );
-    return card;
+    ]);
   }
 
-  function exportsEditor(): HTMLElement {
-    const { root: card, body: cardBody } = panel("nfs exports");
-    cardBody.className = "flex flex-col gap-3 p-3";
-
-    const topBar = el("div", { class: "flex items-center justify-between" });
-    topBar.append(
-      el("div", { class: "flex flex-col" }, [
-        el("span", { class: "font-semibold text-xs text-neutral-200", text: "NFS Shared Directories" }),
-        el("span", { class: "text-[11px] text-neutral-400", text: "Network File System exports for high-performance Linux, Proxmox, and VMware storage." }),
-      ]),
-      button(
-        "+ Add Export",
-        "border-sky-600 bg-sky-500/20 text-sky-300 font-semibold hover:bg-sky-500/30 px-3 py-1.5 text-xs shadow-sm",
-        () => openAddExportModal(),
-      ),
-    );
-    cardBody.append(topBar);
-
-    if (!nfs?.config.exports || nfs.config.exports.length === 0) {
-      cardBody.append(emptyNote("No NFS exports configured yet. Click '+ Add Export' above to create one."));
-      return card;
-    }
-
-    const table = el("table", { class: "w-full text-xs text-left" });
-    table.append(
-      el("thead", {}, [
-        el("tr", { class: "border-b border-white/10 text-[10px] uppercase text-neutral-500 tracking-wider" }, [
-          el("th", { class: "py-2 px-3", text: "Export Path" }),
-          el("th", { class: "py-2 px-3", text: "Allowed Clients" }),
-          el("th", { class: "py-2 px-3", text: "Options" }),
-          el("th", { class: "py-2 px-3 text-right", text: "Actions" }),
-        ]),
-      ]),
-    );
-    const tbody = el("tbody", { class: "divide-y divide-white/5 font-mono text-[11px]" });
-    nfs.config.exports.forEach((exp, idx) => {
-      const tr = el("tr", { class: "hover:bg-white/[0.02] transition-colors" });
-      tr.append(
-        el("td", { class: "py-2 px-3 text-sky-300 font-mono", text: ` ${exp.path}` }),
-        el("td", { class: "py-2 px-3 text-neutral-300", text: exp.clients.join(", ") }),
-        el("td", { class: "py-2 px-3 text-neutral-400 text-[10px]" }, [
-          el("span", { text: `${exp.ro ? "ro" : "rw"}, ${exp.sync ? "sync" : "async"}${exp.root_squash ? ", root_squash" : ", no_root_squash"}` }),
-        ]),
-        el("td", { class: "py-2 px-3 text-right font-sans" }, [
-          button("Edit", "mr-1 text-xs text-neutral-300 hover:text-white px-2 py-0.5", () => openAddExportModal(exp, idx)),
-          button("Delete", "text-xs text-rose-400 hover:text-rose-300 px-2 py-0.5", () => {
+  function exportsEditorBody(): HTMLElement {
+    const rows = (nfs?.config.exports ?? []).map((exp, idx) =>
+      rowLine({
+        name: exp.path,
+        sub: exp.clients.join(", "),
+        tags: [
+          el("span", { class: "tabular text-[11px] text-neutral-400", text: `${exp.ro ? "ro" : "rw"}, ${exp.sync ? "sync" : "async"}` }),
+          el("span", { class: "tabular text-[11px] text-neutral-500", text: exp.root_squash ? "root_squash" : "no_root_squash" }),
+        ],
+        actions: [
+          btn("edit", () => openExportWizard(exp, idx), "ghost", true),
+          btn("remove", () => {
             if (window.confirm(`Delete NFS export '${exp.path}'?`)) {
               nfs?.config.exports.splice(idx, 1);
               render();
             }
-          }),
-        ]),
-      );
-      tbody.append(tr);
-    });
-    table.append(tbody);
-    cardBody.append(table);
-    return card;
+          }, "ghost", true),
+        ],
+      }),
+    );
+    return sectionList(rows, "add export", () => openExportWizard(), "No NFS exports configured yet.");
   }
 
-  function activeExports(): HTMLElement {
-    const { root: card, body: cardBody } = panel("active exports (host)");
-    cardBody.className = "flex flex-col gap-1 px-3 py-2 text-[11px]";
+  function activeExportsBody(): HTMLElement {
+    const wrap = el("div", { class: "flex flex-col gap-1 text-[11px]" });
     if (nfs?.active_error) {
-      cardBody.append(el("div", { class: "text-amber-400", text: nfs.active_error }));
+      wrap.append(el("div", { class: "text-amber-400", text: nfs.active_error }));
     } else if (!nfs || nfs.active.length === 0) {
-      cardBody.append(emptyNote("nothing is currently exported"));
+      wrap.append(emptyNote("Nothing is currently exported."));
     } else {
       for (const entry of nfs.active) {
-        cardBody.append(el("div", { class: "text-neutral-400", text: `${entry.path} → ${entry.clients}` }));
+        wrap.append(el("div", { class: "text-neutral-400", text: `${entry.path} → ${entry.clients}` }));
       }
     }
-    return card;
+    return wrap;
   }
 
-  function previewPanel(title: string, content: string): HTMLElement {
-    const { root: card, body: cardBody } = panel(title);
-    const pre = el("pre", {
-      class: "max-h-64 overflow-auto px-3 py-2 font-mono text-[10px] text-neutral-400",
+  function previewBody(content: string): HTMLElement {
+    return el("pre", {
+      class: "max-h-64 overflow-auto font-mono text-[10px] text-neutral-400",
       text: content,
     });
-    cardBody.append(pre);
-    return card;
   }
 
   function reportPanel(): HTMLElement | null {
     if (!steps || steps.length === 0) return null;
-    const { root: card, body: cardBody } = panel("last apply");
-    cardBody.className = "flex flex-col gap-0.5 px-3 py-2 text-[11px]";
+    const card = el("div", { class: "panel flex flex-col gap-0.5 px-3 py-2 text-[11px]" });
     for (const step of steps) {
-      cardBody.append(
+      card.append(
         el("div", {
           class: step.ok ? "text-emerald-400" : "text-rose-400",
           text: `${step.ok ? "ok" : "fail"} · ${step.subsystem}: ${step.detail}`,

@@ -129,6 +129,235 @@ export interface Modal {
   close: () => void;
 }
 
+/** One page of a wizard. */
+export interface ModalStep {
+  title: string;
+  /** One plain sentence telling the user what this page is for. */
+  description?: string;
+  render: (container: HTMLElement) => void;
+  /** Return false to keep Next disabled. Omit when the page needs no validation. */
+  isValid?: () => boolean;
+}
+
+export interface Wizard {
+  root: HTMLElement;
+  close: () => void;
+}
+
+/**
+ * A step-by-step editor modal.
+ *
+ * The network page used to put every field of every object inline in a table,
+ * so four settings looked like forty controls. Stepping through a few plain
+ * questions instead — the way Proxmox creates a container — means the user
+ * never faces a wall of inputs, and each field gets a sentence explaining what
+ * it does.
+ */
+export function wizard(
+  title: string,
+  steps: ModalStep[],
+  onFinish: () => void | Promise<void>,
+  width = "max-w-2xl",
+): Wizard {
+  const modal = openModal(title, width);
+  modal.body.className = "flex flex-col gap-4";
+
+  let active = 0;
+  // Furthest step the user has legitimately reached. A step becomes clickable
+  // once visited, in either direction — otherwise going back to 1 strands you
+  // there, because only steps *behind* the cursor were ever wired up.
+  let reached = 0;
+
+  const stepper = document.createElement("div");
+  stepper.className = "wz-steps";
+  const content = document.createElement("div");
+  content.className = "wz-body";
+  const footer = document.createElement("div");
+  footer.className = "wz-foot";
+
+  modal.body.append(stepper, content, footer);
+
+  const backBtn = document.createElement("button");
+  backBtn.type = "button";
+  backBtn.className = "btn";
+  backBtn.textContent = "Back";
+
+  const nextBtn = document.createElement("button");
+  nextBtn.type = "button";
+  nextBtn.className = "btn btn-primary";
+
+  const cancelBtn = document.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.className = "btn";
+  cancelBtn.textContent = "Cancel";
+  cancelBtn.addEventListener("click", () => modal.close());
+
+  backBtn.addEventListener("click", () => {
+    if (active > 0) {
+      active -= 1;
+      render();
+    }
+  });
+
+  nextBtn.addEventListener("click", async () => {
+    const step = steps[active];
+    if (step.isValid && !step.isValid()) {
+      return;
+    }
+    if (active < steps.length - 1) {
+      active += 1;
+      reached = Math.max(reached, active);
+      render();
+      return;
+    }
+    nextBtn.disabled = true;
+    try {
+      await onFinish();
+      modal.close();
+    } finally {
+      nextBtn.disabled = false;
+    }
+  });
+
+  footer.append(cancelBtn, el("span", { class: "ml-auto" }), backBtn, nextBtn);
+
+  /**
+   * Validation is re-evaluated as the user types.
+   *
+   * It used to run only when the step rendered, so a step whose first field
+   * started empty kept Next disabled forever — typing never re-checked it.
+   * Listening on the body catches every input, select and checkbox.
+   */
+  function syncValidity(): void {
+    const step = steps[active];
+    if (!step.isValid) {
+      nextBtn.disabled = false;
+      return;
+    }
+    nextBtn.disabled = !step.isValid();
+  }
+
+  content.addEventListener("input", syncValidity);
+  content.addEventListener("change", syncValidity);
+
+  function render(): void {
+    const step = steps[active];
+
+    stepper.replaceChildren();
+    steps.forEach((entry, index) => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "wz-step";
+      chip.dataset.state = index === active ? "current" : index < active ? "done" : index <= reached ? "visited" : "todo";
+
+      const label = document.createElement("span");
+      label.textContent = entry.title;
+
+      // A completed step is a tick, the current one is its number, and a
+      // pending one is a quiet dot — the row reads as progress, not as buttons.
+      const mark = document.createElement("span");
+      mark.className = "wz-mark";
+      if (index < active) {
+        mark.textContent = "\u2713";
+      } else if (index === active) {
+        mark.textContent = String(index + 1);
+      } else {
+        mark.textContent = "\u00b7";
+      }
+
+      chip.append(mark, label);
+      if (index <= reached) {
+        chip.addEventListener("click", () => {
+          active = index;
+          render();
+        });
+      }
+      stepper.append(chip);
+      if (index < steps.length - 1) {
+        const rule = document.createElement("span");
+        rule.className = "wz-rule";
+        stepper.append(rule);
+      }
+    });
+
+    content.replaceChildren();
+    if (step.description) {
+      content.append(el("p", { class: "wz-desc", text: step.description }));
+    }
+    const body = document.createElement("div");
+    body.className = "flex flex-col gap-3";
+    step.render(body);
+    content.append(body);
+
+    backBtn.style.visibility = active === 0 ? "hidden" : "";
+    nextBtn.textContent = active === steps.length - 1 ? "Create" : "Next";
+    syncValidity();
+  }
+
+  render();
+  return { root: modal.root, close: modal.close };
+}
+
+
+/**
+ * Ask the user to confirm something, in the app's own voice.
+ *
+ * `window.confirm` renders an OS dialog: it ignores the theme, blocks the whole
+ * browser, and on some platforms can be suppressed entirely so the action
+ * silently proceeds. This is the same question asked with the panel's own
+ * controls, and it resolves a promise so callers can `await` it.
+ */
+export function confirmDialog(options: {
+  title: string;
+  /** What will happen, in plain words. */
+  message: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  /** Style the confirm button as destructive. */
+  danger?: boolean;
+}): Promise<boolean> {
+  return new Promise((resolve) => {
+    const modal = openModal(options.title, "max-w-md");
+    modal.body.className = "flex flex-col gap-4";
+
+    modal.body.append(
+      el("p", { class: "text-[12.5px] leading-relaxed text-neutral-400", text: options.message }),
+    );
+
+    let settled = false;
+    const finish = (answer: boolean): void => {
+      if (settled) return;
+      settled = true;
+      resolve(answer);
+      modal.close();
+    };
+
+    const cancel = btn(options.cancelLabel ?? "Cancel", () => finish(false));
+    const confirm = btn(
+      options.confirmLabel ?? "Confirm",
+      () => finish(true),
+      options.danger ? "danger" : "primary",
+    );
+
+    modal.body.append(el("div", { class: "flex justify-end gap-2 pt-1" }, [cancel, confirm]));
+
+    // Closing by backdrop or Escape means "no" — otherwise the promise would
+    // hang forever and the caller would never continue.
+    const observer = new MutationObserver(() => {
+      if (!document.body.contains(modal.root)) {
+        observer.disconnect();
+        if (!settled) {
+          settled = true;
+          resolve(false);
+        }
+      }
+    });
+    observer.observe(document.body, { childList: true });
+
+    confirm.focus();
+  });
+}
+
 /**
  * A centred modal on a dimmed backdrop. Closes on backdrop click and Escape, and
  * removes its key listener on close so repeated openings do not pile up.
@@ -199,14 +428,265 @@ export function emptyNote(text: string): HTMLElement {
   return note;
 }
 
+// ---------------------------------------------------------------------------
+// Page chrome
+//
+// Every page used to assemble its own header out of a lowercase heading and a
+// flat row of identically-styled buttons. See the note at `.page-head` in
+// style.css for why that reads as clutter. These are the shared pieces.
+// ---------------------------------------------------------------------------
+
+export type ButtonTone = "default" | "primary" | "danger" | "ghost";
+
+/**
+ * The one button helper for new code.
+ *
+ * `button()` is kept for the existing pages — it is a plain slate pill. This
+ * one encodes intent, so a destructive action cannot accidentally look like
+ * "refresh".
+ */
+export function btn(
+  label: string,
+  onClick?: () => void,
+  tone: ButtonTone = "default",
+  small = false,
+): HTMLButtonElement {
+  const node = document.createElement("button");
+  node.type = "button";
+  node.textContent = label;
+  node.className = ["btn", tone !== "default" ? `btn-${tone}` : "", small ? "btn-sm" : ""]
+    .filter(Boolean)
+    .join(" ");
+  if (onClick) {
+    node.addEventListener("click", onClick);
+  }
+  return node;
+}
+
+export interface PageHead {
+  root: HTMLElement;
+  /** The muted line under the title — put state here, not six separate chips. */
+  sub: HTMLElement;
+  /** Right-aligned action slot. Add at most one `.btn-primary` to it. */
+  actions: HTMLElement;
+}
+
+/**
+ * A page header: title block on the left, actions on the right.
+ *
+ * Deliberately not a generic "toolbar" — the constraint is the feature. One
+ * title, one subtitle that reports state, one place for actions.
+ */
+export function pageHead(title: string, subtitle = ""): PageHead {
+  const root = document.createElement("div");
+  root.className = "page-head";
+
+  const main = document.createElement("div");
+  main.className = "page-head-main";
+  const titleEl = document.createElement("div");
+  titleEl.className = "page-head-title";
+  titleEl.textContent = title;
+  const sub = document.createElement("div");
+  sub.className = "page-head-sub";
+  sub.textContent = subtitle;
+  main.append(titleEl, sub);
+
+  const actions = document.createElement("div");
+  actions.className = "page-head-actions";
+
+  root.append(main, actions);
+  return { root, sub, actions };
+}
+
+/** A single row of stage 2 tabs, underlined. */
+export function tabBar(): HTMLElement {
+  const root = document.createElement("div");
+  root.className = "tabbar";
+  root.setAttribute("role", "tablist");
+  return root;
+}
+
+export function tab(label: string, active: boolean, onClick: () => void): HTMLButtonElement {
+  const node = document.createElement("button");
+  node.type = "button";
+  node.className = "tab";
+  node.setAttribute("role", "tab");
+  node.setAttribute("aria-selected", active ? "true" : "false");
+  node.textContent = label;
+  node.addEventListener("click", onClick);
+  return node;
+}
+
+/** The outer (group) row for two-level navigation. */
+export function tabGroupBar(): HTMLElement {
+  const root = document.createElement("div");
+  root.className = "tabgroup";
+  root.setAttribute("role", "tablist");
+  return root;
+}
+
+export function tabGroupItem(
+  label: string,
+  active: boolean,
+  onClick: () => void,
+): HTMLButtonElement {
+  const node = document.createElement("button");
+  node.type = "button";
+  node.className = "tabgroup-item";
+  node.setAttribute("role", "tab");
+  node.setAttribute("aria-selected", active ? "true" : "false");
+  node.textContent = label;
+  node.addEventListener("click", onClick);
+  return node;
+}
+
+/**
+ * One sentence explaining what the open tab is for.
+ *
+ * Ten tabs named "sqm", "certs", "proxy" tell a newcomer nothing. This renders
+ * under the tab row and is the difference between a page you can use and one
+ * you have to explore.
+ */
+export function tabHint(text: string): HTMLElement {
+  const node = document.createElement("p");
+  node.className = "tab-hint";
+  node.textContent = text;
+  return node;
+}
+
+/**
+ * A table with the house style applied.
+ *
+ * Returns the `<table>` so callers can append `<thead>`/`<tbody>` as usual;
+ * applying `.dtable` is the whole point, and hand-written tables kept missing it.
+ */
+export function dataTable(extraClass = ""): HTMLTableElement {
+  const table = document.createElement("table");
+  table.className = `dtable ${extraClass}`.trim();
+  return table;
+}
+
+export interface Collapsible {
+  root: HTMLDetailsElement;
+  /** Summary line, right side — good for a one-line count or state. */
+  meta: HTMLElement;
+  body: HTMLElement;
+  open: () => void;
+}
+
+/**
+ * A section that hides its contents until opened.
+ *
+ * This is the LuCI shape: the page shows a short list of titled rows, and the
+ * editor for each one appears inline when you open it. Ten tabs of always-on
+ * forms is a lot to face; four closed rows is not.
+ */
+export function collapsible(title: string, startOpen = false): Collapsible {
+  const root = document.createElement("details");
+  root.className = "acc";
+  root.open = startOpen;
+
+  const summary = document.createElement("summary");
+  summary.className = "acc-head";
+  const label = document.createElement("span");
+  label.className = "acc-title";
+  label.textContent = title;
+  const meta = document.createElement("span");
+  meta.className = "acc-meta";
+  const chevron = document.createElement("span");
+  chevron.className = "acc-chevron";
+  chevron.textContent = "▾";
+  summary.append(label, meta, chevron);
+
+  const body = document.createElement("div");
+  body.className = "acc-body";
+
+  root.append(summary, body);
+  return { root, meta, body, open: () => { root.open = true; } };
+}
+
+/**
+ * A read-only summary row inside a collapsible section.
+ *
+ * The network page hand-writes this markup 80-odd times; every other page was
+ * about to invent its own slightly-different version. One helper keeps the
+ * shape identical everywhere: name and sub-line on the left, tags in the
+ * middle, actions on the right.
+ */
+export function rowLine(spec: {
+  name: string;
+  /** Second line under the name — a subtitle, address, state, or note. */
+  sub?: string;
+  /** Small chips: badges, or a short monospace reading. */
+  tags?: (Node | string)[];
+  /** Buttons; conventionally an `edit` and a `remove`. */
+  actions?: (Node | string)[];
+}): HTMLElement {
+  const line = document.createElement("div");
+  line.className = "row-line";
+
+  const main = document.createElement("div");
+  main.className = "row-line-main";
+  const name = document.createElement("span");
+  name.className = "row-line-name";
+  name.textContent = spec.name;
+  main.append(name);
+  if (spec.sub !== undefined) {
+    const sub = document.createElement("span");
+    sub.className = "row-line-sub";
+    sub.textContent = spec.sub;
+    main.append(sub);
+  }
+
+  const tags = document.createElement("div");
+  tags.className = "row-line-tags";
+  for (const tag of spec.tags ?? []) {
+    tags.append(typeof tag === "string" ? document.createTextNode(tag) : tag);
+  }
+
+  const actions = document.createElement("div");
+  actions.className = "row-line-actions";
+  for (const action of spec.actions ?? []) {
+    actions.append(typeof action === "string" ? document.createTextNode(action) : action);
+  }
+
+  line.append(main, tags, actions);
+  return line;
+}
+
+/**
+ * The body of a collapsible list: rows, then a single add button underneath.
+ *
+ * Empty lists get a sentence rather than a blank panel, because a section that
+ * opens to nothing looks broken.
+ */
+export function sectionList(
+  rows: HTMLElement[],
+  addLabel: string,
+  onAdd: () => void,
+  emptyText: string,
+): HTMLElement {
+  const host = document.createElement("div");
+  host.className = "flex flex-col";
+  if (rows.length === 0) {
+    host.append(emptyNote(emptyText));
+  }
+  host.append(...rows);
+  const footer = document.createElement("div");
+  footer.className = "pt-2";
+  footer.append(btn(`+ ${addLabel}`, onAdd, "default", true));
+  host.append(footer);
+  return host;
+}
+
 /** A titled panel; the body is returned for the caller to fill. */
-export function panel(title: string, extraClass = ""): { root: HTMLElement; body: HTMLElement } {
-  const root = document.createElement("section");
+export function panel(title: string, extraClass = ""): { root: HTMLElement; body: HTMLElement } {  const root = document.createElement("section");
   root.className = `panel ${extraClass}`.trim();
   const head = document.createElement("div");
-  head.className = "panel-title border-b border-white/5 px-3 py-1.5 text-[10px]";
+  head.className = "panel-title border-b border-white/5 px-3.5 py-2";
   head.textContent = title;
   const body = document.createElement("div");
+  body.className = "px-3.5 py-3";
   root.append(head, body);
   return { root, body };
 }
@@ -334,12 +814,141 @@ export function select(
   return node;
 }
 
+export interface Dropdown {
+  root: HTMLElement;
+  setValue: (value: string) => void;
+}
+
+/**
+ * A custom dropdown.
+ *
+ * A native `<select>` opens an OS menu that ignores the panel's styling, lists
+ * every container bridge as if it were a real port, and cannot show a label
+ * and a description on separate lines. This renders the list in-page so it
+ * matches the rest of the interface and can carry a second line per option.
+ */
+export function dropdown(
+  value: string,
+  options: { value: string; label: string; hint?: string }[],
+  onChange: (value: string) => void,
+  placeholder = "Choose…",
+): Dropdown {
+  const root = document.createElement("div");
+  root.className = "dd";
+
+  const trigger = document.createElement("button");
+  trigger.type = "button";
+  trigger.className = "dd-trigger";
+  trigger.setAttribute("aria-haspopup", "listbox");
+  trigger.setAttribute("aria-expanded", "false");
+
+  const valueEl = document.createElement("span");
+  valueEl.className = "dd-value";
+  const caret = document.createElement("span");
+  caret.className = "dd-caret";
+  caret.textContent = "▾";
+  trigger.append(valueEl, caret);
+
+  const menu = document.createElement("div");
+  menu.className = "dd-menu";
+  menu.setAttribute("role", "listbox");
+
+  let current = value;
+
+  function paint(): void {
+    const match = options.find((option) => option.value === current);
+    valueEl.textContent = match ? match.label : placeholder;
+    valueEl.dataset.empty = match ? "false" : "true";
+    for (const item of menu.querySelectorAll<HTMLElement>(".dd-item")) {
+      item.setAttribute("aria-selected", item.dataset.value === current ? "true" : "false");
+    }
+  }
+
+  for (const option of options) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "dd-item";
+    item.dataset.value = option.value;
+    item.setAttribute("role", "option");
+    const label = document.createElement("span");
+    label.className = "dd-item-label";
+    label.textContent = option.label;
+    item.append(label);
+    if (option.hint) {
+      const hint = document.createElement("span");
+      hint.className = "dd-item-hint";
+      hint.textContent = option.hint;
+      item.append(hint);
+    }
+    item.addEventListener("click", () => {
+      current = option.value;
+      paint();
+      close();
+      onChange(current);
+    });
+    menu.append(item);
+  }
+
+  function close(): void {
+    root.classList.remove("dd-open");
+    trigger.setAttribute("aria-expanded", "false");
+    document.removeEventListener("click", onDocClick);
+    document.removeEventListener("keydown", onKey);
+  }
+
+  function onDocClick(event: MouseEvent): void {
+    if (!root.contains(event.target as Node)) {
+      close();
+    }
+  }
+
+  function onKey(event: KeyboardEvent): void {
+    if (event.key === "Escape") {
+      close();
+    }
+  }
+
+  trigger.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const open = root.classList.toggle("dd-open");
+    trigger.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) {
+      document.addEventListener("click", onDocClick);
+      document.addEventListener("keydown", onKey);
+    } else {
+      close();
+    }
+  });
+
+  root.append(trigger, menu);
+  paint();
+
+  return {
+    root,
+    setValue: (next) => {
+      current = next;
+      paint();
+    },
+  };
+}
+
+/**
+ * A styled tooltip that appears on hover.
+ *
+ * The old version was a floating "i" badge in the corner of every field, which
+ * read as visual noise and sat far from the thing it described. The label
+ * itself is now the affordance: it carries a dotted underline, and hovering it
+ * shows the explanation in-page rather than as a native browser title.
+ */
 export function helpTip(text: string): HTMLElement {
   const tip = document.createElement("span");
-  tip.className =
-    "inline-flex items-center justify-center size-3.5 rounded-full bg-white/10 hover:bg-emerald-500/20 text-neutral-400 hover:text-emerald-300 text-[10px] cursor-help font-mono transition-colors ml-1";
-  tip.textContent = "i";
-  tip.title = text;
+  tip.className = "tip";
+  tip.tabIndex = 0;
+  tip.setAttribute("role", "note");
+  const bubble = document.createElement("span");
+  bubble.className = "tip-bubble";
+  bubble.textContent = text;
+  tip.append(bubble);
   return tip;
 }
 
@@ -351,10 +960,17 @@ export function field(label: string, control: Node, hint?: string): HTMLElement 
   caption.className = "flex items-center justify-between text-[10px] uppercase tracking-wide text-neutral-400";
   const titleSpan = document.createElement("span");
   titleSpan.textContent = label;
-  caption.append(titleSpan);
   if (hint) {
-    caption.append(helpTip(hint));
+    // The whole caption becomes the hover target: the label gets a dotted
+    // underline, which is the conventional sign that help is available.
+    titleSpan.className = "tip";
+    titleSpan.tabIndex = 0;
+    const bubble = document.createElement("span");
+    bubble.className = "tip-bubble";
+    bubble.textContent = hint;
+    titleSpan.append(bubble);
   }
+  caption.append(titleSpan);
   wrapper.append(caption, control);
   return wrapper;
 }
@@ -418,17 +1034,18 @@ export function tableEditor<T>(
 ): HTMLElement {
   const isFixed = options?.fixed || columns.some((c) => Boolean(c.width));
   const wrapper = document.createElement("div");
-  wrapper.className = "flex flex-col gap-1 overflow-x-auto";
+  wrapper.className = "flex min-w-0 flex-col gap-1.5";
 
   const table = document.createElement("table");
-  table.className = `w-full text-[11px] ${isFixed ? "table-fixed" : ""}`.trim();
+  // Fixed layout only when the caller supplied widths — otherwise auto sizing
+  // lets a long header squeeze the selects until they clip.
+  table.className = `dtable ${isFixed ? "table-fixed" : ""}`.trim();
 
   const head = document.createElement("thead");
   const headRow = document.createElement("tr");
   for (const column of columns) {
     const th = el("th", {
-      class:
-        "border-b border-white/5 px-2 py-1 text-left text-[10px] uppercase tracking-wide text-neutral-600 truncate",
+      class: "truncate",
       text: column.header,
     });
     if (column.width) {
@@ -436,7 +1053,7 @@ export function tableEditor<T>(
     }
     headRow.append(th);
   }
-  const actionTh = el("th", { class: "border-b border-white/5" });
+  const actionTh = el("th", {});
   if (isFixed) {
     actionTh.style.width = "4.5rem";
   }
@@ -448,27 +1065,27 @@ export function tableEditor<T>(
     const tr = document.createElement("tr");
     for (const column of columns) {
       tr.append(
-        el("td", { class: "border-b border-white/5 px-2 py-1 align-middle min-w-0" }, [
+        el("td", { class: "align-middle min-w-0" }, [
           column.cell(row, index),
         ]),
       );
     }
     tr.append(
-      el("td", { class: "border-b border-white/5 px-2 py-1 text-right whitespace-nowrap" }, [
-        button("remove", "text-rose-400 hover:border-rose-500", () => {
+      el("td", { class: "text-right whitespace-nowrap" }, [
+        btn("remove", () => {
           rows.splice(index, 1);
           rerender();
-        }),
+        }, "ghost", true),
       ]),
     );
     body.append(tr);
   });
 
   table.append(head, body);
-  wrapper.append(table, button(addLabel, "", () => {
+  wrapper.append(table, btn(`+ ${addLabel}`, () => {
     rows.push(factory());
     rerender();
-  }));
+  }, "default", true));
   return wrapper;
 }
 

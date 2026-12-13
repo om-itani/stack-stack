@@ -1,9 +1,9 @@
 /**
  * Backups page.
  *
- * One card per job (status, last run, next run, Run now / Verify), a comprehensive
- * modal editor for the job's sources, schedule, retention, and backend, and an
- * interactive snapshot explorer modal with directory tree navigation and restore.
+ * One row per job (status, last run, next run, actions), a step-by-step editor
+ * for the job's sources, schedule, retention, and backend, and an interactive
+ * snapshot explorer modal with directory tree navigation and restore.
  * Repository passwords are written securely through the secrets endpoint and are
  * never displayed back.
  */
@@ -11,20 +11,26 @@
 import { backupApi, filesApi } from "../api";
 import type { BackupJob, BackupRun, BackupState, Snapshot } from "../api";
 import { showToast } from "../toast";
-import { bytes } from "../ui";
 import {
   badge,
+  btn,
   button,
+  bytes,
   checkbox,
+  collapsible,
+  dataTable,
+  dropdown,
   el,
   emptyNote,
   field,
   numberInput,
   openModal,
-  panel,
-  select,
+  pageHead,
+  rowLine,
   textInput,
+  wizard,
 } from "../ui";
+import type { Collapsible } from "../ui";
 
 export interface PageHandle {
   root: HTMLElement;
@@ -71,26 +77,15 @@ export function createBackupsPage(): PageHandle {
   let status = "";
   let loaded = false;
 
-  const statusLine = el("span", { class: "tabular text-[11px] text-neutral-500" });
-  const refreshButton = button("refresh", "", () => void load());
-  const addButton = button(
-    "+ Create Backup Job",
-    "border-emerald-600 bg-emerald-500/20 text-emerald-300 font-semibold hover:bg-emerald-500/30 px-3 py-1 text-xs shadow-sm",
-    () => openJobModal(freshJob(), true),
-  );
+  const head = pageHead("Backups", "");
+  const statusLine = head.sub;
 
-  const header = el("div", { class: "flex flex-wrap items-center gap-3 border-b border-white/5 pb-2" }, [
-    el("div", { class: "flex items-center gap-2" }, [
-      el("span", { class: "font-semibold text-sm text-neutral-200 tracking-wide", text: "Automated Backups" }),
-      el("span", { class: "text-xs text-neutral-500", text: "· Restic Snapshot Engine" }),
-    ]),
-    addButton,
-    refreshButton,
-    el("span", { class: "ml-auto" }, [statusLine]),
-  ]);
+  const refreshButton = btn("refresh", () => void load());
+  const addButton = btn("+ Create Backup Job", () => openJobWizard(freshJob(), true), "primary");
+  head.actions.append(refreshButton, addButton);
 
-  const body = el("div", { class: "flex flex-col gap-3" });
-  root.append(header, body);
+  const body = el("div", { class: "flex flex-col" });
+  root.append(head.root, body);
 
   async function load(): Promise<void> {
     if (busy) return;
@@ -142,16 +137,20 @@ export function createBackupsPage(): PageHandle {
       return;
     }
 
+    const jobsSection = collapsible("Backup jobs", true);
+    jobsSection.meta.textContent = `${state.config.jobs.length} configured`;
+    const jobsList = el("div", { class: "flex flex-col" });
     if (state.config.jobs.length === 0) {
-      body.append(
-        emptyNote("No backup jobs configured yet. Click '+ Create Backup Job' above to safeguard your homelab data."),
-      );
+      jobsList.append(emptyNote("No backup jobs configured yet. Create one to safeguard your homelab data."));
     } else {
       for (const job of state.config.jobs) {
-        body.append(jobCard(job));
+        jobsList.append(jobRow(job));
       }
     }
-    body.append(historyPanel());
+    jobsSection.body.append(jobsList);
+    body.append(jobsSection.root);
+
+    body.append(historySection().root);
   }
 
   function hasSecret(job: BackupJob): boolean {
@@ -174,74 +173,38 @@ export function createBackupsPage(): PageHandle {
     }
   }
 
-  function jobCard(job: BackupJob): HTMLElement {
-    const { root: card, body: cardBody } = panel(`${job.name}`);
-    cardBody.className = "flex flex-col gap-3 p-3.5 text-xs bg-[#11141c]/60 rounded border border-white/5";
-
+  /** A job as one read-only summary row; every action edits it in a modal. */
+  function jobRow(job: BackupJob): HTMLElement {
     const run = lastRun(job);
     const next = state?.next_runs[job.id];
     const credentialsOk = hasSecret(job);
 
-    // Top Header info
-    const topRow = el("div", { class: "flex flex-wrap items-center justify-between gap-2 border-b border-white/5 pb-2" });
-    topRow.append(
-      el("div", { class: "flex items-center gap-2" }, [
-        el("span", { class: "font-mono font-medium text-neutral-200 text-sm", text: job.name }),
-        el("span", { class: "font-mono text-[10px] text-neutral-500 bg-white/5 px-1.5 py-0.5 rounded", text: job.id }),
-        job.enabled
-          ? badge("Active", "ok")
-          : badge("Paused", "muted"),
-        credentialsOk
-          ? badge("Encrypted Key OK", "ok")
-          : badge("Key Missing", "warn"),
-      ]),
-      el("div", { class: "flex items-center gap-1.5 font-mono text-[11px] text-neutral-400" }, [
-        el("span", { text: "Backend:" }),
-        el("span", { class: "text-neutral-200 font-semibold", text: `${job.backend.kind.toUpperCase()} → ${describeBackend(job)}` }),
-      ]),
-    );
+    const lastRunText = run
+      ? `${run.ok ? "Succeeded" : "Failed"} ${formatTime(run.ts_ms)}`
+      : "Never run";
+    const nextRunText = next ? `next ${formatTime(next * 1000)}` : "no schedule";
 
-    // Grid status overview
-    const statsGrid = el("div", { class: "grid grid-cols-2 md:grid-cols-4 gap-2 text-[11px] bg-black/20 p-2.5 rounded border border-white/5" });
-    statsGrid.append(
-      el("div", { class: "flex flex-col" }, [
-        el("span", { class: "text-[10px] uppercase text-neutral-500 tracking-wider", text: "Schedule" }),
-        el("span", { class: "text-neutral-200 font-medium", text: `${job.schedule.cadence} @ ${job.schedule.at}` }),
-      ]),
-      el("div", { class: "flex flex-col" }, [
-        el("span", { class: "text-[10px] uppercase text-neutral-500 tracking-wider", text: "Next Run" }),
-        el("span", { class: "text-neutral-300", text: next ? formatTime(next * 1000) : "—" }),
-      ]),
-      el("div", { class: "flex flex-col" }, [
-        el("span", { class: "text-[10px] uppercase text-neutral-500 tracking-wider", text: "Last Run" }),
-        el("span", { class: run?.ok ? "text-emerald-400" : run ? "text-rose-400" : "text-neutral-400" }, [
- el("span", { text: run ? (run.ok ? "Succeeded" : "Failed") : "Never" }),
-          run ? el("span", { class: "text-[10px] text-neutral-500 ml-1", text: `(${formatTime(run.ts_ms)})` }) : el("span"),
-        ]),
-      ]),
-      el("div", { class: "flex flex-col" }, [
-        el("span", { class: "text-[10px] uppercase text-neutral-500 tracking-wider", text: "Data Transferred" }),
-        el("span", { class: "text-neutral-300 font-mono", text: run?.bytes ? bytes(run.bytes) : "—" }),
-      ]),
-    );
+    const tags: (Node | string)[] = [
+      badge(job.enabled ? "Active" : "Paused", job.enabled ? "ok" : "muted"),
+      badge(credentialsOk ? "Key stored" : "Key missing", credentialsOk ? "ok" : "warn"),
+      el("span", { class: "tabular text-[11px] text-neutral-500", text: `${job.backend.kind.toUpperCase()} → ${describeBackend(job)}` }),
+    ];
+    if (run?.bytes) {
+      tags.push(el("span", { class: "tabular text-[11px] text-neutral-500", text: bytes(run.bytes) }));
+    }
 
-    // Action buttons
-    const actions = el("div", { class: "flex flex-wrap items-center gap-2 pt-1 border-t border-white/5" });
-    actions.append(
-      button(
-        "▶ Run Now",
-        "border-emerald-600 bg-emerald-500/20 text-emerald-300 font-semibold hover:bg-emerald-500/30 px-3 py-1 text-xs shadow-sm",
-        async () => {
+    return rowLine({
+      name: job.name,
+      sub: `${job.schedule.cadence} at ${job.schedule.at} · ${nextRunText} · ${lastRunText}`,
+      tags,
+      actions: [
+        btn("run", async () => {
           showToast({ tone: "info", title: "Backup Initiated", message: `Initiating backup for '${job.name}'…` });
           await withBusy(() => backupApi.run(job.id));
           showToast({ tone: "ok", title: "Backup Finished", message: `Backup run for '${job.name}' finished` });
           await load();
-        },
-      ),
-      button(
-        "Verify Repository",
-        "text-xs px-2.5 py-1 text-neutral-300 hover:text-white hover:bg-white/5 rounded border border-white/10",
-        async () => {
+        }, "ghost", true),
+        btn("verify", async () => {
           showToast({ tone: "info", title: "Verifying Repository", message: `Verifying repository for '${job.name}'…` });
           const result = await withBusy(() => backupApi.verify(job.id));
           showToast({
@@ -250,39 +213,19 @@ export function createBackupsPage(): PageHandle {
             message: result?.detail ?? "Repository integrity verified successfully",
           });
           await load();
-        },
-      ),
-      button(
-        "Snapshots Explorer",
-        "border-sky-600 bg-sky-500/20 text-sky-300 font-semibold hover:bg-sky-500/30 px-3 py-1 text-xs shadow-sm",
-        () => openSnapshotsModal(job),
-      ),
-      button(
-        "Credentials",
-        "border-amber-600 bg-amber-500/20 text-amber-300 font-semibold hover:bg-amber-500/30 px-2.5 py-1 text-xs shadow-sm",
-        () => openCredentialsModal(job),
-      ),
-      button(
-        "Edit Job",
-        "text-xs px-2.5 py-1 text-neutral-300 hover:text-white hover:bg-white/5 rounded border border-white/10",
-        () => openJobModal(structuredClone(job), false),
-      ),
-      el("span", { class: "ml-auto" }),
-      button(
-        "Delete Job",
-        "text-xs px-2.5 py-1 text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 rounded border border-rose-500/20",
-        async () => {
+        }, "ghost", true),
+        btn("snapshots", () => openSnapshotsModal(job), "ghost", true),
+        btn("credentials", () => openCredentialsModal(job), "ghost", true),
+        btn("edit", () => openJobWizard(structuredClone(job), false), "ghost", true),
+        btn("delete", async () => {
           if (!window.confirm(`Delete backup job '${job.name}' (${job.id})? Existing repository snapshots will not be destroyed.`)) return;
           const remaining = state!.config.jobs.filter((entry) => entry.id !== job.id);
           await withBusy(() => backupApi.saveConfig({ jobs: remaining }));
           showToast({ tone: "info", title: "Job Deleted", message: `Backup job '${job.name}' removed` });
           await load();
-        },
-      ),
-    );
-
-    cardBody.append(topRow, statsGrid, actions);
-    return card;
+        }, "danger", true),
+      ],
+    });
   }
 
   function openFolderPicker(title: string, onSelect: (path: string) => void): void {
@@ -324,7 +267,7 @@ export function createBackupsPage(): PageHandle {
 
         if (fileState.listing.parent) {
           const parentBtn = button(
- ".. (parent directory)",
+            ".. (parent directory)",
             "w-full justify-start text-left text-neutral-400 hover:text-white text-xs py-1 px-1.5",
             () => {
               void navigateTo(fileState.listing.parent!);
@@ -339,7 +282,7 @@ export function createBackupsPage(): PageHandle {
         } else {
           for (const d of dirs) {
             const btn = button(
- ` ${d.name}/`,
+              ` ${d.name}/`,
               "w-full justify-start text-left text-emerald-400 hover:underline text-xs py-1 px-1.5",
               () => {
                 void navigateTo(d.path);
@@ -390,23 +333,21 @@ export function createBackupsPage(): PageHandle {
       ),
     );
 
-    let accessInput: HTMLInputElement | null = null;
-    let secretInput: HTMLInputElement | null = null;
     if (job.backend.kind === "s3") {
-      accessInput = textInput(
+      const accessInput = textInput(
         "",
         (v) => {
           accessKey = v;
         },
         { placeholder: "e.g. AKIAIOSFODNN7EXAMPLE" },
-      ) as HTMLInputElement;
-      secretInput = textInput(
+      );
+      const secretInput = textInput(
         "",
         (v) => {
           secretKey = v;
         },
         { type: "password", placeholder: "e.g. wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" },
-      ) as HTMLInputElement;
+      );
       modal.body.append(
         field("S3 Access Key ID", accessInput),
         field("S3 Secret Access Key", secretInput),
@@ -499,38 +440,31 @@ export function createBackupsPage(): PageHandle {
       );
       listContainer.append(topSummary);
 
-      const table = el("table", { class: "w-full text-xs text-left" });
+      const table = dataTable();
       table.append(
         el("thead", {}, [
-          el("tr", { class: "border-b border-white/10 text-[10px] uppercase text-neutral-500 tracking-wider" }, [
-            el("th", { class: "py-2 px-3", text: "Snapshot ID" }),
-            el("th", { class: "py-2 px-3", text: "Created At" }),
-            el("th", { class: "py-2 px-3", text: "Paths Included" }),
-            el("th", { class: "py-2 px-3 text-right", text: "Actions" }),
+          el("tr", {}, [
+            el("th", { text: "Snapshot ID" }),
+            el("th", { text: "Created At" }),
+            el("th", { text: "Paths Included" }),
+            el("th", { class: "text-right", text: "Actions" }),
           ]),
         ]),
       );
 
-      const tbody = el("tbody", { class: "divide-y divide-white/5 font-mono text-[11px]" });
+      const tbody = document.createElement("tbody");
       for (const snap of snaps) {
         const snapId = snap.short_id || snap.id;
-        const tr = el("tr", { class: "hover:bg-white/[0.02] transition-colors" });
-        tr.append(
-          el("td", { class: "py-2 px-3 text-emerald-400 font-semibold", text: snapId }),
-          el("td", { class: "py-2 px-3 text-neutral-300 font-sans", text: formatTime(snap.time) }),
-          el("td", { class: "py-2 px-3 text-neutral-400 truncate max-w-xs", text: snap.paths.join(", ") }),
-          el("td", { class: "py-2 px-3 text-right font-sans flex items-center justify-end gap-1.5" }, [
-            button(
-              "Browse Files",
-              "border-sky-600 bg-sky-500/20 text-sky-300 font-semibold px-2 py-0.5 text-xs hover:bg-sky-500/30",
-              () => {
+        tbody.append(
+          el("tr", {}, [
+            el("td", { class: "text-emerald-400 font-semibold font-mono text-[11px]", text: snapId }),
+            el("td", { class: "text-neutral-300", text: formatTime(snap.time) }),
+            el("td", { class: "text-neutral-400 truncate max-w-xs", text: snap.paths.join(", ") }),
+            el("td", { class: "text-right whitespace-nowrap" }, [
+              btn("browse files", () => {
                 void openBrowseView(snapId, "/");
-              },
-            ),
-            button(
-              "Restore To…",
-              "border-emerald-600 bg-emerald-500/20 text-emerald-300 font-semibold px-2 py-0.5 text-xs hover:bg-emerald-500/30",
-              () => {
+              }, "ghost", true),
+              btn("restore to…", () => {
                 openFolderPicker("Select destination directory for restore", async (dest) => {
                   try {
                     showToast({ tone: "info", title: "Restoring Snapshot", message: `Restoring snapshot ${snapId} to ${dest}…` });
@@ -540,14 +474,13 @@ export function createBackupsPage(): PageHandle {
                     showToast({ tone: "error", title: "Restore Failed", message: errorText(e) });
                   }
                 });
-              },
-            ),
+              }, "ghost", true),
+            ]),
           ]),
         );
-        tbody.append(tr);
       }
       table.append(tbody);
-      listContainer.append(table);
+      listContainer.append(el("div", { class: "min-w-0 overflow-x-auto" }, [table]));
 
       const treeContainer = el("div", { class: "flex flex-col gap-2 border-t border-white/10 pt-3 hidden" });
       listContainer.append(treeContainer);
@@ -580,7 +513,7 @@ export function createBackupsPage(): PageHandle {
           if (dirPath !== "/") {
             const parent = dirPath.replace(/\/[^/]*$/, "") || "/";
             const upBtn = button(
- ".. (parent directory)",
+              ".. (parent directory)",
               "text-left text-neutral-400 hover:text-white text-xs py-1 px-2",
               () => {
                 void openBrowseView(snapId, parent);
@@ -600,7 +533,7 @@ export function createBackupsPage(): PageHandle {
               const row = el("div", { class: "flex items-center justify-between py-1 px-2 hover:bg-white/[0.03]" });
               if (item.kind === "dir") {
                 const openDirBtn = button(
- ` ${item.name}/`,
+                  ` ${item.name}/`,
                   "text-sky-300 hover:underline text-xs p-0 text-left",
                   () => {
                     void openBrowseView(snapId, item.path);
@@ -639,64 +572,12 @@ export function createBackupsPage(): PageHandle {
     }
   }
 
-  function openJobModal(job: BackupJob, isNewJob: boolean): void {
-    const modal = openModal(isNewJob ? "Create Backup Job" : `Edit Backup Job · ${job.name}`, "max-w-2xl");
-    modal.body.className = "flex flex-col gap-3";
-
-    let activeTab = "general";
-    const tabHeaders = el("div", { class: "flex gap-2 border-b border-white/10 pb-2 text-xs" });
-    const contentArea = el("div", { class: "flex flex-col gap-3 min-h-[300px]" });
-    const errorEl = el("div", { class: "text-xs text-rose-400 min-h-4" });
-
+  function openJobWizard(job: BackupJob, isNewJob: boolean): void {
     let repositoryPassword = "";
     let s3AccessKey = "";
     let s3SecretKey = "";
 
-    function switchTab(newTab: string): void {
-      activeTab = newTab;
-      renderTabs();
-    }
-
-    function renderTabs(): void {
-      tabHeaders.replaceChildren();
-      const tabDefs = [
-        { id: "general", label: "1. General & Schedule" },
-        { id: "sources", label: "2. Data Sources" },
-        { id: "backend", label: "3. Storage Backend" },
-        { id: "security", label: "4. Security & Retention" },
-      ];
-
-      for (const def of tabDefs) {
-        const btn = button(
-          def.label,
-          `px-3 py-1.5 text-xs rounded transition-colors ${
-            activeTab === def.id
-              ? "bg-emerald-500/20 text-emerald-300 font-semibold border border-emerald-500/40"
-              : "text-neutral-400 hover:text-white border border-transparent"
-          }`,
-          () => switchTab(def.id),
-        );
-        tabHeaders.append(btn);
-      }
-
-      contentArea.replaceChildren();
-      switch (activeTab) {
-        case "general":
-          renderGeneralTab();
-          break;
-        case "sources":
-          renderSourcesTab();
-          break;
-        case "backend":
-          renderBackendTab();
-          break;
-        case "security":
-          renderSecurityTab();
-          break;
-      }
-    }
-
-    function renderGeneralTab(): void {
+    function renderGeneralStep(host: HTMLElement): void {
       const nameInput = textInput(job.name, (v) => {
         job.name = v;
       }, { placeholder: "e.g. Daily Homelab Backup, Cloud Storage Mirror" });
@@ -705,39 +586,41 @@ export function createBackupsPage(): PageHandle {
         job.id = v;
       }, { placeholder: "e.g. daily-homelab (auto-generated if empty)" });
 
-      const cadenceSelect = select(
+      const cadencePicker = dropdown(
         job.schedule.cadence,
         [
-          ["hourly", "Hourly"],
-          ["daily", "Daily"],
-          ["weekly", "Weekly"],
+          { value: "hourly", label: "Hourly" },
+          { value: "daily", label: "Daily" },
+          { value: "weekly", label: "Weekly" },
         ],
         (v) => {
           job.schedule.cadence = v as typeof job.schedule.cadence;
         },
+        "Choose a cadence",
       );
 
       const timeInput = textInput(job.schedule.at, (v) => {
         job.schedule.at = v;
       }, { placeholder: "03:00" });
 
-      const weekdaySelect = select(
+      const weekdayPicker = dropdown(
         String(job.schedule.weekday),
         [
-          ["0", "Sunday"],
-          ["1", "Monday"],
-          ["2", "Tuesday"],
-          ["3", "Wednesday"],
-          ["4", "Thursday"],
-          ["5", "Friday"],
-          ["6", "Saturday"],
+          { value: "0", label: "Sunday" },
+          { value: "1", label: "Monday" },
+          { value: "2", label: "Tuesday" },
+          { value: "3", label: "Wednesday" },
+          { value: "4", label: "Thursday" },
+          { value: "5", label: "Friday" },
+          { value: "6", label: "Saturday" },
         ],
         (v) => {
           job.schedule.weekday = Number.parseInt(v, 10) || 0;
         },
+        "Choose a day",
       );
 
-      contentArea.append(
+      host.append(
         el("div", { class: "grid grid-cols-2 gap-3" }, [
           field("Job Name", nameInput, "Human-friendly label for this backup task."),
           field("Job Identifier", idInput, "Unique alphanumeric identifier."),
@@ -748,14 +631,14 @@ export function createBackupsPage(): PageHandle {
           }, "Enable automated scheduled execution"),
         ]),
         el("div", { class: "grid grid-cols-3 gap-3" }, [
-          field("Cadence", cadenceSelect),
+          field("Cadence", cadencePicker.root),
           field("Execution Time (HH:MM)", timeInput, "24-hour time format (UTC or local host time)"),
-          field("Day of Week", weekdaySelect, "Used when cadence is set to weekly"),
+          field("Day of Week", weekdayPicker.root, "Used when cadence is set to weekly"),
         ]),
       );
     }
 
-    function renderSourcesTab(): void {
+    function renderSourcesStep(host: HTMLElement): void {
       const hostSourcesBox = el("div", { class: "grid grid-cols-2 gap-2 p-3 bg-black/30 rounded border border-white/5 text-xs" });
       const toggle = (label: string, key: keyof typeof job.sources, desc: string) => {
         const wrap = el("div", { class: "flex flex-col gap-0.5" }, [
@@ -827,7 +710,7 @@ export function createBackupsPage(): PageHandle {
         { placeholder: "*.tmp, cache, node_modules, .git" },
       );
 
-      contentArea.append(
+      host.append(
         el("span", { class: "font-semibold text-xs text-neutral-300", text: "Automated Homelab Data Sources" }),
         hostSourcesBox,
         customPathsContainer,
@@ -835,13 +718,64 @@ export function createBackupsPage(): PageHandle {
       );
     }
 
-    function renderBackendTab(): void {
-      const backendKindSelect = select(
+    function renderBackendStep(host: HTMLElement): void {
+      const backendDetails = el("div", { class: "flex flex-col gap-3 p-3 bg-black/30 rounded border border-white/5" });
+
+      const renderDetails = (): void => {
+        backendDetails.replaceChildren();
+
+        if (job.backend.kind === "local") {
+          const pathInput = textInput(job.backend.path, (v) => {
+            if (job.backend.kind === "local") job.backend.path = v;
+          }, { placeholder: "/srv/backups or /mnt/storage/backups" });
+
+          const browseBtn = button(
+            "Browse…",
+            "border-neutral-600 bg-white/5 text-neutral-300 hover:text-white text-xs px-3 py-1",
+            () => {
+              openFolderPicker("Choose destination folder for repository", (dir) => {
+                if (job.backend.kind === "local") {
+                  job.backend.path = dir;
+                  pathInput.value = dir;
+                }
+              });
+            },
+          );
+
+          backendDetails.append(
+            field("Local Directory Path", el("div", { class: "flex items-center gap-2" }, [pathInput, browseBtn])),
+            el("span", { class: "text-[11px] text-neutral-400", text: "Target directory on the server or an externally mounted ZFS/NFS pool." }),
+          );
+        } else if (job.backend.kind === "s3") {
+          const endpointInput = textInput(job.backend.endpoint, (v) => {
+            if (job.backend.kind === "s3") job.backend.endpoint = v;
+          }, { placeholder: "https://s3.us-east-1.amazonaws.com or https://minio.local:9000" });
+
+          const bucketInput = textInput(job.backend.bucket, (v) => {
+            if (job.backend.kind === "s3") job.backend.bucket = v;
+          }, { placeholder: "bucket-name" });
+
+          backendDetails.append(
+            field("S3 Endpoint URL", endpointInput),
+            field("S3 Bucket Name", bucketInput),
+          );
+        } else {
+          const targetInput = textInput(job.backend.target, (v) => {
+            if (job.backend.kind === "sftp") job.backend.target = v;
+          }, { placeholder: "user@hostname:/remote/backup/path" });
+
+          backendDetails.append(
+            field("SFTP SSH Target", targetInput, "Format: user@host:/path. Ensure SSH key authentication is configured."),
+          );
+        }
+      };
+
+      const backendKindPicker = dropdown(
         job.backend.kind,
         [
-          ["local", "Local Directory / Mounted NFS / External Drive"],
-          ["s3", "S3 Compatible Object Storage (AWS, MinIO, Cloudflare R2, Wasabi)"],
-          ["sftp", "SFTP / SSH Target Server"],
+          { value: "local", label: "Local directory / mounted NFS / external drive" },
+          { value: "s3", label: "S3-compatible object storage", hint: "AWS, MinIO, Cloudflare R2, Wasabi" },
+          { value: "sftp", label: "SFTP / SSH target server" },
         ],
         (v) => {
           const kind = v as typeof job.backend.kind;
@@ -852,69 +786,19 @@ export function createBackupsPage(): PageHandle {
           } else {
             job.backend = { kind: "sftp", target: "backup@remote.nas:/srv/backups" };
           }
-          renderBackendTab();
+          renderDetails();
         },
+        "Choose a backend",
       );
 
-      const backendDetails = el("div", { class: "flex flex-col gap-3 p-3 bg-black/30 rounded border border-white/5" });
-
-      if (job.backend.kind === "local") {
-        const localPath = job.backend.path;
-        const pathInput = textInput(localPath, (v) => {
-          if (job.backend.kind === "local") job.backend.path = v;
-        }, { placeholder: "/srv/backups or /mnt/storage/backups" }) as HTMLInputElement;
-
-        const browseBtn = button(
-          "Browse…",
-          "border-neutral-600 bg-white/5 text-neutral-300 hover:text-white text-xs px-3 py-1",
-          () => {
-            openFolderPicker("Choose destination folder for repository", (dir) => {
-              if (job.backend.kind === "local") {
-                job.backend.path = dir;
-                pathInput.value = dir;
-              }
-            });
-          },
-        );
-
-        backendDetails.append(
-          field("Local Directory Path", el("div", { class: "flex items-center gap-2" }, [pathInput, browseBtn])),
-          el("span", { class: "text-[11px] text-neutral-400", text: "Target directory on the server or an externally mounted ZFS/NFS pool." }),
-        );
-      } else if (job.backend.kind === "s3") {
-        const currentEndpoint = job.backend.endpoint;
-        const currentBucket = job.backend.bucket;
-
-        const endpointInput = textInput(currentEndpoint, (v) => {
-          if (job.backend.kind === "s3") job.backend.endpoint = v;
-        }, { placeholder: "https://s3.us-east-1.amazonaws.com or https://minio.local:9000" });
-
-        const bucketInput = textInput(currentBucket, (v) => {
-          if (job.backend.kind === "s3") job.backend.bucket = v;
-        }, { placeholder: "bucket-name" });
-
-        backendDetails.append(
-          field("S3 Endpoint URL", endpointInput),
-          field("S3 Bucket Name", bucketInput),
-        );
-      } else {
-        const currentTarget = job.backend.target;
-        const targetInput = textInput(currentTarget, (v) => {
-          if (job.backend.kind === "sftp") job.backend.target = v;
-        }, { placeholder: "user@hostname:/remote/backup/path" });
-
-        backendDetails.append(
-          field("SFTP SSH Target", targetInput, "Format: user@host:/path. Ensure SSH key authentication is configured."),
-        );
-      }
-
-      contentArea.append(
-        field("Destination Storage Backend", backendKindSelect),
+      renderDetails();
+      host.append(
+        field("Destination Storage Backend", backendKindPicker.root),
         backendDetails,
       );
     }
 
-    function renderSecurityTab(): void {
+    function renderSecurityStep(host: HTMLElement): void {
       const passInput = textInput(
         repositoryPassword,
         (v) => {
@@ -928,7 +812,7 @@ export function createBackupsPage(): PageHandle {
 
       const securityBox = el("div", { class: "flex flex-col gap-2 p-3 bg-black/30 rounded border border-white/5 text-xs" }, [
         el("div", { class: "flex items-center gap-2 text-emerald-400 font-semibold" }, [
- el("span", { text: "AES-256 Client-Side Encryption" }),
+          el("span", { text: "AES-256 Client-Side Encryption" }),
         ]),
         el("span", {
           class: "text-neutral-400 text-[11px] leading-relaxed",
@@ -966,7 +850,7 @@ export function createBackupsPage(): PageHandle {
       addRet("Monthly", "keep_monthly");
       addRet("Yearly", "keep_yearly");
 
-      contentArea.append(
+      host.append(
         securityBox,
         el("div", { class: "flex flex-col gap-1 mt-1" }, [
           el("span", { class: "font-semibold text-xs text-neutral-300", text: "Snapshot Retention Policy" }),
@@ -976,23 +860,36 @@ export function createBackupsPage(): PageHandle {
       );
     }
 
-    renderTabs();
-
-    modal.body.append(
-      tabHeaders,
-      contentArea,
-      errorEl,
-    );
-
-    const saveBtn = button(
-      isNewJob ? "Create Job" : "Save Changes",
-      "border-emerald-600 bg-emerald-500/20 text-emerald-300 font-semibold hover:bg-emerald-500/30 px-4 py-1.5 text-xs shadow-sm",
+    wizard(
+      isNewJob ? "Create Backup Job" : `Edit Backup Job · ${job.name}`,
+      [
+        {
+          title: "General & Schedule",
+          description: "What this job is called and when it runs.",
+          render: renderGeneralStep,
+          isValid: () => job.name.trim().length > 0,
+        },
+        {
+          title: "Sources",
+          description: "Which data on this machine the backup includes.",
+          render: renderSourcesStep,
+        },
+        {
+          title: "Backend",
+          description: "Where the encrypted snapshots are stored.",
+          render: renderBackendStep,
+        },
+        {
+          title: "Security & Retention",
+          description: "The encryption passphrase and how many old snapshots to keep.",
+          render: renderSecurityStep,
+          // The name step can be revisited and cleared; keep Finish gated too.
+          isValid: () => job.name.trim().length > 0,
+        },
+      ],
       async () => {
-        errorEl.textContent = "";
         if (!job.name.trim()) {
-          errorEl.textContent = "Job Name is required.";
-          switchTab("general");
-          return;
+          throw new Error("Job Name is required.");
         }
         if (!job.id.trim()) {
           job.id = job.name
@@ -1004,9 +901,6 @@ export function createBackupsPage(): PageHandle {
         if (!job.secret_ref.trim()) {
           job.secret_ref = job.id;
         }
-
-        saveBtn.disabled = true;
-        saveBtn.textContent = "Saving…";
 
         try {
           const jobs = isNewJob
@@ -1032,59 +926,55 @@ export function createBackupsPage(): PageHandle {
           }
 
           showToast({ tone: "ok", title: isNewJob ? "Job Created" : "Job Updated", message: isNewJob ? `Created backup job '${job.name}'` : `Updated backup job '${job.name}'` });
-          modal.close();
           await load();
         } catch (err) {
-          errorEl.textContent = errorText(err);
-          saveBtn.disabled = false;
-          saveBtn.textContent = isNewJob ? "Create Job" : "Save Changes";
+          // Re-throwing keeps the wizard open with the user's input intact; the
+          // error itself is surfaced as a toast.
+          showToast({ tone: "error", title: "Could Not Save Job", message: errorText(err) });
+          throw err;
         }
       },
-    );
-
-    modal.body.append(
-      el("div", { class: "flex items-center justify-between pt-2 border-t border-white/10" }, [
-        button("Cancel", "text-neutral-400 hover:text-white text-xs px-3 py-1", () => modal.close()),
-        saveBtn,
-      ]),
+      "max-w-2xl",
     );
   }
 
-  function historyPanel(): HTMLElement {
-    const { root: card, body: cardBody } = panel("Recent Backup History");
-    cardBody.className = "flex flex-col gap-2 p-3 text-xs bg-[#11141c]/60 rounded border border-white/5";
+  function historySection(): Collapsible {
     const history = state?.history ?? [];
+    const section = collapsible("Run history");
+    section.meta.textContent = `${history.length} run${history.length === 1 ? "" : "s"}`;
+
     if (history.length === 0) {
-      cardBody.append(emptyNote("No backup runs recorded yet."));
-      return card;
+      section.body.append(emptyNote("No backup runs recorded yet."));
+      return section;
     }
-    const table = el("table", { class: "w-full text-xs text-left" });
+
+    const table = dataTable();
     table.append(
       el("thead", {}, [
-        el("tr", { class: "border-b border-white/10 text-[10px] uppercase text-neutral-500 tracking-wider" }, [
-          el("th", { class: "py-2 px-3", text: "When" }),
-          el("th", { class: "py-2 px-3", text: "Job Name" }),
-          el("th", { class: "py-2 px-3", text: "Result" }),
-          el("th", { class: "py-2 px-3 text-right", text: "Bytes Processed" }),
-          el("th", { class: "py-2 px-3", text: "Status Detail" }),
+        el("tr", {}, [
+          el("th", { text: "When" }),
+          el("th", { text: "Job Name" }),
+          el("th", { text: "Result" }),
+          el("th", { class: "text-right", text: "Bytes Processed" }),
+          el("th", { text: "Status Detail" }),
         ]),
       ]),
     );
-    const tbody = el("tbody", { class: "divide-y divide-white/5 font-mono text-[11px]" });
+    const tbody = document.createElement("tbody");
     for (const run of history) {
       tbody.append(
-        el("tr", { class: "hover:bg-white/[0.02]" }, [
-          el("td", { class: "py-2 px-3 text-neutral-400 font-sans", text: formatTime(run.ts_ms) }),
-          el("td", { class: "py-2 px-3 text-neutral-200 font-medium", text: run.name }),
-          el("td", { class: `py-2 px-3 font-semibold ${run.ok ? "text-emerald-400" : "text-rose-400"}`, text: run.ok ? "OK" : "Failed" }),
-          el("td", { class: "py-2 px-3 text-right text-neutral-400 tabular", text: run.bytes ? bytes(run.bytes) : "—" }),
-          el("td", { class: "py-2 px-3 text-neutral-400 font-sans truncate max-w-sm", text: run.detail }),
+        el("tr", {}, [
+          el("td", { class: "text-neutral-400", text: formatTime(run.ts_ms) }),
+          el("td", { class: "text-neutral-200 font-medium", text: run.name }),
+          el("td", { class: `font-semibold ${run.ok ? "text-emerald-400" : "text-rose-400"}`, text: run.ok ? "OK" : "Failed" }),
+          el("td", { class: "text-right text-neutral-400 tabular", text: run.bytes ? bytes(run.bytes) : "—" }),
+          el("td", { class: "text-neutral-400 truncate max-w-sm", text: run.detail }),
         ]),
       );
     }
     table.append(tbody);
-    cardBody.append(table);
-    return card;
+    section.body.append(el("div", { class: "min-w-0 overflow-x-auto" }, [table]));
+    return section;
   }
 
   void load();

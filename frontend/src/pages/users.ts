@@ -1,53 +1,74 @@
 /**
  * User Management & RBAC administration.
+ *
+ * The table is read-only: each row reports the account's role and offers an
+ * edit action that opens a small modal. Role changes, password resets and
+ * deletions all hit the same endpoints as before — only the presentation moved.
  */
 
 import { authApi, usersApi } from "../api";
 import type { UserRole, UserSummary } from "../api";
 import { showToast } from "../toast";
-import { button, dangerButton, el, emptyNote, field, openModal, select, textInput } from "../ui";
+import {
+  btn,
+  dataTable,
+  dropdown,
+  el,
+  emptyNote,
+  field,
+  pageHead,
+  textInput,
+  wizard,
+} from "../ui";
 
 export interface PageHandle {
   root: HTMLElement;
   onShow?: () => void;
 }
 
+const ROLE_OPTIONS: { value: UserRole; label: string; hint: string }[] = [
+  { value: "admin", label: "Admin", hint: "Full control, including users and disks" },
+  { value: "operator", label: "Operator", hint: "Manages containers and backups" },
+  { value: "viewer", label: "Viewer", hint: "Read-only dashboards and logs" },
+];
+
 export function createUsersPage(): PageHandle {
-  const root = el("div", { class: "flex min-h-0 flex-1 flex-col gap-4 p-4 overflow-y-auto" });
+  const root = el("div", { class: "flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4" });
 
-  const toolbar = el("section", { class: "panel flex flex-wrap items-center gap-3 px-4 py-3" });
-  const heading = el("span", { class: "panel-title text-xs font-semibold uppercase tracking-wider text-neutral-300", text: "User Management (RBAC)" });
-  const reload = button("refresh", "px-3 py-1 text-xs");
-  const addUserBtn = button("+ Add User", "px-3 py-1 text-xs font-semibold border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25");
-  const status = el("span", { class: "tabular truncate text-[11px] text-neutral-500" });
-  toolbar.append(heading, reload, addUserBtn, el("span", { class: "ml-auto" }), status);
+  // --- shell -------------------------------------------------------------
+  const head = pageHead("Users", "");
+  const status = head.sub;
 
-  // Role info banner
-  const roleBanner = el("div", {
-    class: "grid grid-cols-1 md:grid-cols-3 gap-3 text-xs",
-  });
+  const reloadBtn = btn("refresh", () => void load(), "ghost");
+  const addUserBtn = btn("+ add user", () => openAddUserWizard(), "primary");
+  head.actions.append(reloadBtn, addUserBtn);
 
-  const makeRoleCard = (title: string, color: string, desc: string) => {
-    const card = el("div", { class: "rounded-lg border border-white/10 bg-white/5 p-3 flex flex-col gap-1" });
-    const h = el("div", { class: `font-semibold text-xs ${color}`, text: title });
-    const p = el("div", { class: "text-neutral-400 text-[11px]", text: desc });
-    card.append(h, p);
-    return card;
-  };
-
+  // Role explainer — collapsed by default so it does not push the table down.
+  const roleBanner = el("details", { class: "acc" });
   roleBanner.append(
-    makeRoleCard("Admin", "text-purple-400", "Full root system access: manages users, disks, network, VMs, and system recovery."),
-    makeRoleCard("Operator", "text-emerald-400", "Can deploy & manage containers, view logs, run backups. Blocked from user mgmt & disk formatting."),
-    makeRoleCard("Viewer", "text-neutral-400", "Strict read-only access to metrics, dashboards, and live logs."),
+    el("summary", { class: "acc-head" }, [
+      el("span", { class: "acc-title", text: "What each role can do" }),
+      el("span", { class: "acc-chevron", text: "▾" }),
+    ]),
+    el("div", { class: "acc-body grid grid-cols-1 gap-3 text-xs md:grid-cols-3" }, [
+      roleCard("Admin", "text-purple-400", "Full root system access: manages users, disks, network, VMs, and system recovery."),
+      roleCard("Operator", "text-emerald-400", "Can deploy & manage containers, view logs, run backups. Blocked from user management and disk formatting."),
+      roleCard("Viewer", "text-neutral-400", "Strict read-only access to metrics, dashboards, and live logs."),
+    ]),
   );
 
   const tableContainer = el("section", { class: "panel flex flex-col p-4" });
-  root.append(toolbar, roleBanner, tableContainer);
+  root.append(head.root, roleBanner, tableContainer);
 
   let currentUsername = "";
   let currentUserRole: UserRole = "admin";
+  let users: UserSummary[] = [];
 
-  const renderUsers = (users: UserSummary[]) => {
+  function isAdmin(): boolean {
+    return currentUserRole === "admin";
+  }
+
+  function renderUsers(): void {
     tableContainer.replaceChildren();
 
     if (users.length === 0) {
@@ -55,224 +76,210 @@ export function createUsersPage(): PageHandle {
       return;
     }
 
-    const table = el("table", { class: "w-full text-left text-xs" });
-    const thead = el("thead", { class: "border-b border-white/10 text-neutral-400 text-[11px] uppercase tracking-wider" });
-    const trHead = el("tr");
-    trHead.append(
-      el("th", { class: "pb-2 font-medium", text: "Username" }),
-      el("th", { class: "pb-2 font-medium", text: "Role" }),
-      el("th", { class: "pb-2 font-medium", text: "Created" }),
-      el("th", { class: "pb-2 font-medium text-right", text: "Actions" }),
+    const table = dataTable();
+    const thead = el("thead");
+    thead.append(
+      el("tr", {}, [
+        el("th", { text: "Username" }),
+        el("th", { text: "Role" }),
+        el("th", { text: "Created" }),
+        el("th", { class: "text-right", text: "Actions" }),
+      ]),
     );
-    thead.append(trHead);
 
-    const tbody = el("tbody", { class: "divide-y divide-white/5" });
-
-    for (const u of users) {
-      const row = el("tr", { class: "hover:bg-white/[0.02] transition-colors" });
-
-      // Username column
-      const userCell = el("td", { class: "py-2.5 font-mono font-medium text-neutral-200" });
-      userCell.textContent = u.username;
-      if (u.username === currentUsername) {
-        const youBadge = el("span", {
-          class: "ml-2 text-[10px] rounded bg-white/10 px-1.5 py-0.5 text-neutral-300 font-sans",
-          text: "you",
-        });
-        userCell.append(youBadge);
+    const tbody = document.createElement("tbody");
+    for (const user of users) {
+      const nameCell = el("td", { class: "font-mono text-neutral-200" }, [el("span", { text: user.username })]);
+      if (user.username === currentUsername) {
+        nameCell.append(
+          el("span", {
+            class: "ml-2 rounded bg-white/10 px-1.5 py-0.5 font-sans text-[10px] text-neutral-300",
+            text: "you",
+          }),
+        );
       }
 
-      // Role badge column
-      const roleCell = el("td", { class: "py-2.5" });
-      let badgeClass = "border-neutral-500/40 bg-neutral-500/15 text-neutral-300";
-      if (u.role === "admin") {
-        badgeClass = "border-purple-500/40 bg-purple-500/15 text-purple-300";
-      } else if (u.role === "operator") {
-        badgeClass = "border-emerald-500/40 bg-emerald-500/15 text-emerald-300";
-      }
-      const roleTag = el("span", {
-        class: `inline-flex items-center rounded px-2 py-0.5 text-[11px] font-semibold border ${badgeClass}`,
-        text: u.role.toUpperCase(),
+      const roleCell = el("td", {}, [roleBadge(user.role)]);
+      const createdCell = el("td", {
+        class: "tabular text-[11px] text-neutral-400",
+        text: user.created_at > 0 ? new Date(user.created_at * 1000).toLocaleString() : "Initial setup",
       });
-      roleCell.append(roleTag);
 
-      // Created date column
-      const createdCell = el("td", { class: "py-2.5 text-neutral-400 font-mono text-[11px]" });
-      createdCell.textContent = u.created_at > 0 ? new Date(u.created_at * 1000).toLocaleString() : "Initial Setup";
-
-      // Actions column
-      const actionsCell = el("td", { class: "py-2.5 text-right whitespace-nowrap" });
-      const actionsGroup = el("div", { class: "inline-flex items-center gap-2" });
-
-      // Role change dropdown
-      const roleSelect = select(
-        u.role,
-        [
-          ["admin", "Admin"],
-          ["operator", "Operator"],
-          ["viewer", "Viewer"],
-        ],
-        async (newRole) => {
-          try {
-            await usersApi.updateRole(u.username, newRole as UserRole);
-            showToast({ title: `Role for ${u.username} updated to ${newRole}`, tone: "ok" });
-            load();
-          } catch (err) {
-            showToast({ title: err instanceof Error ? err.message : String(err), tone: "error" });
-            load();
-          }
-        },
+      const actionsCell = el("td", { class: "text-right" });
+      const group = el("div", { class: "inline-flex items-center gap-1" });
+      // Only admins may change roles, so the editor is pointless for anyone else.
+      const editBtn = btn("edit", () => openUserWizard(user), "ghost", true);
+      editBtn.disabled = !isAdmin();
+      group.append(
+        editBtn,
+        btn("reset password", () => openPasswordResetWizard(user.username), "ghost", true),
       );
-      roleSelect.className = "rounded border border-white/10 bg-[#161a26] px-2 py-0.5 text-xs text-neutral-200 cursor-pointer";
-      if (currentUserRole !== "admin") {
-        roleSelect.disabled = true;
-      }
-
-      // Reset password button
-      const resetPassBtn = button("Reset Password", "px-2 py-0.5 text-[11px]", () => {
-        openPasswordResetModal(u.username);
-      });
-
-      // Delete button
-      const deleteBtn = dangerButton("Delete", "px-2 py-0.5 text-[11px]", async () => {
-        if (!confirm(`Are you sure you want to permanently delete user account '${u.username}'?`)) {
-          return;
-        }
-        try {
-          await usersApi.delete(u.username);
-          showToast({ title: `User ${u.username} deleted`, tone: "ok" });
-          load();
-        } catch (err) {
-          showToast({ title: err instanceof Error ? err.message : String(err), tone: "error" });
-        }
-      });
-
-      if (u.username === currentUsername || currentUserRole !== "admin") {
+      const deleteBtn = btn("delete", () => void deleteUser(user), "ghost", true);
+      if (user.username === currentUsername || !isAdmin()) {
         deleteBtn.disabled = true;
       }
+      group.append(deleteBtn);
+      actionsCell.append(group);
 
-      actionsGroup.append(roleSelect, resetPassBtn, deleteBtn);
-      actionsCell.append(actionsGroup);
-
-      row.append(userCell, roleCell, createdCell, actionsCell);
-      tbody.append(row);
+      tbody.append(el("tr", {}, [nameCell, roleCell, createdCell, actionsCell]));
     }
 
     table.append(thead, tbody);
     tableContainer.append(table);
-  };
+  }
 
-  const openAddUserModal = () => {
-    const modal = openModal("Create New Account", "max-w-md");
+  function roleBadge(role: UserRole): HTMLElement {
+    const tone = role === "admin" ? "text-purple-300" : role === "operator" ? "text-emerald-300" : "text-neutral-300";
+    const label = ROLE_OPTIONS.find((option) => option.value === role)?.label ?? role;
+    const tag = el("span", {
+      class: `inline-flex items-center rounded border border-white/10 bg-white/5 px-2 py-0.5 text-[11px] font-semibold ${tone}`,
+      text: label,
+    });
+    return tag;
+  }
+
+  async function deleteUser(user: UserSummary): Promise<void> {
+    if (!window.confirm(`Are you sure you want to permanently delete user account '${user.username}'?`)) {
+      return;
+    }
+    try {
+      await usersApi.delete(user.username);
+      showToast({ title: `User ${user.username} deleted`, tone: "ok" });
+      await load();
+    } catch (err) {
+      showToast({ title: errorText(err), tone: "error" });
+    }
+  }
+
+  /** One editor per account: change the role, or open the password reset. */
+  function openUserWizard(user: UserSummary): void {
+    let role = user.role;
+    const failure = el("div", { class: "min-h-4 text-[11px] text-rose-400" });
+
+    wizard(
+      `Edit ${user.username}`,
+      [
+        {
+          title: "Role",
+          description:
+            "What this account is allowed to do. Admins manage everything; operators run containers and backups; viewers can only read.",
+          render: (host) => {
+            const picker = dropdown(
+              role,
+              ROLE_OPTIONS.map((option) => ({ value: option.value, label: option.label, hint: option.hint })),
+              (value) => { role = value as UserRole; },
+              "Choose a role…",
+            );
+            host.append(
+              field("Role", picker.root, "Changing this takes effect immediately."),
+              failure,
+              el("div", { class: "pt-1" }, [
+                btn("reset this user's password", () => openPasswordResetWizard(user.username), "ghost", true),
+              ]),
+            );
+          },
+          isValid: () => isAdmin(),
+        },
+      ],
+      async () => {
+        if (role === user.role) {
+          return;
+        }
+        try {
+          await usersApi.updateRole(user.username, role);
+          showToast({ title: `Role for ${user.username} updated to ${role}`, tone: "ok" });
+          await load();
+        } catch (err) {
+          failure.textContent = errorText(err);
+          throw err;
+        }
+      },
+    );
+  }
+
+  function openAddUserWizard(): void {
     let username = "";
     let password = "";
     let role: UserRole = "operator";
+    const failure = el("div", { class: "min-h-4 text-[11px] text-rose-400" });
 
-    const errorBanner = el("div", {
-      class: "hidden rounded border border-rose-500/40 bg-rose-500/10 p-2 text-xs text-rose-300",
-    });
-
-    const userInput = textInput("", (v) => {
-      username = v.trim();
-      errorBanner.classList.add("hidden");
-    }, { placeholder: "e.g. operator1" });
-    const passInput = textInput("", (v) => {
-      password = v;
-      errorBanner.classList.add("hidden");
-    }, { type: "password", placeholder: "Minimum 12 characters" });
-    const roleSelector = select(
-      role,
+    wizard(
+      "Create account",
       [
-        ["operator", "Operator (Can manage containers, views logs)"],
-        ["viewer", "Viewer (Read-only dashboard access)"],
-        ["admin", "Admin (Full control)"],
+        {
+          title: "Account",
+          description: "A username and a password. Usernames may use letters, numbers, hyphens and underscores.",
+          render: (host) => {
+            host.append(
+              field("Username", textInput("", (value) => { username = value.trim(); }, { placeholder: "e.g. operator1" }), "Allowed: alphanumeric, hyphens, and underscores."),
+              field("Password", textInput("", (value) => { password = value; }, { type: "password", placeholder: "Minimum 12 characters" }), "Must be at least 12 characters."),
+            );
+          },
+          isValid: () => username.length > 0 && password.length >= 12,
+        },
+        {
+          title: "Role",
+          description: "What this account is allowed to do. You can change this later.",
+          render: (host) => {
+            const picker = dropdown(
+              role,
+              ROLE_OPTIONS.map((option) => ({ value: option.value, label: option.label, hint: option.hint })),
+              (value) => { role = value as UserRole; },
+              "Choose a role…",
+            );
+            host.append(
+              field("Role", picker.root),
+              failure,
+            );
+          },
+        },
       ],
-      (v) => { role = v as UserRole; },
+      async () => {
+        try {
+          await usersApi.create({ username, password, role });
+          showToast({ title: `User '${username}' created successfully`, tone: "ok" });
+          await load();
+        } catch (err) {
+          failure.textContent = errorText(err);
+          throw err;
+        }
+      },
     );
+  }
 
-    const submitBtn = button("Create Account", "w-full py-1.5 text-xs font-semibold border-emerald-500/40 bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30", async () => {
-      errorBanner.classList.add("hidden");
-      if (!username) {
-        errorBanner.textContent = "Please enter a username (alphanumeric, hyphens, underscores)";
-        errorBanner.classList.remove("hidden");
-        showToast({ title: "Please enter a username", tone: "error" });
-        return;
-      }
-      if (!password || password.length < 12) {
-        errorBanner.textContent = "Password must be at least 12 characters long";
-        errorBanner.classList.remove("hidden");
-        showToast({ title: "Password must be at least 12 characters", tone: "error" });
-        return;
-      }
-      submitBtn.disabled = true;
-      try {
-        await usersApi.create({ username, password, role });
-        showToast({ title: `User '${username}' created successfully`, tone: "ok" });
-        modal.close();
-        load();
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        errorBanner.textContent = msg;
-        errorBanner.classList.remove("hidden");
-        showToast({ title: msg, tone: "error" });
-      } finally {
-        submitBtn.disabled = false;
-      }
-    });
-
-    modal.body.append(
-      errorBanner,
-      field("Username", userInput, "Allowed: alphanumeric, hyphens, and underscores"),
-      field("Password", passInput, "Must be at least 12 characters"),
-      field("Role", roleSelector),
-      submitBtn,
-    );
-  };
-
-  const openPasswordResetModal = (targetUser: string) => {
-    const modal = openModal(`Reset Password: ${targetUser}`, "max-w-md");
+  function openPasswordResetWizard(targetUser: string): void {
     let newPassword = "";
+    const failure = el("div", { class: "min-h-4 text-[11px] text-rose-400" });
 
-    const errorBanner = el("div", {
-      class: "hidden rounded border border-rose-500/40 bg-rose-500/10 p-2 text-xs text-rose-300",
-    });
-
-    const passInput = textInput("", (v) => {
-      newPassword = v;
-      errorBanner.classList.add("hidden");
-    }, { type: "password", placeholder: "Minimum 12 characters" });
-    const confirmBtn = button("Set New Password", "w-full py-1.5 text-xs font-semibold border-emerald-500/40 bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30", async () => {
-      errorBanner.classList.add("hidden");
-      if (!newPassword || newPassword.length < 12) {
-        errorBanner.textContent = "Password must be at least 12 characters long";
-        errorBanner.classList.remove("hidden");
-        showToast({ title: "Password must be at least 12 characters", tone: "error" });
-        return;
-      }
-      confirmBtn.disabled = true;
-      try {
-        await usersApi.setPassword(targetUser, newPassword);
-        showToast({ title: `Password updated for ${targetUser}`, tone: "ok" });
-        modal.close();
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        errorBanner.textContent = msg;
-        errorBanner.classList.remove("hidden");
-        showToast({ title: msg, tone: "error" });
-      } finally {
-        confirmBtn.disabled = false;
-      }
-    });
-
-    modal.body.append(
-      errorBanner,
-      field("New Password", passInput, "Must be at least 12 characters"),
-      confirmBtn,
+    wizard(
+      `Reset password: ${targetUser}`,
+      [
+        {
+          title: "New password",
+          description: "Choose a new password of at least 12 characters. The old one stops working immediately.",
+          render: (host) => {
+            host.append(
+              field("New password", textInput("", (value) => { newPassword = value; }, { type: "password", placeholder: "Minimum 12 characters" }), "Must be at least 12 characters."),
+              failure,
+            );
+          },
+          isValid: () => newPassword.length >= 12,
+        },
+      ],
+      async () => {
+        try {
+          await usersApi.setPassword(targetUser, newPassword);
+          showToast({ title: `Password updated for ${targetUser}`, tone: "ok" });
+        } catch (err) {
+          failure.textContent = errorText(err);
+          throw err;
+        }
+      },
     );
-  };
+  }
 
-  const load = async () => {
-    status.textContent = "Loading...";
+  async function load(): Promise<void> {
+    status.textContent = "Loading…";
     try {
       const sess = await authApi.session();
       if (sess.username) {
@@ -281,26 +288,31 @@ export function createUsersPage(): PageHandle {
       if (sess.role) {
         currentUserRole = sess.role;
       }
-      if (currentUserRole !== "admin") {
-        addUserBtn.disabled = true;
-      }
+      addUserBtn.disabled = !isAdmin();
 
-      const users = await usersApi.list();
-      renderUsers(users);
+      users = await usersApi.list();
+      renderUsers();
       status.textContent = `${users.length} account${users.length === 1 ? "" : "s"}`;
+      status.className = "page-head-sub tabular truncate text-neutral-500";
     } catch (err) {
       status.textContent = "Error loading users";
-      tableContainer.replaceChildren(emptyNote(err instanceof Error ? err.message : String(err)));
+      status.className = "page-head-sub tabular truncate text-rose-400";
+      tableContainer.replaceChildren(emptyNote(errorText(err)));
     }
-  };
-
-  reload.addEventListener("click", () => void load());
-  addUserBtn.addEventListener("click", openAddUserModal);
+  }
 
   void load();
 
-  return {
-    root,
-    onShow: () => void load(),
-  };
+  return { root, onShow: () => void load() };
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function roleCard(title: string, color: string, desc: string): HTMLElement {
+  return el("div", { class: "flex flex-col gap-1 rounded-lg border border-white/10 bg-white/5 p-3" }, [
+    el("div", { class: `text-xs font-semibold ${color}`, text: title }),
+    el("div", { class: "text-[11px] text-neutral-400", text: desc }),
+  ]);
 }

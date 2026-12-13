@@ -8,6 +8,9 @@
 const VIEW_W = 100;
 const VIEW_H = 28;
 
+/** The visible time span of the graph. */
+const WINDOW_MS = 60_000;
+
 export interface SparkOptions {
   /** Fixed upper bound (percentages); otherwise the window max is used. */
   max?: number;
@@ -20,10 +23,40 @@ interface Point {
 }
 
 export class Sparkline {
-  private readonly values: number[] = [];
+  /*
+   * The newest reading, and the value currently drawn for it.
+   *
+   * Samples arrive once a second, on a socket that is not perfectly regular.
+   * Drawing straight to each reading produces a staircase, and easing over a
+   * fixed window produces a freeze-then-jump whenever a sample is late. So the
+   * drawn head chases the real one continuously, with a time-constant that
+   * makes it converge in about one sample interval regardless of arrival times.
+   */
   private readonly svg: SVGSVGElement;
   private readonly line: SVGPathElement;
   private readonly area: SVGPathElement;
+
+  /*
+   * Samples are stored with the time they arrived.
+   *
+   * Plotting against the array index means every new reading shifts the entire
+   * curve one slot to the left in a single frame — a visible lurch once a
+   * second no amount of spline smoothing can hide. Plotting against wall-clock
+   * time instead lets the whole curve slide left continuously between samples,
+   * because the x of every point is recomputed each frame from the same fixed
+   * time window.
+   */
+  private readonly samples: { value: number; at: number }[] = [];
+  private rafId: number | null = null;
+
+  /** Largest reading in the buffer; the vertical scale, held steady per push. */
+  private get peak(): number {
+    let max = 0;
+    for (const sample of this.samples) {
+      if (sample.value > max) max = sample.value;
+    }
+    return max;
+  }
 
   constructor(
     private readonly capacity = 60,
@@ -79,41 +112,104 @@ export class Sparkline {
   }
 
   push(value: number): void {
-    this.values.push(Number.isFinite(value) ? value : 0);
-    if (this.values.length > this.capacity) {
-      this.values.shift();
+    const safe = Number.isFinite(value) ? value : 0;
+    const now = performance.now();
+    this.samples.push({ value: safe, at: now });
+    // Drop anything older than the visible window, plus one so the curve always
+    // reaches the left edge.
+    const cutoff = now - WINDOW_MS;
+    while (
+      this.samples.length > 1 &&
+      (this.samples[0].at < cutoff || this.samples.length > this.capacity)
+    ) {
+      this.samples.shift();
     }
-    this.draw();
+    this.startAnimation();
+  }
+
+  /**
+   * Redraw on every animation frame.
+   *
+   * The graph is not "animated" in the sense of easing toward a target; it is
+   * simply re-plotted against a moving time window, so the curve scrolls and
+   * the head advances at exactly the rate time passes. There is nothing to
+   * overshoot, stall or snap back.
+   */
+  private startAnimation(): void {
+    if (this.rafId !== null) {
+      return;
+    }
+    const tick = (now: number): void => {
+      this.draw(now);
+      this.rafId = requestAnimationFrame(tick);
+    };
+    this.rafId = requestAnimationFrame(tick);
+  }
+
+  /** Stop the easing loop; call when the element goes away. */
+  dispose(): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
   }
 
   /** Replace the whole series at once, for a range fetched from the server. */
   set(values: number[]): void {
-    this.values.length = 0;
-    for (const value of values.slice(-this.capacity)) {
-      this.values.push(Number.isFinite(value) ? value : 0);
-    }
-    this.draw();
+    this.dispose();
+    this.samples.length = 0;
+    const now = performance.now();
+    const step = WINDOW_MS / Math.max(1, values.length - 1);
+    values.slice(-this.capacity).forEach((value, index) => {
+      this.samples.push({
+        value: Number.isFinite(value) ? value : 0,
+        at: now - WINDOW_MS + index * step,
+      });
+    });
+    this.draw(now);
   }
 
   /** Drop the series, e.g. when returning to the live view. */
   clear(): void {
-    this.values.length = 0;
+    this.dispose();
+    this.samples.length = 0;
     this.line.removeAttribute("d");
     this.area.removeAttribute("d");
   }
 
-  private draw(): void {
-    const count = this.values.length;
+  private draw(now: number): void {
+    const count = this.samples.length;
     if (count === 0) {
       return;
     }
 
-    const max = this.options.max ?? Math.max(1, ...this.values);
-    const stepX = count > 1 ? VIEW_W / (count - 1) : 0;
-    const points: Point[] = this.values.map((value, index) => ({
-      x: count > 1 ? index * stepX : VIEW_W / 2,
-      y: VIEW_H - Math.min(1, Math.max(0, value / max)) * VIEW_H,
+    // The visible window is the last WINDOW_MS, ending at `now`. Every point's x
+    // is derived from its timestamp against that window, so the curve slides
+    // left smoothly and continuously instead of stepping per sample.
+    // Before there is a full window of history, the left edge tracks the oldest
+    // sample and the newest sits at the right, so the curve grows in from the
+    // left. Once history fills the window, the left edge is pinned to
+    // `now - WINDOW_MS` and the whole curve scrolls.
+    const oldestAt = this.samples[0].at;
+    const newestAt = this.samples[count - 1].at;
+    const full = newestAt - oldestAt >= WINDOW_MS;
+    const start = full ? now - WINDOW_MS : oldestAt;
+    const span = full ? WINDOW_MS : Math.max(1, newestAt - oldestAt);
+
+    // A fixed scale per push, not per frame: recomputing the max from the
+    // animating values rescaled the whole graph vertically every frame, which
+    // read as vertical shimmer.
+    const max = this.options.max ?? Math.max(1, this.peak);
+    const points: Point[] = this.samples.map((sample) => ({
+      x: Math.max(0, Math.min(VIEW_W, ((sample.at - start) / span) * VIEW_W)),
+      y: VIEW_H - Math.min(1, Math.max(0, sample.value / max)) * VIEW_H,
     }));
+
+    // Nothing to draw before the curve reaches the right edge; the head would
+    // sit pinned to the border otherwise.
+    if (points.length === 0) {
+      return;
+    }
 
     const curve = smoothPath(points);
     this.line.setAttribute("d", curve);

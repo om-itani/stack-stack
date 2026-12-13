@@ -14,7 +14,6 @@ import { authApi } from "./api";
 import { createActivity } from "./activity";
 import type { Activity } from "./activity";
 import { createAlertsPage } from "./pages/alerts";
-import { createAppsPage } from "./pages/apps";
 import { createDeveloperPage } from "./pages/developer";
 import { createBackupsPage } from "./pages/backups";
 import { createContainersPage } from "./pages/containers";
@@ -255,19 +254,17 @@ function startShell(): void {
 <div class="flex h-screen bg-neutral-950">
   <aside data-ref="sidebar" class="flex w-56 shrink-0 flex-col border-r border-neutral-800 bg-neutral-900 transition-[width] duration-200 ease-out">
     <div data-ref="sidehead" class="flex h-[42px] items-center gap-2 border-b border-neutral-800 px-3">
-      <div class="flex min-w-0 items-center gap-2.5">
-        <span data-ref="brand" class="min-w-0 truncate text-[11px] font-semibold uppercase tracking-[0.18em] text-neutral-100">stack<span class="text-emerald-400">·</span>stack</span>
-      </div>
-      <button data-ref="collapse" type="button" class="ml-auto shrink-0 rounded-md border border-neutral-800 px-1.5 py-0.5 text-[10px] text-neutral-500 transition-colors duration-150 hover:border-neutral-700 hover:text-neutral-200" title="Collapse sidebar">&laquo;</button>
+      <span data-ref="brand" class="min-w-0 flex-1 truncate text-[11px] font-semibold uppercase tracking-[0.18em] text-neutral-100">stack<span class="text-emerald-400">·</span>stack</span>
+      <button data-ref="collapse" type="button" class="side-toggle" title="Collapse sidebar" aria-label="Collapse sidebar">
+        <svg data-ref="collapse-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="size-4"><path d="m15 18-6-6 6-6"/></svg>
+      </button>
     </div>
     <nav data-ref="nav" class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-1.5 py-3"></nav>
   </aside>
   <div class="flex min-w-0 flex-1 flex-col">
     <header class="z-20 flex h-[42px] items-center gap-x-3 border-b border-neutral-800 bg-neutral-900 px-4">
-      <span data-ref="page" class="text-[13px] font-semibold text-neutral-50">—</span>
-      <span data-ref="host" class="label-micro hidden sm:inline">—</span>
+      <span data-ref="host" class="text-[12px] font-semibold text-neutral-200">—</span>
       <span data-ref="uptime" class="tabular hidden text-[11px] text-neutral-500 md:inline">up —</span>
-      <span data-ref="load" class="tabular hidden text-[11px] text-neutral-500 lg:inline">load —</span>
       <span data-ref="actions" class="ml-auto flex shrink-0 items-center gap-3">
         <span data-ref="clock" class="tabular hidden text-[11px] text-neutral-500 sm:inline"></span>
         <span data-ref="version" class="hidden text-[11px] text-neutral-600 md:inline"></span>
@@ -288,10 +285,8 @@ function startShell(): void {
   telemetry = tl;
 
   const ref = <T extends Element>(name: string): T => must<T>(`[data-ref="${name}"]`, app);
-  const pageEl = ref<HTMLElement>("page");
   const hostEl = ref<HTMLElement>("host");
   const uptimeEl = ref<HTMLElement>("uptime");
-  const loadEl = ref<HTMLElement>("load");
   const versionEl = ref<HTMLElement>("version");
   const dotEl = ref<HTMLElement>("dot");
   const linkEl = ref<HTMLElement>("link");
@@ -304,6 +299,7 @@ function startShell(): void {
   const brandEl = ref<HTMLElement>("brand");
   const headEl = ref<HTMLElement>("sidehead");
   const collapseEl = ref<HTMLButtonElement>("collapse");
+  const collapseIconEl = ref<SVGElement>("collapse-icon");
 
   // A wall clock in the global header, the way an OS menu bar has one.
   const clockEl = ref<HTMLElement>("clock");
@@ -347,7 +343,6 @@ function startShell(): void {
   const pages: PageDef[] = [
     { id: "system", label: "System", group: "Overview", icon: ICONS.system, color: "text-sky-400", badgeBg: "", badgeBorder: "", create: () => createSystemPage(tl) },
     { id: "containers", label: "Containers", group: "Compute", icon: ICONS.containers, color: "text-blue-400", badgeBg: "", badgeBorder: "", create: () => createContainersPage() },
-    { id: "apps", label: "App Store", group: "Compute", icon: ICONS.apps, color: "text-amber-400", badgeBg: "", badgeBorder: "", create: () => createAppsPage() },
     { id: "virtualization", label: "Virtualization", group: "Compute", icon: ICONS.virtualization, color: "text-violet-400", badgeBg: "", badgeBorder: "", create: () => createVirtualizationPage() },
     { id: "files", label: "Files", group: "Storage", icon: ICONS.files, color: "text-yellow-400", badgeBg: "", badgeBorder: "", create: () => createFilesPage() },
     { id: "storage", label: "Storage", group: "Storage", icon: ICONS.storage, color: "text-teal-400", badgeBg: "", badgeBorder: "", create: () => createStoragePage() },
@@ -426,13 +421,12 @@ function startShell(): void {
       node.classList.toggle("size-4", !collapsed);
       node.classList.toggle("size-[18px]", collapsed);
     }
-    brandEl.textContent = collapsed ? "s·s" : "stack-stack";
-    brandEl.classList.toggle("tracking-[0.18em]", !collapsed);
-    brandEl.classList.toggle("tracking-[0.02em]", collapsed);
-    collapseEl.textContent = collapsed ? "»" : "«";
+    // The wordmark is removed rather than abbreviated: "s·s" was unreadable,
+    // and a closed rail should show icons only.
+    brandEl.style.display = collapsed ? "none" : "";
+    collapseIconEl.style.transform = collapsed ? "rotate(180deg)" : "";
     collapseEl.title = collapsed ? "Expand sidebar" : "Collapse sidebar";
-    collapseEl.classList.toggle("ml-auto", !collapsed);
-    collapseEl.classList.toggle("mx-auto", collapsed);
+    collapseEl.setAttribute("aria-label", collapseEl.title);
     headEl.classList.toggle("justify-center", collapsed);
   };
   collapseEl.addEventListener("click", () => {
@@ -482,9 +476,9 @@ function startShell(): void {
       const isActive = navId === resolved;
       navButton.className = `${isActive ? NAV_ACTIVE : NAV_IDLE}${collapsed ? "justify-center px-0" : ""}`;
     }
-    // The header names where you are; the wordmark stays in the rail.
+    // The page names itself in its own header; the top bar only carries the
+    // machine identity. Showing the page name in both places read as a bug.
     const activeDef = pages.find((page) => page.id === resolved);
-    pageEl.textContent = activeDef?.label ?? "—";
     document.title = activeDef ? `${activeDef.label} · stack-stack` : "stack-stack";
 
     const target = `#/${resolved}`;
@@ -514,7 +508,6 @@ function startShell(): void {
     document.title = `${snapshot.hostname} · stack-stack`;
     hostEl.textContent = snapshot.hostname;
     uptimeEl.textContent = `up ${uptime(snapshot.uptime_s)}`;
-    loadEl.textContent = `load ${snapshot.load.map((value) => value.toFixed(2)).join(" ")}`;
   }
 
   // The connection is a status reading, so it is a lamp — one of the only three

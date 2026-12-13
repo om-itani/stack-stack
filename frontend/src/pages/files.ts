@@ -17,7 +17,7 @@
 import { filesApi } from "../api";
 import type { FileEntry, FilesState } from "../api";
 import { showToast } from "../toast";
-import { bytes, el } from "../ui";
+import { bytes, el, pageHead } from "../ui";
 
 export interface PageHandle {
   root: HTMLElement;
@@ -329,7 +329,7 @@ export function createFilesPage(): PageHandle {
   // Command Bar & Address Bar UI Nodes
   // -------------------------------------------------------------------------
   const commandBar = el("div", {
-    class: "flex h-11 shrink-0 items-center gap-1.5 border-b border-white/10 bg-[#0f1219]/90 px-3 backdrop-blur-md",
+    class: "flex flex-wrap items-center gap-1.5 border-b border-white/10 bg-[#0f1219]/90 px-3 py-1.5 backdrop-blur-md",
   });
   const addressBarRow = el("div", {
     class: "flex h-10 shrink-0 items-center gap-2 border-b border-white/5 bg-[#0d1017]/90 px-3",
@@ -347,7 +347,12 @@ export function createFilesPage(): PageHandle {
   });
   const statusLine = el("span", { class: "tabular text-[11px] text-neutral-400" });
 
-  root.append(commandBar, addressBarRow, progressTrack, mainWorkspace);
+  // One page head; the command bar keeps the browsing actions and the live
+  // filter, and the address bar stays its own row beneath it.
+  const commandBarHead = pageHead("Files", "");
+  commandBarHead.sub.append(statusLine);
+
+  root.append(commandBarHead.root, commandBar, addressBarRow, progressTrack, mainWorkspace);
   mainWorkspace.append(sidebar, centerContent, detailsPane);
   centerContent.append(tableHost, uploadInput);
 
@@ -404,27 +409,25 @@ export function createFilesPage(): PageHandle {
   }
 
   function toolBtn(icon: string, label: string, onClick: () => void, opts: { title?: string; active?: boolean; disabled?: boolean; primary?: boolean } = {}): HTMLElement {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = `flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
-      opts.primary
-        ? "bg-emerald-600 text-white hover:bg-emerald-500"
-        : opts.active
-          ? "bg-white/10 text-white"
-          : "text-neutral-300 hover:bg-white/[0.06] hover:text-white"
-    } ${opts.disabled ? "opacity-40 cursor-not-allowed" : "cursor-pointer"}`;
-    if (opts.title ?? label) btn.title = (opts.title ?? label)!;
-    btn.disabled = !!opts.disabled;
+    const node = document.createElement("button");
+    node.type = "button";
+    // House button weight: one primary, plain secondaries, and `btn-ghost` for
+    // an inactive toggle so the active state reads as a quiet selection.
+    node.className = ["btn", opts.primary ? "btn-primary" : opts.active ? "" : "btn-ghost"]
+      .filter(Boolean)
+      .join(" ");
+    if (opts.title ?? label) node.title = (opts.title ?? label)!;
+    node.disabled = !!opts.disabled;
     const iconSpan = el("span", { class: "size-4 flex items-center justify-center shrink-0", html: icon });
-    btn.append(iconSpan);
+    node.append(iconSpan);
     if (label) {
-      btn.append(el("span", { text: label }));
+      node.append(el("span", { text: label }));
     }
-    btn.addEventListener("click", (e) => {
+    node.addEventListener("click", (e) => {
       e.stopPropagation();
       if (!opts.disabled) onClick();
     });
-    return btn;
+    return node;
   }
 
   function renderCommandBar(): void {
@@ -515,11 +518,8 @@ export function createFilesPage(): PageHandle {
       });
       searchWrap.append(clearBtn);
     }
+    searchWrap.classList.add("ml-auto");
     commandBar.append(searchWrap);
-
-    // Right-aligned status
-    const statusWrap = el("div", { class: "ml-auto flex items-center gap-3 shrink-0" }, [statusLine]);
-    commandBar.append(statusWrap);
   }
 
   function renderStatusLine(): void {
@@ -885,7 +885,9 @@ export function createFilesPage(): PageHandle {
   // Table / List View
   // -------------------------------------------------------------------------
   function renderTable(entries: FileEntry[]): void {
-    const table = el("table", { class: "w-full text-left text-xs border-collapse" });
+    // `dtable` supplies the house row rules and hover; the custom classes that
+    // used to live here duplicated it with browser defaults.
+    const table = el("table", { class: "dtable" });
 
     // Table Header
     const allSelected = entries.length > 0 && entries.every((e) => selected.has(e.path));

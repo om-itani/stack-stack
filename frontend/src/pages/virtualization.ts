@@ -17,17 +17,14 @@ import { showToast } from "../toast";
 import type {
   ActionReport,
   ApiFailure,
-  BindMount,
   CpuModel,
   CtConfig,
-  CtPreview,
   GuestImage,
   GuestStatus,
   HostCapabilities,
   Problem,
   VirtState,
   VmConfig,
-  VmPreview,
 } from "../api";
 // xterm is loaded only when a console is opened, keeping it out of the initial
 // bundle.
@@ -88,23 +85,11 @@ function addressHint(): string {
   return `${lanAddressPrefix() ?? "192.168.?.?"}.50/24`;
 }
 
-/** The address/gateway/DNS rows only apply to a static guest. */
-function staticOnly(dependent: HTMLElement[], mode: string): void {
-  const show = mode === "static";
-  for (const node of dependent) {
-    node.style.display = show ? "" : "none";
-  }
-}
 
 type Tab = { id: string; label: string; build: () => HTMLElement };
 
 const REFRESH_MS = 5000;
 
-const IP_MODE_OPTIONS: [string, string][] = [
-  ["dhcp", "dhcp"],
-  ["static", "static"],
-  ["none", "none (isolated)"],
-];
 
 const STATE_STYLES: Record<string, string> = {
   running: "text-emerald-400",
@@ -121,15 +106,8 @@ export function createVirtualizationPage(): PageHandle {
   const root = el("div", { class: "flex min-h-0 flex-col gap-3 p-3" });
 
   let state: VirtState | null = null;
-  let vmDraft: VmConfig = blankVm();
-  let ctDraft: CtConfig = blankCt();
   let activeTab = "guests";
   let busy = false;
-  let vmPreview: VmPreview | null = null;
-  let ctPreview: CtPreview | null = null;
-  let previewFile = 0;
-  let vmFilter = "";
-  let ctFilter = "";
 
   const heading = el("span", { class: "text-neutral-300", text: "virtualization" });
   const statusLine = el("span", { class: "tabular truncate text-[11px] text-neutral-500" });
@@ -152,9 +130,6 @@ export function createVirtualizationPage(): PageHandle {
     // Named in caps and kept near the front: this is where custom OS images and
     // the download cache live, and it is easy to miss in a long tab strip.
     { id: "images", label: "Images", build: buildImages },
-    { id: "new-vm", label: "new vm", build: buildNewVm },
-    { id: "new-ct", label: "new container", build: buildNewCt },
-    { id: "preview", label: "preview", build: buildPreview },
     { id: "host", label: "host", build: buildHost },
   ];
 
@@ -204,6 +179,21 @@ export function createVirtualizationPage(): PageHandle {
       "border-emerald-600/60 bg-emerald-500/10 font-medium text-emerald-300 hover:border-emerald-500",
     );
     urlBtn.addEventListener("click", openAddUrl);
+    // Upload straight from this computer. The file input is what actually opens
+    // the OS file picker; the button is just a styled front for it.
+    const fileInput = el("input", { type: "file", class: "hidden" }) as HTMLInputElement;
+    fileInput.accept = ".iso,.img,.qcow2,.raw,.vmdk,.vhdx";
+    const uploadBtn = button(
+      "Upload from this computer",
+      "border-emerald-600 bg-emerald-500/20 font-semibold text-emerald-300 hover:border-emerald-500 hover:bg-emerald-500/30",
+    );
+    uploadBtn.addEventListener("click", () => fileInput.click());
+    fileInput.addEventListener("change", () => {
+      const file = fileInput.files?.[0];
+      if (file) void uploadImage(file, host);
+      fileInput.value = "";
+    });
+
     const pathBtn = button(
       "Import from Server Path",
       "border-white/20 bg-white/5 font-medium text-neutral-100",
@@ -213,15 +203,80 @@ export function createVirtualizationPage(): PageHandle {
     refreshBtn.addEventListener("click", () => void refreshImages(host));
     actions.append(
       el("span", { class: "panel-title text-[10px]", text: "download cache" }),
+      uploadBtn,
       urlBtn,
       pathBtn,
       el("span", { class: "ml-auto" }),
       refreshBtn,
+      fileInput,
     );
+
+    // The whole cache panel is a drop target: dropping an image anywhere on it
+    // uploads, which is what people try first.
+    const drop = el("div", {
+      class:
+        "pointer-events-none fixed inset-0 z-40 hidden items-center justify-center bg-black/70 text-sm font-medium text-neutral-200",
+      text: "Drop the image to upload it",
+    });
+    let dragDepth = 0;
+    const showDrop = (on: boolean): void => {
+      drop.classList.toggle("hidden", !on);
+      drop.classList.toggle("flex", on);
+    };
+    for (const event of ["dragenter", "dragover"] as const) {
+      host.addEventListener(event, (ev) => {
+        ev.preventDefault();
+        if (event === "dragenter") dragDepth += 1;
+        showDrop(true);
+      });
+    }
+    host.addEventListener("dragleave", () => {
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) showDrop(false);
+    });
+    host.addEventListener("drop", (ev) => {
+      ev.preventDefault();
+      dragDepth = 0;
+      showDrop(false);
+      const file = ev.dataTransfer?.files?.[0];
+      if (file) void uploadImage(file, host);
+    });
+    document.body.append(drop);
 
     layout.append(intro, actions, host);
     void refreshImages(host);
     return layout;
+  }
+
+  /**
+   * Stream one image up with a progress readout.
+   *
+   * Images are hundreds of megabytes, so a silent spinner looks broken. The
+   * upload is one request per file; the server validates with qemu-img before
+   * the file enters the cache, so a wrong file is rejected rather than listed.
+   */
+  async function uploadImage(file: File, host: HTMLElement): Promise<void> {
+    const banner = el("div", {
+      class: "flex items-center gap-2 rounded-md border border-emerald-500/30 bg-emerald-950/30 px-3 py-2 text-[11.5px] text-emerald-200",
+    });
+    const label = el("span", { text: `Uploading ${file.name}…` });
+    const bar = el("div", { class: "h-1 flex-1 overflow-hidden rounded-full bg-black/40" });
+    const fillEl = el("div", { class: "h-full w-0 rounded-full bg-emerald-400 transition-[width] duration-150" });
+    bar.append(fillEl);
+    banner.append(label, bar);
+    host.before(banner);
+    try {
+      await imagesApi.upload(file, (pct) => {
+        fillEl.style.width = pct + "%";
+        label.textContent = `Uploading ${file.name} — ${pct}%`;
+      });
+      banner.remove();
+      showToast({ tone: "ok", title: "Image uploaded", message: `${file.name} is ready to use` });
+      await refreshImages(host);
+    } catch (err) {
+      banner.remove();
+      showToast({ tone: "error", title: "Upload failed", message: errorText(err) });
+    }
   }
 
   async function refreshImages(host: HTMLElement): Promise<void> {
@@ -458,7 +513,6 @@ export function createVirtualizationPage(): PageHandle {
     }
   }
 
-  const rerender = () => renderTabs();
 
   // --- Proxmox-Style Creation Wizards ------------------------------------
 
@@ -1455,525 +1509,20 @@ export function createVirtualizationPage(): PageHandle {
 
   // --- tab: new VM -------------------------------------------------------
 
-  function buildNewVm(): HTMLElement {
-    const layout = el("div", { class: "grid gap-4 xl:grid-cols-2" });
-    const vm = vmDraft;
 
-    const wizardBanner = el("div", {
-      class: "col-span-full flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-lg border border-emerald-500/30 bg-emerald-950/20 text-neutral-200",
-    });
-    wizardBanner.append(
-      el("div", { class: "flex flex-col" }, [
-        el("span", { class: "font-semibold text-emerald-300 text-sm", text: "Proxmox-Style Step-by-Step Creation Wizard" }),
-        el("span", { class: "text-xs text-neutral-400 mt-0.5", text: "Guided step-by-step setup for node, cloud image catalog, vCPUs, SSD TRIM discard, and cloud-init." }),
-      ]),
-      button(
-        "Launch Creation Wizard Modal",
-        "border-emerald-600 bg-emerald-500/25 font-semibold text-emerald-300 hover:bg-emerald-500/35 px-4 py-1.5 shadow-sm text-xs",
-        () => openVmWizard(),
-      ),
-    );
-    layout.append(wizardBanner);
 
-    layout.append(vmImagePicker());
-
-    const form = el("section", { class: "panel" });
-    form.append(sectionTitle("virtual machine"));
-    const grid = el("div", { class: "grid grid-cols-2 gap-2 p-3 xl:grid-cols-4" });
-    const bridges = bridgeOptions();
-
-    grid.append(
-       field("id", textInput(vm.id, (value) => { vm.id = value; }, { autocomplete: "off", placeholder: "(auto)" })),
-       field("hostname", textInput(vm.cloud_init.hostname, (value) => { vm.cloud_init.hostname = value; }, { autocomplete: "off" })),
-       field("image / iso path", textInput(vm.image ?? "", (value) => { vm.image = value.trim() === "" ? null : value; }, { autocomplete: "off" })),
-      field("bridge", select(vm.bridge, bridges, (value) => { vm.bridge = value; })),
-      field("vCPUs", numberInput(vm.vcpus, (value) => { vm.vcpus = value; }, { min: 1, max: 256 })),
-      field("memory MiB", numberInput(vm.memory_mb, (value) => { vm.memory_mb = value; }, { min: 128 })),
-      field("disk GiB", numberInput(vm.disk_gb, (value) => { vm.disk_gb = value; }, { min: 1 })),
-      field("VNC port", numberInput(vm.vnc_port ?? 0, (value) => { vm.vnc_port = value > 0 ? value : null; }, { min: 0, max: 5999 })),
-      field(
-        "machine",
-        select(vm.machine, [["q35", "q35 (modern)"], ["pc", "pc (legacy)"]], (value) => {
-          vm.machine = value as VmConfig["machine"];
-        }),
-      ),
-      field(
-        "firmware",
-        select(vm.firmware, [["bios", "BIOS"], ["uefi", "UEFI"]], (value) => {
-          vm.firmware = value as VmConfig["firmware"];
-        }),
-      ),
-      field(
-        "cpu model",
-        select(vm.cpu_model, [["host", "host (fastest)"], ["max", "max"], ["qemu64", "qemu64"]], (value) => {
-          vm.cpu_model = value as VmConfig["cpu_model"];
-        }),
-      ),
-      field(
-        "disk format",
-        select(vm.disk_format, [["qcow2", "qcow2"], ["raw", "raw"]], (value) => {
-          vm.disk_format = value as VmConfig["disk_format"];
-        }),
-      ),
-    );
-
-    const toggles = el("div", { class: "col-span-full flex flex-wrap gap-4" }, [
-      checkbox(
-        vm.hugepages,
-        (value) => { vm.hugepages = value; },
-        "hugepages",
-        !state?.host.hugepages_2m_free,
-      ),
-      checkbox(vm.discard, (value) => { vm.discard = value; }, "TRIM/discard"),
-      checkbox(vm.multiqueue, (value) => { vm.multiqueue = value; }, "multiqueue net"),
-      checkbox(vm.vnc_enabled, (value) => { vm.vnc_enabled = value; }, "VNC"),
-      checkbox(vm.guest_agent, (value) => { vm.guest_agent = value; }, "guest agent"),
-      checkbox(vm.autostart, (value) => { vm.autostart = value; }, "autostart"),
-    ]);
-    grid.append(toggles);
-    form.append(grid);
-
-    // Cloud-init.
-    form.append(sectionTitle("provisioning (cloud-init)"));
-    const ci = vm.cloud_init;
-    const ciGrid = el("div", { class: "grid grid-cols-2 gap-2 p-3 xl:grid-cols-4" });
-    const vmAddressField = field(
-      "address (cidr)",
-      nullableText(ci.address, (value) => { ci.address = value; }, { placeholder: addressHint(), autocomplete: "off" }),
-    );
-    const vmGatewayField = field("gateway", textInput(ci.gateway, (value) => { ci.gateway = value; }, { autocomplete: "off" }));
-    const vmDnsField = field("DNS servers", listInput(ci.dns, (values) => { ci.dns = values; }, { autocomplete: "off" }));
-    const vmStaticFields = [vmAddressField, vmGatewayField, vmDnsField];
-    const vmIpField = field(
-      "IP mode",
-      select(ci.ip_mode, IP_MODE_OPTIONS, (value) => {
-        ci.ip_mode = value as CloudInitIpMode;
-        staticOnly(vmStaticFields, ci.ip_mode);
-      }),
-    );
-    staticOnly(vmStaticFields, ci.ip_mode);
-    ciGrid.append(
-      el("div", { class: "col-span-full" }, [
-        checkbox(ci.enabled, (value) => { ci.enabled = value; }, "enable cloud-init seed"),
-      ]),
-       field("username", textInput(ci.username, (value) => { ci.username = value; }, { autocomplete: "off" })),
-       field("password", textInput(ci.password, (value) => { ci.password = value; }, { type: "password", autocomplete: "new-password" })),
-      vmIpField,
-      // Address, gateway and DNS only make sense for a static guest; they are
-      // hidden until the operator picks `static`, and the placeholder is derived
-      // from this host's own subnet so it never suggests the wrong network.
-      vmAddressField,
-      vmGatewayField,
-      vmDnsField,
-      field("SSH keys", listInput(ci.ssh_keys, (values) => { ci.ssh_keys = values; }, { placeholder: "ssh-ed25519 AAAA…" })),
-    );
-    form.append(ciGrid);
-
-    const actions = el("div", { class: "flex flex-wrap gap-2 border-t border-white/5 px-3 py-2" });
-    actions.append(
-      button("create vm", "text-emerald-400 hover:border-emerald-500", () => {
-        void run(async () => {
-          const report = await virtApi.createVm(cloneVm(vm));
-          if (report.id) vmDraft.id = report.id;
-          return report;
-        }, `creating ${vm.cloud_init.hostname || "vm"}`);
-      }),
-      button("preview", "", () => void previewVm()),
-      button("reset", "", () => {
-        vmDraft = blankVm();
-        vmPreview = null;
-        rerender();
-      }),
-    );
-    form.append(actions);
-    layout.append(form);
-
-    return layout;
-  }
-
-  function vmImagePicker(): HTMLElement {
-    const section = el("section", { class: "panel" });
-    section.append(sectionTitle("image catalog"));
-    const grid = el("div", { class: "grid max-h-[60vh] grid-cols-1 gap-2 overflow-auto px-3 pb-3 lg:grid-cols-2" });
-    const updateGrid = () => {
-      grid.replaceChildren();
-      const images = vmImages();
-      if (images.length === 0) {
-        grid.append(emptyNote("no matching images"));
-      }
-      for (const image of images) {
-        grid.append(imageCard(image, vmDraft.image === image.id, () => {
-          applyVmImage(image);
-        }));
-      }
-    };
-    updateGrid();
-
-    const bar = el("div", { class: "flex flex-wrap items-center gap-2 px-3 py-2" });
-    bar.append(
-      textInput(vmFilter, (value) => {
-        vmFilter = value;
-        updateGrid();
-      }, { placeholder: "search images…", class: "w-48", autocomplete: "off" }),
-    );
-    section.append(bar, grid);
-    return section;
-  }
-
-  function applyVmImage(image: GuestImage): void {
-    vmDraft.image = image.id;
-    if (!vmDraft.cloud_init.password && image.default_user) {
-      vmDraft.cloud_init.username = image.default_user;
-    }
-    if (image.min_disk_gb > vmDraft.disk_gb) {
-      vmDraft.disk_gb = image.min_disk_gb;
-    }
-    if (image.min_memory_mb > vmDraft.memory_mb) {
-      vmDraft.memory_mb = image.min_memory_mb;
-    }
-    if (image.arch) {
-      vmDraft.arch = image.arch;
-    }
-    if (image.format === "iso") {
-      vmDraft.cloud_init.enabled = false;
-    }
-    rerender();
-  }
 
   // --- tab: new CT -------------------------------------------------------
 
-  function buildNewCt(): HTMLElement {
-    const layout = el("div", { class: "grid gap-4 xl:grid-cols-2" });
-    const ct = ctDraft;
 
-    const wizardBanner = el("div", {
-      class: "col-span-full flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-lg border border-sky-500/30 bg-sky-950/20 text-neutral-200",
-    });
-    wizardBanner.append(
-      el("div", { class: "flex flex-col" }, [
-        el("span", { class: "font-semibold text-sky-300 text-sm", text: "Proxmox-Style Step-by-Step Container Wizard" }),
-        el("span", { class: "text-xs text-neutral-400 mt-0.5", text: "Guided step-by-step setup for container hostname, templates, mounts, and network." }),
-      ]),
-      button(
-        "Launch Container Wizard Modal",
-        "border-sky-600 bg-sky-500/25 font-semibold text-sky-300 hover:bg-sky-500/35 px-4 py-1.5 shadow-sm text-xs",
-        () => openCtWizard(),
-      ),
-    );
-    layout.append(wizardBanner);
 
-    layout.append(ctTemplatePicker());
 
-    const form = el("section", { class: "panel" });
-    form.append(sectionTitle("lxc container"));
-    const grid = el("div", { class: "grid grid-cols-2 gap-2 p-3 xl:grid-cols-4" });
-    const bridges = bridgeOptions();
 
-    const ctAddressField = field(
-      "address (cidr)",
-      nullableText(ct.address, (value) => { ct.address = value; }, { placeholder: addressHint(), autocomplete: "off" }),
-    );
-    const ctGatewayField = field("gateway", textInput(ct.gateway, (value) => { ct.gateway = value; }, { autocomplete: "off" }));
-    const ctDnsField = field("DNS servers", listInput(ct.dns, (values) => { ct.dns = values; }, { autocomplete: "off" }));
-    const ctStaticFields = [ctAddressField, ctGatewayField, ctDnsField];
-    const ctIpField = field(
-      "IP mode",
-      select(ct.ip_mode, IP_MODE_OPTIONS, (value) => {
-        ct.ip_mode = value as CloudInitIpMode;
-        staticOnly(ctStaticFields, ct.ip_mode);
-      }),
-    );
-    staticOnly(ctStaticFields, ct.ip_mode);
-
-    grid.append(
-       field("id", textInput(ct.id, (value) => { ct.id = value; }, { autocomplete: "off", placeholder: "(auto)" })),
-       field("hostname", textInput(ct.hostname, (value) => { ct.hostname = value; }, { autocomplete: "off" })),
-       field("template", textInput(ct.template, (value) => { ct.template = value; }, { autocomplete: "off" })),
-      field("bridge", select(ct.bridge, bridges, (value) => { ct.bridge = value; })),
-      field("cores", numberInput(ct.cores, (value) => { ct.cores = value; }, { min: 0, max: 256 })),
-      field("memory MiB", numberInput(ct.memory_mb, (value) => { ct.memory_mb = value; }, { min: 32 })),
-      field("swap MiB", numberInput(ct.swap_mb, (value) => { ct.swap_mb = value; }, { min: 0 })),
-      field("rootfs GiB", numberInput(ct.rootfs_gb, (value) => { ct.rootfs_gb = value; }, { min: 1 })),
-      ctIpField,
-      // Same rule as the VM form: the address rows only apply to a static guest.
-      ctAddressField,
-      ctGatewayField,
-      ctDnsField,
-       field("root password", textInput(ct.password, (value) => { ct.password = value; }, { type: "password", autocomplete: "new-password" })),
-      field("SSH keys", listInput(ct.ssh_keys, (values) => { ct.ssh_keys = values; }, { placeholder: "ssh-ed25519 AAAA…" })),
-    );
-
-    const toggles = el("div", { class: "col-span-full flex flex-wrap gap-4" }, [
-      checkbox(ct.unprivileged, (value) => { ct.unprivileged = value; }, "unprivileged"),
-      checkbox(ct.nesting, (value) => { ct.nesting = value; }, "nesting"),
-      checkbox(ct.autostart, (value) => { ct.autostart = value; }, "autostart"),
-    ]);
-    grid.append(toggles);
-    form.append(grid);
-
-    // Bind mounts.
-    form.append(sectionTitle("bind mounts"));
-    const bindBox = el("div", { class: "flex flex-col gap-1 p-3" });
-    ct.binds.forEach((bind, index) => {
-      bindBox.append(bindRow(bind, index));
-    });
-    bindBox.append(
-      button("add mount", "", () => {
-        ct.binds.push({ source: "", target: "", readonly: false });
-        rerender();
-      }),
-    );
-    form.append(bindBox);
-
-    const actions = el("div", { class: "flex flex-wrap gap-2 border-t border-white/5 px-3 py-2" });
-    actions.append(
-      button("create container", "text-emerald-400 hover:border-emerald-500", () => {
-        void run(async () => {
-          const report = await virtApi.createCt(cloneCt(ct));
-          if (report.id) ctDraft.id = report.id;
-          return report;
-        }, `creating ${ct.hostname || "container"}`);
-      }),
-      button("preview", "", () => void previewCt()),
-      button("reset", "", () => {
-        ctDraft = blankCt();
-        ctPreview = null;
-        rerender();
-      }),
-    );
-    form.append(actions);
-    layout.append(form);
-
-    return layout;
-  }
-
-  function bindRow(bind: BindMount, index: number): HTMLElement {
-    const row = el("div", { class: "flex flex-wrap items-center gap-2 text-[11px]" });
-    row.append(
-      textInput(bind.source, (value) => { bind.source = value; }, { placeholder: "/srv/data" }),
-      el("span", { class: "text-neutral-600", text: "→" }),
-      textInput(bind.target, (value) => { bind.target = value; }, { placeholder: "/mnt/data" }),
-      checkbox(bind.readonly, (value) => { bind.readonly = value; }, "ro"),
-      button("remove", "text-rose-400", () => {
-        ctDraft.binds.splice(index, 1);
-        rerender();
-      }),
-    );
-    return row;
-  }
-
-  function ctTemplatePicker(): HTMLElement {
-    const section = el("section", { class: "panel" });
-    section.append(sectionTitle("container templates"));
-    const grid = el("div", { class: "grid max-h-[60vh] grid-cols-1 gap-2 overflow-auto px-3 pb-3 lg:grid-cols-2" });
-    const updateGrid = () => {
-      grid.replaceChildren();
-      const templates = lxcTemplates();
-      if (templates.length === 0) {
-        grid.append(emptyNote("no matching templates"));
-      }
-      for (const image of templates) {
-        grid.append(imageCard(image, ctDraft.template === image.id, () => {
-          applyCtTemplate(image);
-        }));
-      }
-    };
-    updateGrid();
-
-    const bar = el("div", { class: "flex flex-wrap items-center gap-2 px-3 py-2" });
-    bar.append(
-      textInput(ctFilter, (value) => {
-        ctFilter = value;
-        updateGrid();
-      }, { placeholder: "search templates…", class: "w-48", autocomplete: "off" }),
-    );
-    section.append(bar, grid);
-    return section;
-  }
-
-  function applyCtTemplate(image: GuestImage): void {
-    ctDraft.template = image.id;
-    if (image.min_disk_gb > ctDraft.rootfs_gb) {
-      ctDraft.rootfs_gb = image.min_disk_gb;
-    }
-    if (image.min_memory_mb > ctDraft.memory_mb) {
-      ctDraft.memory_mb = image.min_memory_mb;
-    }
-    rerender();
-  }
-
-  function imageCard(image: GuestImage, selected: boolean, onPick: () => void): HTMLElement {
-    const card = el("button", {
-      type: "button",
-      class: `group flex flex-col items-start gap-1 border px-2 py-1.5 text-left transition-colors ${
-        selected
-          ? "border-emerald-600 bg-emerald-950/30"
-          : "border-white/5 hover:border-neutral-500"
-      }`,
-    });
-    const top = el("div", { class: "flex w-full items-baseline gap-2" });
-    top.append(
- el("span", { text: image.icon || "", title: "image icon" }),
-      el("span", { class: "font-semibold text-neutral-200", text: image.name }),
-      el("span", { class: "tabular ml-auto text-[10px] text-neutral-600", text: image.category }),
-    );
-    // A rolling release cannot be checksum-pinned, so it is badged as unverified
-    // rather than failing the download with a checksum it can never match.
-    if (image.verified === false) {
-      top.append(
-        el("span", {
-          class:
-            "rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 text-[9px] font-medium uppercase tracking-wide text-amber-400 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100",
-          text: "⚠",
-          title: "Unverified image: no pinned checksum",
-        }),
-      );
-    }
-    card.append(
-      top,
-      el("span", { class: "text-[10px] text-neutral-500", text: image.description }),
-      el("span", {
-        class: "tabular text-[10px] text-neutral-600",
-        text: [
-          image.arch,
-          image.format ?? image.lxc_release ?? "",
-          image.min_memory_mb ? `≥${image.min_memory_mb}MiB` : "",
-          image.cached ? "cached" : "",
-        ]
-          .filter(Boolean)
-          .join(" · "),
-      }),
-    );
-    card.addEventListener("click", onPick);
-    return card;
-  }
 
   // --- tab: preview ------------------------------------------------------
 
-  function buildPreview(): HTMLElement {
-    const section = el("section", { class: "panel" });
-    section.append(sectionTitle("generated configuration"));
 
-    const files: string[] = [];
-    if (vmPreview) {
-      files.push(vmPreview.qemu, vmPreview.user_data ?? "", vmPreview.meta_data ?? "", vmPreview.network_config ?? "");
-    } else if (ctPreview) {
-      files.push(ctPreview.lxc, ctPreview.resolv_conf ?? "");
-    }
 
-    if (files.length === 0) {
-      section.append(
-        el("div", {
-          class: "px-3 py-2 text-neutral-600",
-          text: "# enter a hostname to preview before generating configuration",
-        }),
-      );
-      return section;
-    }
-
-    const labels = vmPreview
-      ? ["qemu", "user-data", "meta-data", "network-config"]
-      : ["lxc config", "resolv.conf"];
-    const bar = el("div", { class: "flex flex-wrap gap-1 px-3 py-2" });
-    labels.forEach((label, index) => {
-      if (files[index]) {
-        bar.append(
-          button(label, index === previewFile ? "border-emerald-600 text-emerald-400" : "", () => {
-            previewFile = index;
-            rerender();
-          }),
-        );
-      }
-    });
-    section.append(bar);
-    section.append(
-      el("pre", {
-        class:
-          "mt-1 max-h-[60vh] overflow-auto border-t border-white/5 bg-black/40 p-3 text-[11px] leading-relaxed text-neutral-400",
-        text: files[previewFile] ?? "",
-      }),
-    );
-
-    if (vmPreview && vmPreview.uuid) {
-      section.append(
-        el("div", {
-          class: "tabular px-3 py-2 text-[10px] text-neutral-600",
-          text: `uuid ${vmPreview.uuid}${vmPreview.vnc ? ` · vnc ${vmPreview.vnc}` : ""}`,
-        }),
-      );
-    }
-    return section;
-  }
-
-  async function previewVm(): Promise<void> {
-    if (busy) {
-      return;
-    }
-    busy = true;
-    if (!vmDraft.cloud_init.hostname.trim()) {
-      setStatus("enter a hostname to preview", "error");
-      vmPreview = {
-        qemu: "# enter a hostname to preview",
-        uuid: "",
-        vnc: null,
-        user_data: null,
-        meta_data: null,
-        network_config: null,
-      };
-      ctPreview = null;
-      previewFile = 0;
-      busy = false;
-      activeTab = "preview";
-      renderTabs();
-      return;
-    }
-    setStatus("rendering…", "muted");
-    try {
-      vmPreview = await virtApi.previewVm(cloneVm(vmDraft));
-      ctPreview = null;
-      previewFile = 0;
-      activeTab = "preview";
-      setStatus("preview ready", "ok");
-    } catch (err) {
-      setStatus(errorText(err), "error");
-    } finally {
-      busy = false;
-      renderTabs();
-    }
-  }
-
-  async function previewCt(): Promise<void> {
-    if (busy) {
-      return;
-    }
-    busy = true;
-    if (!ctDraft.hostname.trim()) {
-      setStatus("enter a hostname to preview", "error");
-      ctPreview = {
-        lxc: "# enter a hostname to preview",
-        resolv_conf: null,
-      };
-      vmPreview = null;
-      previewFile = 0;
-      busy = false;
-      activeTab = "preview";
-      renderTabs();
-      return;
-    }
-    setStatus("rendering…", "muted");
-    try {
-      ctPreview = await virtApi.previewCt(cloneCt(ctDraft));
-      vmPreview = null;
-      previewFile = 0;
-      activeTab = "preview";
-      setStatus("preview ready", "ok");
-    } catch (err) {
-      setStatus(errorText(err), "error");
-    } finally {
-      busy = false;
-      renderTabs();
-    }
-  }
 
   // --- tab: host ---------------------------------------------------------
 
@@ -2031,28 +1580,8 @@ export function createVirtualizationPage(): PageHandle {
 
   // --- helpers -----------------------------------------------------------
 
-  function vmImages(): GuestImage[] {
-    const query = vmFilter.trim().toLowerCase();
-    return (state?.catalog ?? [])
-      .filter((image) => image.kind === "vm")
-      .filter((image) => matches(image, query));
-  }
 
-  function lxcTemplates(): GuestImage[] {
-    const query = ctFilter.trim().toLowerCase();
-    return (state?.catalog ?? [])
-      .filter((image) => image.kind === "lxc")
-      .filter((image) => matches(image, query));
-  }
 
-  function matches(image: GuestImage, query: string): boolean {
-    if (!query) {
-      return true;
-    }
-    const haystack =
-      `${image.name} ${image.id} ${image.category} ${image.description} ${image.tags.join(" ")}`.toLowerCase();
-    return haystack.includes(query);
-  }
 
   function bridgeOptions(): [string, string][] {
     const bridges = state?.host.bridges ?? ["br0", "user"];
@@ -2098,21 +1627,6 @@ function sectionTitle(text: string): HTMLElement {
     class: "panel-title border-b border-white/5 px-3 py-1.5 text-[10px]",
     text,
   });
-}
-
-function nullableText(
-  value: string | null,
-  onChange: (value: string | null) => void,
-  options: { placeholder?: string; autocomplete?: string } = {},
-): HTMLInputElement {
-  return textInput(
-    value ?? "",
-    (raw) => {
-      const trimmed = raw.trim();
-      onChange(trimmed === "" ? null : raw);
-    },
-    { autocomplete: "off", ...options },
-  );
 }
 
 /** Deep copies so the request body can never alias the live draft. */

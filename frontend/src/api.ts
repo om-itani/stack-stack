@@ -2035,6 +2035,43 @@ export const imagesApi = {
     request<{ ok: boolean }>(`/api/virt/images/${encodeURIComponent(name)}`, {
       method: "DELETE",
     }),
+  /**
+   * Upload an image file from this computer.
+   *
+   * Uses XMLHttpRequest rather than fetch so upload progress is observable —
+   * images are hundreds of megabytes and a silent bar looks broken.
+   */
+  upload: (file: File, onProgress?: (pct: number) => void) =>
+    new Promise<{ name: string; path: string; size_bytes: number }>((resolve, reject) => {
+      const form = new FormData();
+      form.append("file", file, file.name);
+      const request = new XMLHttpRequest();
+      request.open("POST", "/api/virt/images/upload");
+      request.upload.addEventListener("progress", (event) => {
+        if (event.lengthComputable && onProgress) {
+          onProgress(Math.round((event.loaded / event.total) * 100));
+        }
+      });
+      request.addEventListener("load", () => {
+        if (request.status >= 200 && request.status < 300) {
+          try {
+            resolve(JSON.parse(request.responseText));
+          } catch {
+            reject(new Error("the server returned an unreadable response"));
+          }
+        } else {
+          let message = `upload failed (${request.status})`;
+          try {
+            message = JSON.parse(request.responseText).message ?? message;
+          } catch {
+            /* keep the status message */
+          }
+          reject(new Error(message));
+        }
+      });
+      request.addEventListener("error", () => reject(new Error("network error during upload")));
+      request.send(form);
+    }),
 };
 
 // ---------------------------------------------------------------------------
@@ -2302,4 +2339,58 @@ export const servicesApi = {
     ),
   create: (data: CreateServiceRequest) =>
     jsonRequest<{ ok: boolean; message: string }>("/api/system/services", "POST", data),
+};
+
+// ---------------------------------------------------------------------------
+// Outbound VPN
+// ---------------------------------------------------------------------------
+
+export interface VpnProviderField {
+  env: string;
+  label: string;
+  secret_hint: string;
+  secret: boolean;
+}
+
+export interface VpnProvider {
+  id: string;
+  name: string;
+  service: string;
+  vpn_type: string;
+  fields: VpnProviderField[];
+  countries: boolean;
+}
+
+export interface VpnCandidate {
+  name: string;
+  running: boolean;
+  ports: number[];
+}
+
+export interface VpnOutboundConfig {
+  enabled: boolean;
+  provider: string;
+  countries: string[];
+  routed: string[];
+}
+
+export interface VpnOutboundState {
+  config: VpnOutboundConfig;
+  problems: { field: string; message: string }[];
+  providers: VpnProvider[];
+  candidates: VpnCandidate[];
+  compose: string;
+  limitations: string[];
+}
+
+export interface VpnSecretStatus {
+  name: string;
+  present: boolean;
+}
+
+export const vpnOutboundApi = {
+  state: () => request<VpnOutboundState>("/api/vpn/outbound"),
+  save: (config: VpnOutboundConfig) =>
+    jsonRequest<{ ok: boolean }>("/api/vpn/outbound/config", "POST", { config }),
+  credentials: () => request<VpnSecretStatus[]>("/api/vpn/outbound/credentials"),
 };
