@@ -12,7 +12,7 @@
  */
 
 import { api, hubApi, secretsApi, stacksApi } from "../api";
-import type { App, Container, HubRepo, StackInfo } from "../api";
+import type { App, Container, StackInfo } from "../api";
 import { HARDENING_FRAGMENT, composeForImage, serviceName, takeStackDraft } from "../stackdraft";
 // xterm is by far the largest dependency; it is imported on demand so it stays
 // out of the initial bundle (see `openTerminal`/`openLogs`below).
@@ -347,9 +347,14 @@ export function createContainersPage(): PageHandle {
             };
             host.append(
               option(
-                "An app",
-                "Browse 89 ready-made apps with their storage and ports already configured, or search Docker Hub for anything else.",
+                "A ready-made app",
+                "89 apps with their storage and ports already configured. Installing one is a single click.",
                 () => openCatalogModal(),
+              ),
+              option(
+                "Search Docker Hub",
+                "Find any image by name. You choose the service name, port and storage afterwards.",
+                () => openHubSearchModal(),
               ),
               option(
                 "My own compose file",
@@ -372,159 +377,97 @@ export function createContainersPage(): PageHandle {
    * a background job on the server, so the list refreshes when it reports back
    * rather than blocking the dialog.
    */
-  function openCatalogModal(searchText = ""): void {
-    const modal = openModal("Apps", "max-w-3xl");
+  /**
+   * Browse the curated catalog — one-click apps, nothing else.
+   *
+   * These entries carry a complete compose file: correct image, volumes, ports
+   * and restart policy. That is why they install in one click, and why they are
+   * a separate screen from Docker Hub, where a result is only an image name.
+   */
+  function openCatalogModal(): void {
+    const modal = openModal("Ready-made apps", "max-w-2xl");
     modal.body.className = "flex flex-col gap-3";
 
-    let query = "";
     let catalog: App[] = [];
-    let hubResults: HubRepo[] | null = null;
+    let query = "";
 
-    const search = textInput(searchText, (value) => {
-      query = value;
-      void refresh();
-    }, { type: "search", placeholder: "Search 89 apps, or anything on Docker Hub…" });
+    const search = textInput("", (value) => {
+      query = value.trim().toLowerCase();
+      paint();
+    }, { type: "search", placeholder: "Search the catalog by name or category…" });
 
     const status = el("span", { class: "tabular text-[11px] text-neutral-500" });
-    const hubStatus = el("span", { class: "tabular text-[10.5px] text-amber-400" });
-    const results = el("div", { class: "flex max-h-[60vh] flex-col gap-1 overflow-y-auto" });
+    const results = el("div", { class: "flex max-h-[62vh] flex-col gap-1 overflow-y-auto" });
 
-    /**
-     * A sequence number, not a busy flag.
-     *
-     * Typing fires one refresh per keystroke. A flag would drop the newer
-     * search; no flag at all lets a slow Docker Hub reply land after a faster
-     * later one and show results for a query the user has already changed. Each
-     * run takes a ticket, and only the newest ticket is allowed to paint.
-     */
-    let searchSeq = 0;
-
-    async function refresh(): Promise<void> {
-      const ticket = ++searchSeq;
-      status.textContent = query ? "searching…" : "";
-
-      const needle = query.trim().toLowerCase();
-      const matches = catalog.filter(
+    function matches(): App[] {
+      if (!query) return catalog;
+      return catalog.filter(
         (app) =>
-          !needle ||
-          app.name.toLowerCase().includes(needle) ||
-          app.description.toLowerCase().includes(needle) ||
-          app.tags.some((tag) => tag.toLowerCase().includes(needle)),
+          app.name.toLowerCase().includes(query) ||
+          app.description.toLowerCase().includes(query) ||
+          app.category.toLowerCase().includes(query) ||
+          app.tags.some((tag) => tag.toLowerCase().includes(query)),
       );
-
-      // Catalog results paint first so typing feels immediate, then Docker Hub
-      // augments them. Querying Hub on every keystroke would be wasteful, so it
-      // is debounced below; showing it *only* when the catalog missed made it
-      // invisible — a search that matched the catalog never revealed that Hub
-      // was available at all.
-      hubResults = null;
-      paint(matches);
-
-      if (needle) {
-        try {
-          const found = await hubApi.search(query.trim());
-          if (ticket !== searchSeq) return; // a newer search won
-          hubResults = found.available ? found.results : null;
-          if (!found.available) {
-            hubStatus.textContent = "Docker Hub is unavailable on this host";
-          }
-        } catch {
-          if (ticket !== searchSeq) return;
-          hubResults = null;
-        }
-      }
-
-      if (ticket !== searchSeq) return;
-
-      paint(matches);
     }
 
-    function paint(matches: App[]): void {
+    function paint(): void {
+      const shown = matches();
       results.replaceChildren();
-      hubStatus.textContent = "";
-
-      const hubCount = hubResults?.length ?? 0;
       status.textContent = query
-        ? matches.length + " in the catalog" + (hubResults ? ` · ${hubCount} on Docker Hub` : "")
-        : matches.length + " apps";
+        ? `${shown.length} of ${catalog.length} apps`
+        : `${catalog.length} apps ready to install`;
 
-      // Empty with no query means the catalog has not arrived; say so rather
-      // than showing a blank panel that reads as broken.
-      if (!query && matches.length === 0) {
+      if (catalog.length === 0) {
         results.append(emptyNote("Loading the app catalog…"));
         return;
       }
-
-      if (query && matches.length === 0) {
+      if (shown.length === 0) {
         results.append(
-          el("p", {
-            class: "px-1 pb-1 text-[11.5px] text-neutral-500",
-            text: "No catalog app matches that. Docker Hub results appear below.",
+          emptyNote(`No catalog app matches "${query}". Try the Docker Hub search instead.`),
+        );
+        return;
+      }
+
+      for (const app of shown) {
+        results.append(
+          rowLine({
+            name: app.name,
+            sub: app.description || app.category,
+            tags: [
+              badge(app.category, "muted"),
+              app.installed ? badge("installed", "ok") : badge("not installed", "muted"),
+            ],
+            actions: [
+              btn(app.installed ? "reinstall" : "install", () => {
+                void installApp(app, status);
+              }, app.installed ? "default" : "primary", true),
+              ...(app.installed
+                ? [
+                    btn("remove", () => {
+                      void confirmDialog({
+                        title: "Remove app",
+                        message: `"${app.name}" and its containers are stopped and removed. Volumes it created are deleted too, so data kept inside the container is lost.`,
+                        confirmLabel: "Remove app",
+                        danger: true,
+                      }).then((ok) => {
+                        if (ok) void uninstallApp(app, status);
+                      });
+                    }, "danger", true),
+                  ]
+                : []),
+            ],
           }),
         );
-      }
-
-      for (const app of matches) {
-        const line = rowLine({
-          name: app.name,
-          sub: app.description || app.category,
-          tags: [
-            app.installed ? badge("installed", "ok") : badge("not installed", "muted"),
-            ...(app.web_port ? [badge("port " + app.web_port, "muted")] : []),
-          ],
-          actions: [
-            btn(app.installed ? "reinstall" : "install", () => {
-              void installApp(app, status);
-            }, "default", true),
-            ...(app.installed
-              ? [btn("remove", () => {
-                  if (window.confirm("Remove " + app.name + "? Its containers are stopped and removed.")) {
-                    void uninstallApp(app, status);
-                  }
-                }, "danger", true)]
-              : []),
-          ],
-        });
-        results.append(line);
-      }
-
-      // Docker Hub results sit underneath the catalog ones, labelled, so both
-      // sources are visible at once instead of one hiding the other.
-      if (hubResults && hubResults.length > 0) {
-        results.append(
-          el("div", {
-            class: "mt-2 flex items-baseline gap-2 border-t border-white/5 pt-2",
-          }, [
-            el("span", { class: "label-micro", text: "Docker Hub" }),
-            el("span", { class: "text-[10.5px] text-neutral-600", text: "images you configure yourself" }),
-            el("span", { class: "ml-auto" }, [hubStatus]),
-          ]),
-        );
-        for (const repo of hubResults) {
-          results.append(
-            rowLine({
-              name: repo.name,
-              sub: repo.description || "no description",
-              tags: [badge(repo.is_official ? "official" : "community", repo.is_official ? "ok" : "muted")],
-              actions: [
-                btn("add", () => {
-                  modal.close();
-                  openImageSetup(repo.name);
-                }, "default", true),
-              ],
-            }),
-          );
-        }
       }
     }
 
     async function installApp(app: App, note: HTMLElement): Promise<void> {
-      note.textContent = "installing " + app.name + "…";
+      note.textContent = `installing ${app.name}…`;
       try {
         await api.install(app.id);
-        note.textContent = app.name + " install queued";
+        note.textContent = `${app.name} install queued`;
         await loadCatalog();
-        void refresh();
+        paint();
         void load();
       } catch (err) {
         note.textContent = errorText(err);
@@ -532,11 +475,11 @@ export function createContainersPage(): PageHandle {
     }
 
     async function uninstallApp(app: App, note: HTMLElement): Promise<void> {
-      note.textContent = "removing " + app.name + "…";
+      note.textContent = `removing ${app.name}…`;
       try {
         await api.uninstall(app.id);
         await loadCatalog();
-        void refresh();
+        paint();
         void load();
       } catch (err) {
         note.textContent = errorText(err);
@@ -552,7 +495,107 @@ export function createContainersPage(): PageHandle {
     }
 
     modal.body.append(search, status, results);
-    void loadCatalog().then(() => refresh());
+    void loadCatalog().then(paint);
+  }
+
+  /**
+   * Search Docker Hub for an image.
+   *
+   * Starts empty on purpose: Hub has millions of images and no curated set, so a
+   * default list would be noise. The prompt explains what this screen does and
+   * offers examples. Picking a result leads to the setup form, because a Hub
+   * result is only an image name.
+   */
+  function openHubSearchModal(): void {
+    const modal = openModal("Search Docker Hub", "max-w-2xl");
+    modal.body.className = "flex flex-col gap-3";
+
+    let query = "";
+    let seq = 0;
+
+    const search = textInput("", (value) => {
+      query = value.trim();
+      void run();
+    }, { type: "search", placeholder: "Image name, e.g. traefik or nextcloud…" });
+
+    const results = el("div", {
+      class: "flex min-h-[16rem] max-h-[54vh] flex-col gap-1 overflow-y-auto",
+    });
+
+    const intro = el("div", {
+      class: "flex flex-col items-center justify-center gap-3 py-10 text-center",
+    });
+    intro.append(
+      el("div", { class: "text-2xl", text: "🔍" }),
+      el("div", {
+        class: "text-[13.5px] font-semibold text-neutral-200",
+        text: "Search for an app on Docker Hub",
+      }),
+      el("p", {
+        class: "max-w-sm text-[11.5px] leading-relaxed text-neutral-500",
+        text: "Millions of images live on Docker Hub. Type a name above and pick one — you will be asked for a service name, port and storage before it is added.",
+      }),
+      el(
+        "div",
+        { class: "flex flex-wrap justify-center gap-1.5 pt-1" },
+        ["traefik", "nextcloud", "vaultwarden", "postgres", "redis"].map((example) =>
+          btn(example, () => {
+            search.value = example;
+            query = example;
+            void run();
+          }, "ghost", true),
+        ),
+      ),
+    );
+
+    async function run(): Promise<void> {
+      const ticket = ++seq;
+      results.replaceChildren();
+
+      if (!query) {
+        results.append(intro);
+        return;
+      }
+
+      results.append(emptyNote("searching Docker Hub…"));
+      try {
+        const found = await hubApi.search(query);
+        if (ticket !== seq) return;
+        results.replaceChildren();
+        if (!found.available) {
+          results.append(emptyNote("Docker Hub search is unavailable on this host."));
+          return;
+        }
+        if (found.results.length === 0) {
+          results.append(emptyNote(`Nothing on Docker Hub matches "${query}".`));
+          return;
+        }
+        for (const repo of found.results) {
+          results.append(
+            rowLine({
+              name: repo.name,
+              sub: repo.description || "no description",
+              tags: [
+                badge(repo.is_official ? "official" : "community", repo.is_official ? "ok" : "muted"),
+              ],
+              actions: [
+                btn("add", () => {
+                  modal.close();
+                  openImageSetup(repo.name);
+                }, "primary", true),
+              ],
+            }),
+          );
+        }
+      } catch (err) {
+        if (ticket !== seq) return;
+        results.replaceChildren(emptyNote(errorText(err)));
+      }
+    }
+
+    results.append(intro);
+    modal.body.append(search, results);
+    search.focus();
   }
 
   /**
