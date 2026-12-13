@@ -39,6 +39,7 @@ import {
   listInput,
   numberInput,
   collapsible,
+  confirmDialog,
   dataTable,
   dropdown,
   openModal,
@@ -214,7 +215,14 @@ export function createNetworkPage(): PageHandle {
     if (!dirty) {
       return;
     }
-    if (!window.confirm("Discard unsaved changes and reload the saved configuration?")) {
+    const discard = await confirmDialog({
+      title: "Discard changes",
+      message:
+        "Unsaved edits will be thrown away and the configuration reloaded from disk.",
+      confirmLabel: "Discard changes",
+      danger: true,
+    });
+    if (!discard) {
       return;
     }
     await load(true);
@@ -299,7 +307,13 @@ export function createNetworkPage(): PageHandle {
     if (!draft || busy) {
       return;
     }
-    if (!window.confirm("Apply this configuration to the system now?")) {
+    const proceed = await confirmDialog({
+      title: "Apply configuration",
+      message:
+        "These settings are written to the system and the affected services restarted. If a firewall rule cuts off your own access, a window appears below to confirm the change.",
+      confirmLabel: "Apply now",
+    });
+    if (!proceed) {
       return;
     }
     busy = true;
@@ -2592,12 +2606,13 @@ export function createNetworkPage(): PageHandle {
     if (tunnel.enabled || tunnel.tunnel_id) {
       headerActions.append(
         button("remove tunnel", "text-[10px] text-rose-400 hover:text-rose-300 hover:border-rose-500/30", () => {
-          if (window.confirm("Disconnect and remove this Cloudflare Tunnel? This will disable cloudflared and clear the tunnel ID.")) {
+          void askConfirm("Remove tunnel", "Disconnect and remove this Cloudflare Tunnel? This will disable cloudflared and clear the tunnel ID.", true).then((confirmed) => {
+  if (!confirmed) return;
             tunnel.enabled = false;
             tunnel.tunnel_id = "";
             markDirty();
             rerender();
-          }
+          });
         }),
       );
     }
@@ -2699,12 +2714,13 @@ export function createNetworkPage(): PageHandle {
             ]),
           ]),
           button("Disconnect", "text-rose-400 hover:text-rose-300 text-xs border-rose-500/20 hover:bg-rose-500/10 px-2 py-1", () => {
-            if (window.confirm("Disconnect and clear this tunnel configuration?")) {
+            void askConfirm("Clear tunnel configuration", "Disconnect and clear this tunnel configuration?", true).then((confirmed) => {
+  if (!confirmed) return;
               tunnel.enabled = false;
               tunnel.tunnel_id = "";
               markDirty();
               rerender();
-            }
+            });
           }),
         ])
       : null;
@@ -2762,11 +2778,12 @@ export function createNetworkPage(): PageHandle {
     if (tunnel.ingress.length > 0) {
       ingHeaderActions.append(
         button("Clear All", "text-rose-400 hover:text-rose-300 text-[11px] px-2 py-1 hover:border-rose-500/30", () => {
-          if (window.confirm("Remove all public tunnel hostnames?")) {
+          void askConfirm("Remove all hostnames", "Remove all public tunnel hostnames?", true).then((confirmed) => {
+  if (!confirmed) return;
             tunnel.ingress = [];
             markDirty();
             rerender();
-          }
+          });
         }),
       );
     }
@@ -2816,11 +2833,12 @@ export function createNetworkPage(): PageHandle {
           el("td", { class: "py-2 px-3 text-right font-sans" }, [
             button("Edit", "mr-1 text-xs text-neutral-300 hover:text-white px-2 py-0.5", () => openTunnelIngressModal(row, idx)),
             button("Delete", "text-xs text-rose-400 hover:text-rose-300 px-2 py-0.5", () => {
-              if (window.confirm(`Delete public hostname '${row.hostname}'?`)) {
+              void askConfirm("Delete public hostname", `Delete public hostname '${row.hostname}'?`, true).then((confirmed) => {
+  if (!confirmed) return;
                 tunnel.ingress.splice(idx, 1);
                 markDirty();
                 rerender();
-              }
+              });
             }),
           ]),
         );
@@ -3123,7 +3141,13 @@ export function createNetworkPage(): PageHandle {
     if (busy) {
       return;
     }
-    if (!window.confirm(`Delete certificate ${name}?`)) {
+    const confirmed = await confirmDialog({
+      title: "Delete certificate",
+      message: `The certificate "${name}" is removed. Any route using it stops serving HTTPS until another is installed.`,
+      confirmLabel: "Delete certificate",
+      danger: true,
+    });
+    if (!confirmed) {
       return;
     }
     busy = true;
@@ -3292,6 +3316,11 @@ function sectionTitle(text: string): HTMLElement {
     class: "panel-title border-b border-white/5 px-3.5 py-2",
     text,
   });
+}
+
+/** Ask in the app's own dialog; returns the promise a click handler awaits. */
+function askConfirm(title: string, message: string, danger: boolean): Promise<boolean> {
+  return confirmDialog({ title, message, confirmLabel: danger ? "Delete" : "Continue", danger });
 }
 
 function errorText(err: unknown): string {
