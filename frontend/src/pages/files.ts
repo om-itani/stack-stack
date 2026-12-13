@@ -17,7 +17,7 @@
 import { filesApi } from "../api";
 import type { FileEntry, FilesState } from "../api";
 import { showToast } from "../toast";
-import { bytes, confirmDialog, el, pageHead } from "../ui";
+import { bytes, btn, confirmDialog, el, openModal, pageHead, textInput } from "../ui";
 
 export interface PageHandle {
   root: HTMLElement;
@@ -74,12 +74,10 @@ const ICONS = {
   fileArchive: `<svg class="size-4 shrink-0 text-rose-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>`,
   fileGeneric: `<svg class="size-4 shrink-0 text-neutral-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`,
   drive: `<svg class="size-4 shrink-0 text-emerald-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" x2="2" y1="12" y2="12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" x2="6.01" y1="16" y2="16"/><line x1="10" x2="10.01" y1="16" y2="16"/></svg>`,
-  shortcut: `<svg class="size-4 shrink-0 text-blue-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 14 20 9 15 4"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/></svg>`,
   up: `<svg class="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>`,
   refresh: `<svg class="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>`,
   upload: `<svg class="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>`,
   download: `<svg class="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>`,
-  plus: `<svg class="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" x2="12" y1="5" y2="19"/><line x1="5" x2="19" y1="12" y2="12"/></svg>`,
   grid: `<svg class="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg>`,
   list: `<svg class="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" x2="21" y1="6" y2="6"/><line x1="8" x2="21" y1="12" y2="12"/><line x1="8" x2="21" y1="18" y2="18"/><line x1="3" x2="3.01" y1="6" y2="6"/><line x1="3" x2="3.01" y1="12" y2="12"/><line x1="3" x2="3.01" y1="18" y2="18"/></svg>`,
   search: `<svg class="size-3.5 shrink-0 text-neutral-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" x2="16.65" y1="21" y2="16.65"/></svg>`,
@@ -88,7 +86,6 @@ const ICONS = {
   edit: `<svg class="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`,
   trash: `<svg class="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>`,
   chevronRight: `<svg class="size-3 shrink-0 text-neutral-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>`,
-  chevronDown: `<svg class="size-3 shrink-0 text-neutral-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`,
   more: `<svg class="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>`,
   back: `<svg class="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>`,
   forward: `<svg class="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>`,
@@ -148,7 +145,9 @@ function getFileTypeDescription(entry: FileEntry): string {
 }
 
 export function createFilesPage(): PageHandle {
-  const root = el("div", { class: "flex h-full flex-col bg-[#0b0d13] text-neutral-200 select-none overflow-hidden" });
+  const root = el("div", {
+    class: "flex h-full min-h-0 flex-col gap-3 p-3 text-neutral-200 select-none overflow-hidden",
+  });
 
   let state: FilesState | null = null;
   let current = "";
@@ -328,41 +327,53 @@ export function createFilesPage(): PageHandle {
   // -------------------------------------------------------------------------
   // Command Bar & Address Bar UI Nodes
   // -------------------------------------------------------------------------
-  const commandBar = el("div", {
-    class: "flex flex-wrap items-center gap-1.5 border-b border-white/10 bg-[#0f1219]/90 px-3 py-1.5 backdrop-blur-md",
-  });
   const addressBarRow = el("div", {
-    class: "flex h-10 shrink-0 items-center gap-2 border-b border-white/5 bg-[#0d1017]/90 px-3",
+    class: "flex h-9 shrink-0 items-center gap-2 border-t border-neutral-800 px-1.5",
   });
-  const mainWorkspace = el("div", { class: "flex min-h-0 flex-1 overflow-hidden" });
+  const mainWorkspace = el("div", {
+    class: "flex min-h-0 flex-1 overflow-hidden rounded-[7px] border border-neutral-800",
+  });
   const sidebar = el("aside", {
-    class: "flex w-56 shrink-0 flex-col gap-4 overflow-y-auto border-r border-white/5 bg-[#0d1017]/40 p-3 text-xs",
+    class:
+      "flex w-52 shrink-0 flex-col gap-4 overflow-y-auto border-r border-neutral-800 bg-neutral-900/40 p-3 text-xs",
   });
   const centerContent = el("div", {
-    class: "relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#0b0d13]",
+    class: "relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-neutral-950",
   });
   const tableHost = el("div", { class: "min-h-0 flex-1 overflow-auto" });
   const detailsPane = el("aside", {
-    class: "hidden w-80 shrink-0 flex-col gap-4 overflow-y-auto border-l border-white/5 bg-[#0d1017]/70 p-4 text-xs",
+    class:
+      "hidden w-80 shrink-0 flex-col gap-4 overflow-y-auto border-l border-neutral-800 bg-neutral-900/50 p-4 text-xs",
   });
-  const statusLine = el("span", { class: "tabular text-[11px] text-neutral-400" });
+  const statusLine = el("span", { class: "tabular text-[11px] text-neutral-500" });
 
-  // One page head; the command bar keeps the browsing actions and the live
-  // filter, and the address bar stays its own row beneath it.
+  // The page header carries the title, the state line, and every browsing
+  // action; the bar beneath it is navigation only. Three stacked toolbars is
+  // what made this page feel unlike the rest of the app.
   const commandBarHead = pageHead("Files", "");
   commandBarHead.sub.append(statusLine);
 
-  root.append(commandBarHead.root, commandBar, addressBarRow, progressTrack, mainWorkspace);
+  // The toolbar and the path bar are one control surface: same border, same
+  // surface, split by a single rule. As two free-floating strips they read as
+  // two separate products stacked on top of each other.
+  const toolStrip = el("div", {
+    class: "flex shrink-0 flex-col overflow-hidden rounded-[7px] border border-neutral-800 bg-neutral-900/40",
+  });
+  const commandBar = el("div", { class: "flex flex-wrap items-center gap-1.5 px-2 py-1.5" });
+  toolStrip.append(commandBar, addressBarRow);
+
+  root.append(commandBarHead.root, toolStrip, progressTrack, mainWorkspace);
   mainWorkspace.append(sidebar, centerContent, detailsPane);
   centerContent.append(tableHost, uploadInput);
 
   // Drag and drop overlay onto main workspace
   const dropOverlay = el("div", {
-    class: "pointer-events-none absolute inset-0 z-40 hidden flex-col items-center justify-center gap-2 bg-[#0b0d13]/90 backdrop-blur-xs ring-2 ring-emerald-500/50",
+    class:
+      "pointer-events-none absolute inset-0 z-40 hidden flex-col items-center justify-center gap-2 bg-neutral-950/90 ring-2 ring-inset ring-emerald-500/40",
   }, [
-    el("span", { class: "size-10 flex items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-400", html: ICONS.upload }),
-    el("span", { class: "text-sm font-semibold text-white", text: "Drop files to upload here" }),
-    el("span", { class: "text-xs text-neutral-400", text: `Destination: ${current || "current directory"}` }),
+    el("span", { class: "flex size-10 items-center justify-center rounded-[7px] bg-emerald-500/10 text-emerald-400", html: ICONS.upload }),
+    el("span", { class: "text-sm font-semibold text-neutral-100", text: "Drop files to upload here" }),
+    el("span", { class: "text-xs text-neutral-500", text: `Destination: ${displayPath(current) || "this folder"}` }),
   ]);
   centerContent.append(dropOverlay);
 
@@ -413,7 +424,7 @@ export function createFilesPage(): PageHandle {
     node.type = "button";
     // House button weight: one primary, plain secondaries, and `btn-ghost` for
     // an inactive toggle so the active state reads as a quiet selection.
-    node.className = ["btn", opts.primary ? "btn-primary" : opts.active ? "" : "btn-ghost"]
+    node.className = ["btn", opts.primary || opts.active ? "btn-primary" : "btn-ghost"]
       .filter(Boolean)
       .join(" ");
     if (opts.title ?? label) node.title = (opts.title ?? label)!;
@@ -433,68 +444,61 @@ export function createFilesPage(): PageHandle {
   function renderCommandBar(): void {
     commandBar.replaceChildren();
 
-    // New item dropdown button
-    const newBtn = toolBtn(ICONS.plus, "New", () => {
-      openNewMenu(newBtn);
-    }, { primary: true });
-    commandBar.append(newBtn);
+    // The page-level actions live in the header, where every other page puts
+    // them; the bar underneath carries only what acts on the directory itself.
+    commandBarHead.actions.replaceChildren();
 
-    const divider = (): HTMLElement => el("div", { class: "h-4 w-px bg-white/10 mx-1 shrink-0" });
-    commandBar.append(divider());
+    const uploadAction = btn("upload", () => uploadInput.click());
+    uploadAction.title = "Upload files into this directory";
 
-    // Navigation & Refresh
+    const refreshAction = btn("refresh", () => void load(current, false));
+    refreshAction.title = "Re-read this directory";
+
+    const newBtn = btn("new", () => openNewMenu(newBtn), "primary");
+    newBtn.title = "Create a folder or file here";
+
+    commandBarHead.actions.append(uploadAction, refreshAction, newBtn);
+
+    const divider = (): HTMLElement => el("div", { class: "mx-0.5 h-4 w-px shrink-0 bg-neutral-800" });
+
     const upBtn = toolBtn(ICONS.up, "Up", () => {
       if (state?.listing.parent) void load(state.listing.parent);
     }, { disabled: busy || !state?.listing.parent, title: "Go up to parent directory" });
 
-    const refreshBtn = toolBtn(ICONS.refresh, "", () => {
-      void load(current, false);
-    }, { title: "Refresh directory" });
-
-    commandBar.append(upBtn, refreshBtn, divider());
-
-    // Actions: Upload, Archive
-    const uploadBtn = toolBtn(ICONS.upload, "Upload", () => {
-      uploadInput.click();
-    }, { title: "Upload files into current directory" });
-
     const archiveBtn = toolBtn(ICONS.archive, "Compress", () => {
       openArchiveDialog(current);
-    }, { title: "Archive / Compress current directory (.tar.zst)" });
+    }, { title: "Archive this directory as .tar.zst" });
 
-    commandBar.append(uploadBtn, archiveBtn, divider());
+    commandBar.append(upBtn, archiveBtn, divider());
 
-    // View switch: List / Grid
     const viewBtn = toolBtn(view === "list" ? ICONS.grid : ICONS.list, view === "list" ? "Grid" : "List", () => {
       view = view === "list" ? "grid" : "list";
       render();
-    }, { title: `Switch to ${view === "list" ? "Grid" : "List"} view` });
+    }, { title: `Show as ${view === "list" ? "grid" : "list"}` });
 
-    // Details pane toggle
     const detailsBtn = toolBtn(ICONS.panel, "Details", () => {
       showDetailsPane = !showDetailsPane;
       render();
-    }, { active: showDetailsPane, title: "Toggle Details & Inspector panel" });
+    }, { active: showDetailsPane, title: "Show the details panel" });
 
-    // Show/Hide hidden toggle
     const hiddenBtn = toolBtn(ICONS.eye, "Hidden", async () => {
       if (!state) return;
       state.config.show_hidden = !state.config.show_hidden;
       await filesApi.saveConfig(state.config);
       await load(current, false);
-    }, { active: state?.config.show_hidden ?? false, title: "Toggle hidden files" });
+    }, { active: state?.config.show_hidden ?? false, title: "Show dotfiles" });
 
-    commandBar.append(viewBtn, detailsBtn, hiddenBtn, divider());
+    commandBar.append(viewBtn, detailsBtn, hiddenBtn);
 
-    // Real-time live search filter
     const searchWrap = el("div", {
-      class: "flex items-center gap-2 rounded-lg bg-white/[0.04] px-2.5 py-1 text-xs text-neutral-300 ring-1 ring-white/10 focus-within:ring-emerald-500/50 focus-within:bg-white/[0.07] transition-all ml-1 w-44 sm:w-56",
+      class:
+        "ml-auto flex w-44 items-center gap-2 rounded-[7px] bg-neutral-950 px-2 py-1 text-xs text-neutral-300 ring-1 ring-neutral-800 transition-colors focus-within:ring-neutral-600 sm:w-56",
     });
     const searchIcon = el("span", { class: "size-3.5 flex items-center justify-center shrink-0", html: ICONS.search });
     const searchInput = el("input", {
       type: "text",
-      placeholder: "Filter files...",
-      class: "w-full bg-transparent text-xs text-white placeholder-neutral-500 outline-none",
+      placeholder: "Filter this folder",
+      class: "w-full bg-transparent text-xs text-neutral-100 placeholder-neutral-600 outline-none",
       value: searchQuery,
     }) as HTMLInputElement;
     searchInput.addEventListener("input", () => {
@@ -507,8 +511,9 @@ export function createFilesPage(): PageHandle {
     if (searchQuery) {
       const clearBtn = el("button", {
         type: "button",
-        class: "text-neutral-500 hover:text-white shrink-0",
+        class: "shrink-0 text-neutral-500 transition-colors hover:text-neutral-100",
         html: ICONS.close,
+        title: "Clear the filter",
       });
       clearBtn.addEventListener("click", () => {
         searchQuery = "";
@@ -518,7 +523,6 @@ export function createFilesPage(): PageHandle {
       });
       searchWrap.append(clearBtn);
     }
-    searchWrap.classList.add("ml-auto");
     commandBar.append(searchWrap);
   }
 
@@ -533,49 +537,48 @@ export function createFilesPage(): PageHandle {
     }
     const total = state.listing.entries.length;
     const filtered = getVisibleEntries().length;
+    const items = (n: number): string => `${n} ${n === 1 ? "item" : "items"}`;
     if (searchQuery) {
-      statusLine.textContent = `${filtered} of ${total} item(s)`;
+      statusLine.textContent = `${filtered} of ${items(total)}`;
     } else {
-      statusLine.textContent = selected.size > 0 ? `${selected.size} selected (${total} items)` : `${total} items`;
+      statusLine.textContent = selected.size > 0 ? `${selected.size} selected of ${items(total)}` : items(total);
     }
   }
 
   function renderAddressBar(): void {
     addressBarRow.replaceChildren();
 
-    // Back & Forward history buttons
-    const backBtn = document.createElement("button");
-    backBtn.type = "button";
-    backBtn.className = `flex size-7 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-neutral-400 transition-colors ${
-      historyIndex > 0 ? "hover:border-white/20 hover:bg-white/10 hover:text-white cursor-pointer" : "opacity-30 cursor-not-allowed"
-    }`;
-    backBtn.innerHTML = ICONS.back;
-    backBtn.title = "Back";
-    backBtn.disabled = historyIndex <= 0;
-    backBtn.addEventListener("click", goBack);
+    // Back and forward follow the house control: a recessed square that dims
+    // instead of disappearing when there is nowhere to go.
+    const navBtn = (icon: string, title: string, enabled: boolean, onClick: () => void): HTMLButtonElement => {
+      const node = el("button", {
+        type: "button",
+        class:
+          "flex size-6 shrink-0 items-center justify-center rounded-[5px] text-neutral-400 transition-colors enabled:hover:bg-neutral-800 enabled:hover:text-neutral-100 disabled:opacity-30",
+        html: icon,
+        title,
+      }) as HTMLButtonElement;
+      node.disabled = !enabled;
+      node.addEventListener("click", onClick);
+      return node;
+    };
 
-    const forwardBtn = document.createElement("button");
-    forwardBtn.type = "button";
-    forwardBtn.className = `flex size-7 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-neutral-400 transition-colors ${
-      historyIndex < history.length - 1 ? "hover:border-white/20 hover:bg-white/10 hover:text-white cursor-pointer" : "opacity-30 cursor-not-allowed"
-    }`;
-    forwardBtn.innerHTML = ICONS.forward;
-    forwardBtn.title = "Forward";
-    forwardBtn.disabled = historyIndex >= history.length - 1;
-    forwardBtn.addEventListener("click", goForward);
-
-    addressBarRow.append(backBtn, forwardBtn);
+    addressBarRow.append(
+      navBtn(ICONS.back, "Back", historyIndex > 0, goBack),
+      navBtn(ICONS.forward, "Forward", historyIndex < history.length - 1, goForward),
+    );
 
     // Address Bar Pill Container
     const addressPill = el("div", {
-      class: "flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-1 text-xs text-neutral-300 transition-colors focus-within:border-emerald-500/50 focus-within:ring-1 focus-within:ring-emerald-500/30",
+      class:
+        "flex min-w-0 flex-1 items-center gap-1 rounded-[5px] bg-neutral-950 px-2 py-1 text-xs text-neutral-300",
     });
 
     if (isEditingPath) {
       // Editable path input
       const pathInput = el("input", {
         type: "text",
-        class: "w-full bg-transparent font-mono text-xs text-white outline-none",
+        class: "w-full bg-transparent font-mono text-xs text-neutral-100 outline-none",
         value: current,
       }) as HTMLInputElement;
 
@@ -613,21 +616,31 @@ export function createFilesPage(): PageHandle {
     addressPill.append(driveIcon);
 
     if (state && state.roots.length > 0) {
-      // Find matching root
-      const matchingRoot = state.roots
-        .filter((r) => current === r || current.startsWith(r + "/") || current.startsWith(r + "\\"))
-        .sort((a, b) => b.length - a.length)[0] || state.roots[0];
+      // Find the root this path belongs to. Compared through `underRoot` so a
+      // canonicalised Windows path still matches its configured root.
+      const matchingRoot = state.roots.filter((r) => underRoot(current, r)).sort((a, b) => b.length - a.length)[0]
+        || state.roots[0];
 
       const rootBtn = el("button", {
         type: "button",
-        class: "rounded px-1.5 py-0.5 font-medium text-white hover:bg-white/10 transition-colors cursor-pointer",
+        class: "rounded px-1 py-0.5 font-medium text-neutral-100 transition-colors hover:bg-neutral-800",
         text: matchingRoot,
       });
       rootBtn.addEventListener("click", () => void load(matchingRoot));
       addressPill.append(rootBtn);
 
-      const remainder = current.slice(matchingRoot.length);
-      const parts = remainder.split("/").filter(Boolean);
+      // Walk the reported path, not the configured root: on a host whose
+      // canonical path differs from its configured one, slicing the configured
+      // root off the raw path would leave a stray tail. Segment counts line up
+      // because both are reduced to plain path parts first.
+      const pathParts = current
+        .replace(/^\\\\\?\\/, "")
+        .replace(/^[a-zA-Z]:/, "")
+        .replace(/\\/g, "/")
+        .split("/")
+        .filter(Boolean);
+      const rootParts = matchingRoot.replace(/\\/g, "/").split("/").filter(Boolean);
+      const parts = pathParts.slice(rootParts.length);
       let accumulated = matchingRoot.replace(/\/+$/, "");
 
       for (const part of parts) {
@@ -636,14 +649,14 @@ export function createFilesPage(): PageHandle {
         addressPill.append(el("span", { class: "text-neutral-500", html: ICONS.chevronRight }));
         const segBtn = el("button", {
           type: "button",
-          class: "rounded px-1.5 py-0.5 text-neutral-300 hover:bg-white/10 hover:text-white transition-colors cursor-pointer",
+          class: "rounded px-1 py-0.5 text-neutral-400 transition-colors hover:bg-neutral-800 hover:text-neutral-100",
           text: part,
         });
         segBtn.addEventListener("click", () => void load(target));
         addressPill.append(segBtn);
       }
     } else {
-      addressPill.append(el("span", { class: "text-neutral-400", text: current || "/" }));
+      addressPill.append(el("span", { class: "text-neutral-400", text: displayPath(current) || "/" }));
     }
 
     // Empty space click switches to text edit mode
@@ -657,9 +670,10 @@ export function createFilesPage(): PageHandle {
     // Copy path button on right side of address bar
     const copyBtn = el("button", {
       type: "button",
-      class: "ml-auto flex size-6 shrink-0 items-center justify-center rounded text-neutral-400 hover:bg-white/10 hover:text-white transition-colors cursor-pointer",
+      class:
+        "ml-auto flex size-5 shrink-0 items-center justify-center rounded text-neutral-500 transition-colors hover:bg-neutral-800 hover:text-neutral-100",
       html: ICONS.copy,
-      title: "Copy current path to clipboard",
+      title: "Copy this path",
     });
     copyBtn.addEventListener("click", async (e) => {
       e.stopPropagation();
@@ -673,9 +687,10 @@ export function createFilesPage(): PageHandle {
     // Switch to edit path button
     const editBtn = el("button", {
       type: "button",
-      class: "flex size-6 shrink-0 items-center justify-center rounded text-neutral-400 hover:bg-white/10 hover:text-white transition-colors cursor-pointer",
+      class:
+        "flex size-5 shrink-0 items-center justify-center rounded text-neutral-500 transition-colors hover:bg-neutral-800 hover:text-neutral-100",
       html: ICONS.edit,
-      title: "Edit path directly",
+      title: "Type a path instead",
     });
     editBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -690,42 +705,85 @@ export function createFilesPage(): PageHandle {
   // -------------------------------------------------------------------------
   // Left Sidebar: Locations / Volumes & Quick Shortcuts
   // -------------------------------------------------------------------------
+  /**
+   * Whether `path` sits inside `root`, tolerating the separator and prefix
+   * differences the backend reports back (a canonicalised path on Windows
+   * comes back as `\\?\D:\var\lib\…` while the configured root reads
+   * `/var/lib/…`).
+   */
+  function underRoot(path: string, root: string): boolean {
+    const p = comparable(path);
+    const r = comparable(root);
+    return p === r || p.startsWith(`${r}/`);
+  }
+
+  /**
+   * The path as it should read in the address bar: no `\\?\` verbatim prefix,
+   * no drive letter, forward slashes.
+   *
+   * The backend answers with canonical paths. On the host this app targets
+   * that is already what the roots look like, so this is a no-op; the stripping
+   * matters on a machine where `Path::canonicalize` adds them, where slicing a
+   * configured root off the raw canonical path would leave a stray tail.
+   */
+  function comparable(path: string): string {
+    return path
+      .replace(/^\\\\\?\\/, "")
+      .replace(/^[a-zA-Z]:/, "")
+      .replace(/\\/g, "/")
+      .replace(/\/+/g, "/")
+      .replace(/\/$/, "")
+      .toLowerCase();
+  }
+
+  /**
+   * The path as the user should see it: verbatim prefix and drive letter
+   * stripped, separators normalised. This is presentation only — every API
+   * call passes the raw path it was given.
+   */
+  function displayPath(path: string): string {
+    return path.replace(/^\\\\\?\\/, "").replace(/^[a-zA-Z]:/, "").replace(/\\/g, "/");
+  }
+
   function renderSidebar(): void {
     sidebar.replaceChildren();
 
-    // Section 1: Locations / Roots
-    const rootsHeader = el("div", {
-      class: "px-1 text-[10px] font-semibold uppercase tracking-wider text-neutral-500",
-      text: "Locations",
-    });
-    sidebar.append(rootsHeader);
+    // Sidebar rows use the rail's own selection weight — a quiet raised plate,
+    // not a colour. The green in this app reports status; it should not also
+    // be marking which folder you happen to be looking at.
+    const navItem = (icon: string, label: string, active: boolean, mono: boolean, onClick: () => void): HTMLElement => {
+      const item = el("button", {
+        type: "button",
+        class: `flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left transition-colors ${
+          active
+            ? "bg-neutral-800 font-medium text-neutral-100"
+            : "text-neutral-400 hover:bg-neutral-900 hover:text-neutral-100"
+        }`,
+      });
+      item.append(
+        el("span", { class: "flex size-4 shrink-0 items-center justify-center", html: icon }),
+        el("span", {
+          class: `truncate ${mono ? "font-mono text-[11px]" : "text-[11.5px]"}`,
+          text: label,
+        }),
+      );
+      item.addEventListener("click", onClick);
+      return item;
+    };
+
+    sidebar.append(el("div", { class: "label-micro px-2", text: "Locations" }));
 
     if (!state || state.roots.length === 0) {
-      sidebar.append(el("div", { class: "px-2 text-xs italic text-neutral-600", text: "No roots configured" }));
+      sidebar.append(el("div", { class: "px-2 text-[11px] italic text-neutral-600", text: "No roots configured" }));
     } else {
+      const rootList = el("div", { class: "flex flex-col gap-0.5" });
       for (const rootPath of state.roots) {
-        const isRootActive = current === rootPath || current.startsWith(rootPath + "/");
-        const item = el("button", {
-          type: "button",
-          class: `group flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition-colors cursor-pointer ${
-            isRootActive ? "bg-white/[0.08] font-medium text-white ring-1 ring-white/10" : "text-neutral-400 hover:bg-white/[0.04] hover:text-white"
-          }`,
-        });
-        item.append(
-          el("span", { class: "size-4 flex items-center justify-center shrink-0", html: ICONS.drive }),
-          el("span", { class: "truncate flex-1 font-mono text-[11.5px]", text: rootPath }),
-        );
-        item.addEventListener("click", () => void load(rootPath));
-        sidebar.append(item);
+        rootList.append(navItem(ICONS.drive, rootPath, underRoot(current, rootPath), true, () => void load(rootPath)));
       }
+      sidebar.append(rootList);
     }
 
-    // Section 2: Quick Shortcuts
-    const shortcutsHeader = el("div", {
-      class: "mt-2 px-1 text-[10px] font-semibold uppercase tracking-wider text-neutral-500",
-      text: "Shortcuts",
-    });
-    sidebar.append(shortcutsHeader);
+    sidebar.append(el("div", { class: "label-micro mt-2 px-2", text: "Shortcuts" }));
 
     const shortcuts = [
       { label: "Stacks", path: "/var/lib/stack-stack/stacks" },
@@ -734,21 +792,11 @@ export function createFilesPage(): PageHandle {
       { label: "Backups", path: "/var/lib/stack-stack/deploy-backups" },
     ];
 
+    const shortcutList = el("div", { class: "flex flex-col gap-0.5" });
     for (const sc of shortcuts) {
-      const isScActive = current === sc.path || current.startsWith(sc.path + "/");
-      const item = el("button", {
-        type: "button",
-        class: `group flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer ${
-          isScActive ? "bg-white/[0.08] font-medium text-white" : "text-neutral-400 hover:bg-white/[0.04] hover:text-white"
-        }`,
-      });
-      item.append(
-        el("span", { class: "size-4 flex items-center justify-center shrink-0 text-blue-400", html: ICONS.folder }),
-        el("span", { class: "truncate flex-1", text: sc.label }),
-      );
-      item.addEventListener("click", () => void load(sc.path));
-      sidebar.append(item);
+      shortcutList.append(navItem(ICONS.folder, sc.label, underRoot(current, sc.path), false, () => void load(sc.path)));
     }
+    sidebar.append(shortcutList);
   }
 
   // -------------------------------------------------------------------------
@@ -793,24 +841,23 @@ export function createFilesPage(): PageHandle {
     renderSidebar();
     renderEntries();
     renderDetailsPane();
+    renderStatusLine();
   }
 
   function renderEntries(): void {
     tableHost.replaceChildren();
 
     if (!loaded) {
-      tableHost.append(
-        el("div", { class: "flex h-64 items-center justify-center text-xs text-neutral-500", text: "Loading directory listing…" }),
-      );
+      tableHost.append(el("div", { class: "flex h-64 items-center justify-center text-xs text-neutral-600", text: "Loading…" }));
       return;
     }
 
     if (!state) {
       const detail = loadError ?? status ?? "The file API is unavailable";
       tableHost.append(
-        el("div", { class: "m-4 rounded-xl border border-rose-500/20 bg-rose-950/20 p-4 text-xs text-rose-300" }, [
-          el("div", { class: "font-semibold mb-1", text: `Could not list ${current}` }),
-          el("div", { class: "text-rose-400 font-mono", text: detail }),
+        el("div", { class: "m-3 rounded-[7px] border border-rose-900/60 bg-rose-950/25 p-3 text-[11.5px]" }, [
+          el("div", { class: "mb-1 font-semibold text-rose-300", text: `Could not list ${current}` }),
+          el("div", { class: "font-mono text-rose-400", text: detail }),
         ]),
       );
       return;
@@ -820,9 +867,9 @@ export function createFilesPage(): PageHandle {
 
     if (entries.length === 0) {
       tableHost.append(
-        el("div", { class: "flex h-64 flex-col items-center justify-center gap-2 text-center text-xs text-neutral-500" }, [
-          el("span", { class: "size-8 flex items-center justify-center text-neutral-600", html: ICONS.folder }),
-          el("span", { text: searchQuery ? "No files match your filter" : "This directory is empty" }),
+        el("div", { class: "flex h-64 flex-col items-center justify-center gap-2 text-center text-[11.5px] text-neutral-600" }, [
+          el("span", { class: "flex size-8 items-center justify-center opacity-50", html: ICONS.folder }),
+          el("span", { text: searchQuery ? "Nothing matches the filter" : "This folder is empty" }),
         ]),
       );
       return;
@@ -845,18 +892,20 @@ export function createFilesPage(): PageHandle {
     centerContent.querySelectorAll(".ss-bulk-bar").forEach((b) => b.remove());
 
     const bar = el("div", {
-      class: "ss-bulk-bar absolute bottom-4 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 rounded-xl border border-white/10 bg-[#131722]/95 px-4 py-2 shadow-2xl backdrop-blur-xl text-xs",
+      class:
+        "ss-bulk-bar absolute bottom-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-1 rounded-[7px] border border-neutral-700 bg-neutral-900 px-2 py-1.5 text-xs shadow-float",
     });
 
     bar.append(
-      el("span", { class: "font-medium text-emerald-400 mr-2", text: `${selected.size} selected` }),
-      toolBtn(ICONS.download, "Download Archive", () => {
+      el("span", { class: "tabular mr-1.5 px-1 text-[11px] font-medium text-neutral-200", text: `${selected.size} selected` }),
+      toolBtn(ICONS.download, "Download", () => {
         openArchiveDialog(Array.from(selected)[0]);
       }),
-      toolBtn(ICONS.trash, `Delete (${selected.size})`, async () => {
+      toolBtn(ICONS.trash, `Delete`, async () => {
         const confirmed = await confirmDialog({
-          title: "Delete selected items",
-          message: `${selected.size} item(s) are deleted permanently. Folders are removed with everything inside them.`,
+          title: `Delete ${selected.size} item(s)`,
+          message:
+            "They are removed from disk immediately. A folder goes with everything inside it, and there is no trash to restore from.",
           confirmLabel: "Delete",
           danger: true,
         });
@@ -895,11 +944,15 @@ export function createFilesPage(): PageHandle {
     // used to live here duplicated it with browser defaults.
     const table = el("table", { class: "dtable" });
 
+    // The header sticks while the listing scrolls, so it needs an opaque fill
+    // of its own — the panel surface, not a one-off near-black.
+    const HEAD = "sticky top-0 z-10 bg-neutral-900";
+
     // Table Header
     const allSelected = entries.length > 0 && entries.every((e) => selected.has(e.path));
     const selectAllBox = el("input", {
       type: "checkbox",
-      class: "size-4 rounded border-white/20 bg-white/5 accent-emerald-500 cursor-pointer",
+      class: "size-3.5 cursor-pointer accent-emerald-500",
     }) as HTMLInputElement;
     selectAllBox.checked = allSelected;
     selectAllBox.addEventListener("change", () => {
@@ -913,9 +966,7 @@ export function createFilesPage(): PageHandle {
 
     const th = (label: string, key: SortKey | null, extraClass = ""): HTMLElement => {
       const cell = el("th", {
-        class: `sticky top-0 z-10 border-b border-white/10 bg-[#0f1219]/95 px-3 py-2 text-[11px] font-semibold text-neutral-400 backdrop-blur-md transition-colors ${
-          key ? "cursor-pointer hover:text-white select-none" : ""
-        } ${extraClass}`,
+        class: `${HEAD} ${key ? "cursor-pointer select-none transition-colors hover:text-neutral-100" : ""} ${extraClass}`.trim(),
       });
       if (!key) {
         cell.append(label);
@@ -924,7 +975,7 @@ export function createFilesPage(): PageHandle {
       const isCurrentSort = sortKey === key;
       const textSpan = el("span", { text: label });
       const indicator = el("span", {
-        class: `ml-1 inline-block text-[10px] ${isCurrentSort ? "text-emerald-400" : "text-transparent"}`,
+        class: `ml-1 inline-block text-[9px] ${isCurrentSort ? "text-emerald-400" : "text-transparent"}`,
         text: isCurrentSort ? (sortAsc ? "▲" : "▼") : "▲",
       });
       cell.append(textSpan, indicator);
@@ -942,20 +993,20 @@ export function createFilesPage(): PageHandle {
 
     const thead = el("thead", {}, [
       el("tr", {}, [
-        el("th", { class: "sticky top-0 z-10 w-9 border-b border-white/10 bg-[#0f1219]/95 px-3 py-2 text-center" }, [selectAllBox]),
+        el("th", { class: `${HEAD} w-8 text-center` }, [selectAllBox]),
         th("Name", "name", "min-w-48"),
         th("Date modified", "modified", "w-44"),
-        th("Type", "type", "w-32 hidden sm:table-cell"),
+        th("Type", "type", "hidden w-32 sm:table-cell"),
         th("Size", "size", "w-24 text-right"),
-        th("Mode", null, "w-24 hidden md:table-cell font-mono"),
-        th("Owner", null, "w-28 hidden lg:table-cell"),
-        el("th", { class: "sticky top-0 z-10 w-28 border-b border-white/10 bg-[#0f1219]/95 px-3 py-2 text-right" }),
+        th("Mode", null, "hidden w-24 font-mono md:table-cell"),
+        th("Owner", null, "hidden w-28 lg:table-cell"),
+        el("th", { class: `${HEAD} w-24 text-right` }),
       ]),
     ]);
     table.append(thead);
 
     // Table Rows
-    const tbody = el("tbody", { class: "divide-y divide-white/[0.04]" });
+    const tbody = el("tbody", {});
     for (const entry of entries) {
       tbody.append(renderTableRow(entry));
     }
@@ -963,18 +1014,36 @@ export function createFilesPage(): PageHandle {
     tableHost.append(table);
   }
 
+  /** A row's icon button: invisible until the row is hovered or focused. */
+  function rowBtn(html: string, title: string, onClick: () => void): HTMLElement {
+    const node = el("button", {
+      type: "button",
+      class:
+        "flex size-6 items-center justify-center rounded text-neutral-500 transition-colors hover:bg-neutral-800 hover:text-neutral-100",
+      title,
+      html,
+    });
+    node.addEventListener("click", (e) => {
+      e.stopPropagation();
+      onClick();
+    });
+    return node;
+  }
+
   function renderTableRow(entry: FileEntry): HTMLElement {
     const isSelected = selected.has(entry.path);
+    // Selection is a brightened row, the same weight as a hovered one — not a
+    // green wash, which made a checked box look like a status light.
     const row = el("tr", {
-      class: `group transition-colors cursor-pointer ${
-        isSelected ? "bg-emerald-500/[0.08]" : "hover:bg-white/[0.04]"
+      class: `group cursor-pointer transition-colors ${
+        isSelected ? "bg-neutral-800" : "hover:bg-neutral-900"
       }`,
     });
 
     // Checkbox
     const check = el("input", {
       type: "checkbox",
-      class: "size-4 rounded border-white/20 bg-white/5 accent-emerald-500 cursor-pointer",
+      class: "size-3.5 cursor-pointer accent-emerald-500",
     }) as HTMLInputElement;
     check.checked = isSelected;
     check.addEventListener("change", (e) => {
@@ -983,56 +1052,58 @@ export function createFilesPage(): PageHandle {
       else selected.delete(entry.path);
       render();
     });
-    const checkTd = el("td", { class: "w-9 px-3 py-2 text-center" }, [check]);
+    const checkTd = el("td", { class: "w-8 text-center" }, [check]);
 
     // Name + Icon
-    const nameTd = el("td", { class: "px-3 py-2" });
-    const nameWrap = el("div", { class: "flex items-center gap-2.5 min-w-0" });
-    const iconEl = el("span", { class: "size-4 flex items-center justify-center shrink-0", html: getFileIcon(entry) });
+    const nameTd = el("td", {});
+    const nameWrap = el("div", { class: "flex min-w-0 items-center gap-2" });
+    const iconEl = el("span", { class: "flex size-4 shrink-0 items-center justify-center", html: getFileIcon(entry) });
     const label = el("span", {
-      class: `truncate font-medium ${entry.kind === "dir" ? "text-neutral-100 group-hover:text-emerald-400" : "text-neutral-200"}`,
+      class: `truncate font-medium ${entry.kind === "dir" ? "text-neutral-100" : "text-neutral-300"}`,
       text: entry.name,
     });
     nameWrap.append(iconEl, label);
     if (entry.symlink_target) {
-      nameWrap.append(el("span", { class: "text-neutral-500 text-[11px] font-mono", text: `→ ${entry.symlink_target}` }));
+      nameWrap.append(el("span", { class: "truncate font-mono text-[11px] text-neutral-500", text: `→ ${entry.symlink_target}` }));
     }
     nameTd.append(nameWrap);
 
     // Date modified
-    const modTd = el("td", { class: "px-3 py-2 tabular text-neutral-400 whitespace-nowrap", text: formatTime(entry.modified_ms) });
+    const modTd = el("td", { class: "tabular whitespace-nowrap text-neutral-500", text: formatTime(entry.modified_ms) });
 
     // Type description
-    const typeTd = el("td", { class: "px-3 py-2 text-neutral-400 truncate hidden sm:table-cell", text: getFileTypeDescription(entry) });
+    const typeTd = el("td", { class: "hidden truncate text-neutral-500 sm:table-cell", text: getFileTypeDescription(entry) });
 
     // Size
     const sizeTd = el("td", {
-      class: "px-3 py-2 tabular text-right text-neutral-400 whitespace-nowrap",
+      class: "tabular whitespace-nowrap text-right text-neutral-500",
       text: entry.kind === "dir" ? "—" : bytes(entry.size),
     });
 
     // Mode
     const modeTd = el("td", {
-      class: "px-3 py-2 hidden md:table-cell font-mono text-[11px] text-neutral-500 whitespace-nowrap",
+      class: "hidden whitespace-nowrap font-mono text-[11px] text-neutral-600 md:table-cell",
       text: entry.mode ?? "—",
     });
 
     // Owner
     const ownerTd = el("td", {
-      class: "px-3 py-2 hidden lg:table-cell text-neutral-400 whitespace-nowrap",
+      class: "hidden whitespace-nowrap text-neutral-500 lg:table-cell",
       text: `${entry.owner ?? "—"}:${entry.group ?? "—"}`,
     });
 
-    // Floating Hover Actions on right
-    const actionsTd = el("td", { class: "px-3 py-2 text-right whitespace-nowrap" });
+    // Hover actions on the right: quiet until the row is under the cursor, so
+    // the listing reads as a list of files rather than a wall of buttons.
+    const actionsTd = el("td", { class: "whitespace-nowrap text-right" });
     const hoverActions = el("div", {
-      class: "flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 transition-opacity",
+      class: "flex items-center justify-end gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100",
     });
 
     if (entry.kind !== "dir") {
       const dlBtn = el("a", {
         href: filesApi.downloadUrl(entry.path),
-        class: "flex size-6 items-center justify-center rounded text-neutral-400 hover:bg-white/10 hover:text-white transition-colors",
+        class:
+          "flex size-6 items-center justify-center rounded text-neutral-500 transition-colors hover:bg-neutral-800 hover:text-neutral-100",
         title: "Download",
         html: ICONS.download,
       });
@@ -1041,27 +1112,10 @@ export function createFilesPage(): PageHandle {
     }
 
     if (entry.kind === "file" && (isText(entry.name) || isImage(entry.name))) {
-      const editBtn = el("button", {
-        type: "button",
-        class: "flex size-6 items-center justify-center rounded text-neutral-400 hover:bg-white/10 hover:text-white transition-colors cursor-pointer",
-        title: "Edit in Built-in Editor",
-        html: ICONS.edit,
-      });
-      editBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        void openBuiltinEditor(entry);
-      });
-      hoverActions.append(editBtn);
+      hoverActions.append(rowBtn(ICONS.edit, "Open in the editor", () => void openBuiltinEditor(entry)));
     }
 
-    const moreBtn = el("button", {
-      type: "button",
-      class: "flex size-6 items-center justify-center rounded text-neutral-400 hover:bg-white/10 hover:text-white transition-colors cursor-pointer",
-      title: "More options",
-      html: ICONS.more,
-    });
-    moreBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
+    const moreBtn = rowBtn(ICONS.more, "More actions", () => {
       const rect = moreBtn.getBoundingClientRect();
       openContextMenu(entry, rect.left, rect.bottom + 4);
     });
@@ -1100,25 +1154,25 @@ export function createFilesPage(): PageHandle {
   // -------------------------------------------------------------------------
   function renderGrid(entries: FileEntry[]): void {
     const grid = el("div", {
-      class: "grid grid-cols-2 gap-3 p-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-8",
+      class: "grid grid-cols-2 gap-2 p-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-8",
     });
 
     for (const entry of entries) {
       const isSelected = selected.has(entry.path);
       const card = el("div", {
-        class: `group relative flex flex-col items-center justify-between rounded-xl border p-3 text-center transition-all cursor-pointer ${
+        class: `group relative flex cursor-pointer flex-col items-center justify-between rounded-[7px] border p-3 text-center transition-colors ${
           isSelected
-            ? "border-emerald-500/50 bg-emerald-500/[0.08]"
-            : "border-white/5 bg-[#0f1219]/40 hover:border-white/20 hover:bg-white/[0.04]"
+            ? "border-neutral-700 bg-neutral-800"
+            : "border-neutral-800 bg-neutral-900/40 hover:border-neutral-700 hover:bg-neutral-900"
         }`,
       });
 
       // Checkbox top-left
       const check = el("input", {
         type: "checkbox",
-        class: `absolute left-2.5 top-2.5 size-4 rounded border-white/20 bg-white/5 accent-emerald-500 cursor-pointer ${
+        class: `absolute left-2 top-2 size-3.5 cursor-pointer accent-emerald-500 transition-opacity ${
           isSelected ? "opacity-100" : "opacity-0 group-hover:opacity-100"
-        } transition-opacity`,
+        }`,
       }) as HTMLInputElement;
       check.checked = isSelected;
       check.addEventListener("change", (e) => {
@@ -1130,20 +1184,20 @@ export function createFilesPage(): PageHandle {
 
       // Icon container
       const iconWrap = el("div", {
-        class: "my-2 flex size-12 items-center justify-center rounded-xl bg-white/[0.02] text-neutral-300",
+        class: "my-2 flex size-12 items-center justify-center rounded-[7px] bg-neutral-950/60",
       });
-      const iconEl = el("span", { class: "size-8 flex items-center justify-center", html: getFileIcon(entry) });
+      const iconEl = el("span", { class: "flex size-8 items-center justify-center", html: getFileIcon(entry) });
       iconWrap.append(iconEl);
 
       // Name & Size
       const nameSpan = el("span", {
-        class: `w-full truncate text-xs font-medium ${entry.kind === "dir" ? "text-neutral-100 group-hover:text-emerald-400" : "text-neutral-200"}`,
+        class: "w-full truncate text-[11.5px] font-medium text-neutral-200",
         text: entry.name,
         title: entry.name,
       });
 
       const sizeSpan = el("span", {
-        class: "tabular text-[10px] text-neutral-500 mt-0.5",
+        class: "tabular mt-0.5 text-[10px] text-neutral-500",
         text: entry.kind === "dir" ? "Folder" : bytes(entry.size),
       });
 
@@ -1188,13 +1242,13 @@ export function createFilesPage(): PageHandle {
     detailsPane.classList.remove("hidden");
     detailsPane.replaceChildren();
 
-    const header = el("div", { class: "flex items-center justify-between border-b border-white/10 pb-2" }, [
-      el("span", { class: "text-xs font-semibold uppercase tracking-wider text-neutral-400", text: "Details" }),
+    const header = el("div", { class: "flex items-center justify-between border-b border-neutral-800 pb-2" }, [
+      el("span", { class: "label-micro", text: "Details" }),
       el("button", {
         type: "button",
-        class: "text-neutral-400 hover:text-white cursor-pointer",
+        class: "flex size-5 items-center justify-center rounded text-neutral-500 transition-colors hover:bg-neutral-800 hover:text-neutral-100",
         html: ICONS.close,
-        title: "Close details pane",
+        title: "Close the details panel",
       }),
     ]);
     (header.querySelector("button") as HTMLElement).addEventListener("click", () => {
@@ -1205,7 +1259,7 @@ export function createFilesPage(): PageHandle {
 
     if (!preview) {
       detailsPane.append(
-        el("div", { class: "py-12 text-center text-xs text-neutral-500", text: "Select a file or folder to view its properties." }),
+        el("div", { class: "py-12 text-center text-[11px] text-neutral-600", text: "Select a file or folder to see its properties." }),
       );
       return;
     }
@@ -1214,9 +1268,9 @@ export function createFilesPage(): PageHandle {
 
     // Preview Header: Icon + Name
     const previewHeader = el("div", { class: "flex flex-col items-center gap-2 p-2 text-center" }, [
-      el("div", { class: "flex size-14 items-center justify-center rounded-2xl bg-white/[0.04]", html: getFileIcon(entry) }),
-      el("div", { class: "w-full truncate font-semibold text-white", text: entry.name, title: entry.name }),
-      el("div", { class: "text-[11px] text-neutral-400 font-mono break-all", text: entry.path }),
+      el("div", { class: "flex size-14 items-center justify-center rounded-[7px] bg-neutral-950/60", html: getFileIcon(entry) }),
+      el("div", { class: "w-full truncate text-[12.5px] font-semibold text-neutral-100", text: entry.name, title: entry.name }),
+      el("div", { class: "w-full break-all font-mono text-[10.5px] text-neutral-500", text: displayPath(entry.path) }),
     ]);
     detailsPane.append(previewHeader);
 
@@ -1226,43 +1280,39 @@ export function createFilesPage(): PageHandle {
       actionsRow.append(
         el("a", {
           href: filesApi.downloadUrl(entry.path),
-          class: "flex-1 flex items-center justify-center gap-1.5 rounded-lg border border-white/10 bg-white/5 py-1.5 text-xs font-medium text-neutral-200 hover:bg-white/10 hover:text-white transition-colors",
+          class: "btn flex-1 justify-center",
           text: "Download",
         }),
       );
     }
     if (entry.kind === "file" && isText(entry.name)) {
-      const editBtn = el("button", {
-        type: "button",
-        class: "flex-1 flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 transition-colors cursor-pointer",
-        text: "Open Editor",
-      });
-      editBtn.addEventListener("click", () => void openBuiltinEditor(entry));
+      const editBtn = btn("Open editor", () => void openBuiltinEditor(entry), "primary");
+      editBtn.classList.add("flex-1", "justify-center");
       actionsRow.append(editBtn);
     }
     detailsPane.append(actionsRow);
 
     // Visual Preview for Image or Text
     if (isImage(entry.name)) {
-      const imgCard = el("div", { class: "overflow-hidden rounded-xl border border-white/10 bg-black/40 p-1" }, [
+      const imgCard = el("div", { class: "overflow-hidden rounded-[7px] border border-neutral-800 bg-neutral-950 p-1" }, [
         el("img", {
           src: filesApi.downloadUrl(entry.path),
           alt: entry.name,
-          class: "max-h-56 w-full rounded-lg object-contain",
+          class: "max-h-56 w-full rounded-[5px] object-contain",
         }),
       ]);
       detailsPane.append(imgCard);
     } else if (isText(entry.name)) {
-      const previewCard = el("div", { class: "flex flex-col gap-1 rounded-xl border border-white/10 bg-black/40 p-2.5" }, [
+      const previewCard = el("div", { class: "flex flex-col gap-1 rounded-[7px] border border-neutral-800 bg-neutral-950 p-2.5" }, [
         el("div", { class: "flex items-center justify-between text-[10px] text-neutral-500" }, [
-          el("span", { text: "Preview (first 25 lines)" }),
+          el("span", { text: "First 25 lines" }),
           el("button", {
             type: "button",
-            class: "text-emerald-400 hover:underline cursor-pointer",
-            text: "Edit full",
+            class: "text-neutral-400 transition-colors hover:text-neutral-100 hover:underline",
+            text: "Open editor",
           }),
         ]),
-        el("pre", { class: "max-h-56 overflow-auto font-mono text-[10px] text-neutral-300 whitespace-pre-wrap break-all", text: "Loading…" }),
+        el("pre", { class: "max-h-56 overflow-auto whitespace-pre-wrap break-all font-mono text-[10px] text-neutral-400", text: "Loading…" }),
       ]);
       (previewCard.querySelector("button") as HTMLElement).addEventListener("click", () => void openBuiltinEditor(entry));
       const preEl = previewCard.querySelector("pre") as HTMLElement;
@@ -1277,11 +1327,11 @@ export function createFilesPage(): PageHandle {
     }
 
     // Metadata Properties Grid
-    const metaBox = el("div", { class: "flex flex-col gap-2 rounded-xl border border-white/5 bg-white/[0.02] p-3 text-xs" });
+    const metaBox = el("div", { class: "flex flex-col gap-1.5 rounded-[7px] border border-neutral-800 bg-neutral-950/60 p-3 text-[11px]" });
     const row = (label: string, val: string): HTMLElement =>
-      el("div", { class: "flex items-center justify-between" }, [
-        el("span", { class: "text-neutral-500", text: label }),
-        el("span", { class: "font-medium text-neutral-200 tabular", text: val }),
+      el("div", { class: "flex items-baseline justify-between gap-3" }, [
+        el("span", { class: "shrink-0 text-neutral-600", text: label }),
+        el("span", { class: "tabular truncate text-right font-medium text-neutral-300", text: val }),
       ]);
 
     metaBox.append(
@@ -1297,104 +1347,139 @@ export function createFilesPage(): PageHandle {
   // -------------------------------------------------------------------------
   // Windows 11 Style Context Menu
   // -------------------------------------------------------------------------
+  /**
+   * A floating menu, styled as a small raised panel.
+   *
+   * The three menus on this page used to carry their own translucent dark
+   * backgrounds; they now share one surface so a right-click looks like the
+   * rest of the app rather than a separate window.
+   */
+  function menuPanel(x: number, y: number, minWidth: number): HTMLElement {
+    const menu = el("div", {
+      class: "ss-context-menu fixed z-50 flex flex-col gap-px rounded-[7px] border border-neutral-700 bg-neutral-900 p-1 text-xs shadow-float",
+    });
+    menu.style.minWidth = `${minWidth}px`;
+    menu.style.left = `${Math.min(x, window.innerWidth - minWidth - 10)}px`;
+    menu.style.top = `${Math.min(y, window.innerHeight - 300)}px`;
+    return menu;
+  }
+
+  /** One row of a floating menu: icon, label, optional shortcut. */
+  function menuItem(
+    icon: string,
+    label: string,
+    action: () => void,
+    shortcut = "",
+    danger = false,
+  ): HTMLButtonElement {
+    const item = el("button", {
+      type: "button",
+      class: `flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left transition-colors ${
+        danger
+          ? "text-rose-400 hover:bg-rose-500/10"
+          : "text-neutral-300 hover:bg-neutral-800 hover:text-neutral-100"
+      }`,
+    }) as HTMLButtonElement;
+    item.append(
+      el("span", { class: "flex size-4 shrink-0 items-center justify-center", html: icon }),
+      el("span", { class: "flex-1", text: label }),
+    );
+    if (shortcut) {
+      item.append(el("span", { class: "font-mono text-[10px] text-neutral-600", text: shortcut }));
+    }
+    item.addEventListener("click", (e) => {
+      e.stopPropagation();
+      action();
+    });
+    return item;
+  }
+
+  function menuSeparator(): HTMLElement {
+    return el("div", { class: "my-1 border-t border-neutral-800" });
+  }
+
   function openContextMenu(entry: FileEntry, x: number, y: number): void {
     document.querySelectorAll(".ss-context-menu").forEach((m) => m.remove());
 
-    const menu = el("div", {
-      class: "ss-context-menu fixed z-50 flex min-w-56 flex-col gap-0.5 rounded-xl border border-white/10 bg-[#131722]/95 p-1.5 shadow-2xl backdrop-blur-xl text-xs",
-    });
+    const menu = menuPanel(x, y, 220);
 
-    // Positioning with bounds checking
-    const menuWidth = 230;
-    const menuHeight = 320;
-    menu.style.left = `${Math.min(x, window.innerWidth - menuWidth - 10)}px`;
-    menu.style.top = `${Math.min(y, window.innerHeight - menuHeight - 10)}px`;
+    const close = (): void => {
+      menu.remove();
+      document.removeEventListener("click", close);
+      document.removeEventListener("keydown", onKey);
+    };
+    const onKey = (ev: KeyboardEvent): void => {
+      if (ev.key === "Escape") close();
+    };
 
-    // 1. Top Quick Action Bar (Edit, Download, Rename, Copy, Delete)
-    const quickBar = el("div", { class: "flex items-center justify-around border-b border-white/10 pb-1.5 pt-0.5 px-1" });
-    const quickIcon = (icon: string, title: string, action: () => void, danger = false): HTMLElement => {
-      const btn = el("button", {
+    // A wrapping item closes the menu before running, so a modal opened by the
+    // action is not immediately shut by the menu's own outside-click handler.
+    const add = (icon: string, label: string, action: () => void, shortcut = "", danger = false): void => {
+      menu.append(
+        menuItem(icon, label, () => {
+          close();
+          action();
+        }, shortcut, danger),
+      );
+    };
+
+    // A strip of the four actions people reach for first, with no labels.
+    const quickBar = el("div", { class: "flex items-center justify-between border-b border-neutral-800 px-1 pb-1" });
+    const quick = (icon: string, title: string, action: () => void, danger = false): void => {
+      const node = el("button", {
         type: "button",
-        class: `flex size-7 items-center justify-center rounded-lg ${
-          danger ? "text-rose-400 hover:bg-rose-500/20" : "text-neutral-300 hover:bg-white/10 hover:text-white"
-        } transition-colors cursor-pointer`,
+        class: `flex size-7 items-center justify-center rounded-[5px] transition-colors ${
+          danger ? "text-rose-400 hover:bg-rose-500/15" : "text-neutral-400 hover:bg-neutral-800 hover:text-neutral-100"
+        }`,
         title,
         html: icon,
       });
-      btn.addEventListener("click", (e) => {
+      node.addEventListener("click", (e) => {
         e.stopPropagation();
         close();
         action();
       });
-      return btn;
+      quickBar.append(node);
     };
 
     if (entry.kind === "file" && isText(entry.name)) {
-      quickBar.append(quickIcon(ICONS.edit, "Edit in built-in editor", () => void openBuiltinEditor(entry)));
+      quick(ICONS.edit, "Open in the editor", () => void openBuiltinEditor(entry));
     }
     if (entry.kind !== "dir") {
-      quickBar.append(quickIcon(ICONS.download, "Download", () => (window.location.href = filesApi.downloadUrl(entry.path))));
+      quick(ICONS.download, "Download", () => (window.location.href = filesApi.downloadUrl(entry.path)));
     }
-    quickBar.append(
-      quickIcon(ICONS.rename, "Rename", () => void promptRename(entry)),
-      quickIcon(ICONS.copy, "Copy path", () => {
-        void copyToClipboard(entry.path).then((ok) => {
-          if (ok) {
-            status = `Copied ${entry.path}`;
-            renderChrome();
-          }
-        });
-      }),
-      quickIcon(ICONS.trash, "Delete", () => void removeEntry(entry), true),
-    );
+    quick(ICONS.rename, "Rename", () => void promptRename(entry));
+    quick(ICONS.copy, "Copy path", () => {
+      void copyToClipboard(entry.path).then((ok) => {
+        if (ok) {
+          status = `Copied ${entry.path}`;
+          renderChrome();
+        }
+      });
+    });
+    quick(ICONS.trash, "Delete", () => void removeEntry(entry), true);
     menu.append(quickBar);
 
-    // 2. Menu Items
-    const addItem = (icon: string, label: string, action: () => void, shortcut = "", danger = false): void => {
-      const item = el("button", {
-        type: "button",
-        class: `flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer ${
-          danger ? "text-rose-400 hover:bg-rose-500/10" : "text-neutral-200 hover:bg-white/[0.08] hover:text-white"
-        }`,
-      });
-      const iconSpan = el("span", { class: "size-4 flex items-center justify-center shrink-0", html: icon });
-      const labelSpan = el("span", { class: "flex-1", text: label });
-      item.append(iconSpan, labelSpan);
-      if (shortcut) {
-        item.append(el("span", { class: "text-[10px] text-neutral-500", text: shortcut }));
-      }
-      item.addEventListener("click", (e) => {
-        e.stopPropagation();
-        close();
-        action();
-      });
-      menu.append(item);
-    };
-
-    const separator = (): void => {
-      menu.append(el("div", { class: "my-1 border-t border-white/10" }));
-    };
-
     if (entry.kind === "dir") {
-      addItem(ICONS.folder, "Open", () => void load(entry.path), "Enter");
-      addItem(ICONS.archive, "Compress to .tar.zst", () => void promptName("Archive file name", (n) => filesApi.createArchive(entry.path, n)));
-      addItem(ICONS.download, "Download as archive", () => (window.location.href = filesApi.archiveUrl(entry.path)));
+      add(ICONS.folder, "Open", () => void load(entry.path), "Enter");
+      add(ICONS.archive, "Compress to .tar.zst", () => void promptName("Archive name", (n) => filesApi.createArchive(entry.path, n)));
+      add(ICONS.download, "Download as archive", () => (window.location.href = filesApi.archiveUrl(entry.path)));
     } else {
       if (isText(entry.name)) {
-        addItem(ICONS.edit, "Edit with Code Editor", () => void openBuiltinEditor(entry));
+        add(ICONS.edit, "Edit in the editor", () => void openBuiltinEditor(entry));
       }
-      addItem(ICONS.download, "Download", () => (window.location.href = filesApi.downloadUrl(entry.path)));
-      addItem(ICONS.panel, "View details", () => {
+      add(ICONS.download, "Download", () => (window.location.href = filesApi.downloadUrl(entry.path)));
+      add(ICONS.panel, "Show details", () => {
         preview = entry;
         showDetailsPane = true;
         render();
       });
     }
 
-    separator();
+    menu.append(menuSeparator());
 
     if (entry.kind === "file" && isArchive(entry.name)) {
-      addItem(ICONS.archive, "Extract archive", async () => {
+      add(ICONS.archive, "Extract here", async () => {
         busy = true;
         status = "extracting…";
         renderChrome();
@@ -1411,8 +1496,8 @@ export function createFilesPage(): PageHandle {
       });
     }
 
-    addItem(ICONS.rename, "Rename", () => void promptRename(entry), "F2");
-    addItem(ICONS.copy, "Copy path", () => {
+    add(ICONS.rename, "Rename", () => void promptRename(entry), "F2");
+    add(ICONS.copy, "Copy path", () => {
       void copyToClipboard(entry.path).then((ok) => {
         if (ok) {
           status = `Copied ${entry.path}`;
@@ -1421,24 +1506,14 @@ export function createFilesPage(): PageHandle {
       });
     });
 
-    separator();
-
     if (entry.kind === "file") {
-      addItem(ICONS.lock, "Permissions (chmod)", () => void promptPermissions(entry));
-      addItem(ICONS.user, "Ownership (chown)", () => void promptOwner(entry));
-      separator();
+      menu.append(menuSeparator());
+      add(ICONS.lock, "Permissions (chmod)", () => void promptPermissions(entry));
+      add(ICONS.user, "Ownership (chown)", () => void promptOwner(entry));
     }
 
-    addItem(ICONS.trash, "Delete", () => void removeEntry(entry), "Del", true);
-
-    const close = (): void => {
-      menu.remove();
-      document.removeEventListener("click", close);
-      document.removeEventListener("keydown", onKey);
-    };
-    const onKey = (ev: KeyboardEvent): void => {
-      if (ev.key === "Escape") close();
-    };
+    menu.append(menuSeparator());
+    add(ICONS.trash, "Delete", () => void removeEntry(entry), "Del", true);
 
     document.body.append(menu);
     window.setTimeout(() => {
@@ -1450,32 +1525,7 @@ export function createFilesPage(): PageHandle {
   function openBlankContextMenu(x: number, y: number): void {
     document.querySelectorAll(".ss-context-menu").forEach((m) => m.remove());
 
-    const menu = el("div", {
-      class: "ss-context-menu fixed z-50 flex min-w-48 flex-col gap-0.5 rounded-xl border border-white/10 bg-[#131722]/95 p-1.5 shadow-2xl backdrop-blur-xl text-xs",
-    });
-    menu.style.left = `${Math.min(x, window.innerWidth - 210)}px`;
-    menu.style.top = `${Math.min(y, window.innerHeight - 200)}px`;
-
-    const addItem = (icon: string, label: string, action: () => void): void => {
-      const item = el("button", {
-        type: "button",
-        class: "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs text-neutral-200 hover:bg-white/[0.08] hover:text-white transition-colors cursor-pointer",
-      });
-      item.append(el("span", { class: "size-4 flex items-center justify-center shrink-0", html: icon }), el("span", { text: label }));
-      item.addEventListener("click", (e) => {
-        e.stopPropagation();
-        close();
-        action();
-      });
-      menu.append(item);
-    };
-
-    addItem(ICONS.plus, "New folder", () => void promptName("New folder", (n) => filesApi.mkdir(join(current, n))));
-    addItem(ICONS.fileCode, "New file", () => void promptName("New file", (n) => filesApi.createFile(join(current, n))));
-    addItem(ICONS.upload, "Upload files", () => uploadInput.click());
-    menu.append(el("div", { class: "my-1 border-t border-white/10" }));
-    addItem(ICONS.refresh, "Refresh", () => void load(current, false));
-    addItem(ICONS.copy, "Copy folder path", () => void copyToClipboard(current));
+    const menu = menuPanel(x, y, 200);
 
     const close = (): void => {
       menu.remove();
@@ -1485,6 +1535,22 @@ export function createFilesPage(): PageHandle {
     const onKey = (ev: KeyboardEvent): void => {
       if (ev.key === "Escape") close();
     };
+
+    const add = (icon: string, label: string, action: () => void): void => {
+      menu.append(
+        menuItem(icon, label, () => {
+          close();
+          action();
+        }),
+      );
+    };
+
+    add(ICONS.folder, "New folder", () => void promptName("New folder", (n) => filesApi.mkdir(join(current, n))));
+    add(ICONS.fileCode, "New file", () => void promptName("New file", (n) => filesApi.createFile(join(current, n))));
+    add(ICONS.upload, "Upload files", () => uploadInput.click());
+    menu.append(menuSeparator());
+    add(ICONS.refresh, "Refresh", () => void load(current, false));
+    add(ICONS.copy, "Copy this path", () => void copyToClipboard(current));
 
     document.body.append(menu);
     window.setTimeout(() => {
@@ -1496,33 +1562,30 @@ export function createFilesPage(): PageHandle {
   function openNewMenu(anchor: HTMLElement): void {
     document.querySelectorAll(".ss-context-menu").forEach((m) => m.remove());
     const rect = anchor.getBoundingClientRect();
-    const menu = el("div", {
-      class: "ss-context-menu fixed z-50 flex min-w-44 flex-col gap-0.5 rounded-xl border border-white/10 bg-[#131722]/95 p-1.5 shadow-2xl backdrop-blur-xl text-xs",
-    });
+    const menu = menuPanel(rect.left, rect.bottom + 4, 180);
+
+    // Anchor under the button rather than clamping to the viewport, which the
+    // shared helper does for pointer positions.
     menu.style.left = `${rect.left}px`;
     menu.style.top = `${rect.bottom + 4}px`;
-
-    const addItem = (icon: string, label: string, action: () => void): void => {
-      const item = el("button", {
-        type: "button",
-        class: "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs text-neutral-200 hover:bg-white/[0.08] hover:text-white transition-colors cursor-pointer",
-      });
-      item.append(el("span", { class: "size-4 flex items-center justify-center shrink-0", html: icon }), el("span", { text: label }));
-      item.addEventListener("click", (e) => {
-        e.stopPropagation();
-        close();
-        action();
-      });
-      menu.append(item);
-    };
-
-    addItem(ICONS.folder, "New folder", () => void promptName("New folder", (n) => filesApi.mkdir(join(current, n))));
-    addItem(ICONS.fileCode, "New file", () => void promptName("New file", (n) => filesApi.createFile(join(current, n))));
 
     const close = (): void => {
       menu.remove();
       document.removeEventListener("click", close);
     };
+
+    const add = (icon: string, label: string, action: () => void): void => {
+      menu.append(
+        menuItem(icon, label, () => {
+          close();
+          action();
+        }),
+      );
+    };
+
+    add(ICONS.folder, "New folder", () => void promptName("New folder", (n) => filesApi.mkdir(join(current, n))));
+    add(ICONS.fileCode, "New file", () => void promptName("New file", (n) => filesApi.createFile(join(current, n))));
+
     document.body.append(menu);
     window.setTimeout(() => document.addEventListener("click", close), 0);
   }
@@ -1545,18 +1608,19 @@ export function createFilesPage(): PageHandle {
     let savedContent = file.content;
 
     const overlay = el("div", {
-      class: "fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 md:p-6",
+      class: "fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 md:p-6",
     });
 
     const modalWindow = el("div", {
-      class: "flex h-full max-h-[92vh] w-full max-w-5xl flex-col rounded-2xl border border-white/10 bg-[#0e1118] shadow-2xl overflow-hidden",
+      class: "panel flex h-full max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden shadow-float",
     });
 
     // Editor Header
     const dirtyBadge = el("span", {
-      class: "hidden rounded-full bg-amber-400/20 px-2 py-0.5 text-[10px] font-semibold text-amber-300 ring-1 ring-amber-400/30",
+      class: "badge badge-warn",
       text: "Unsaved",
     });
+    dirtyBadge.classList.add("hidden");
 
     const saveStatusNotice = el("span", {
       class: "hidden items-center gap-1 text-[11px] font-medium text-emerald-400",
@@ -1564,44 +1628,47 @@ export function createFilesPage(): PageHandle {
     });
 
     const header = el("div", {
-      class: "flex h-12 shrink-0 items-center justify-between border-b border-white/10 bg-[#131722]/90 px-4",
+      class: "flex h-11 shrink-0 items-center justify-between border-b border-neutral-800 px-3",
     });
 
-    const fileMeta = el("div", { class: "flex items-center gap-3 min-w-0" }, [
-      el("span", { class: "size-5 flex items-center justify-center text-cyan-400 shrink-0", html: getFileIcon(entry) }),
-      el("div", { class: "flex flex-col min-w-0" }, [
+    const fileMeta = el("div", { class: "flex min-w-0 items-center gap-2.5" }, [
+      el("span", { class: "flex size-4 shrink-0 items-center justify-center", html: getFileIcon(entry) }),
+      el("div", { class: "flex min-w-0 flex-col" }, [
         el("div", { class: "flex items-center gap-2" }, [
-          el("span", { class: "font-semibold text-white text-xs truncate", text: entry.name }),
+          el("span", { class: "truncate text-xs font-semibold text-neutral-100", text: entry.name }),
           dirtyBadge,
         ]),
-        el("span", { class: "font-mono text-[10px] text-neutral-500 truncate", text: entry.path }),
+        el("span", { class: "truncate font-mono text-[10px] text-neutral-600", text: displayPath(entry.path) }),
       ]),
     ]);
 
-    const headerActions = el("div", { class: "flex items-center gap-2 shrink-0" });
+    const headerActions = el("div", { class: "flex shrink-0 items-center gap-2" });
 
     const statsInfo = el("span", {
-      class: "hidden sm:inline-block tabular text-[11px] text-neutral-400 font-mono mr-2",
+      class: "tabular mr-1 hidden font-mono text-[11px] text-neutral-600 sm:inline-block",
       text: `${file.mime} · ${bytes(file.size)}`,
     });
 
-    const wrapBtn = el("button", {
-      type: "button",
-      class: "rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-neutral-300 hover:bg-white/10 hover:text-white transition-colors cursor-pointer",
-      text: "Wrap",
-      title: "Toggle Word Wrap",
-    });
+    const wrapBtn = btn("wrap", undefined, "default", true);
+    wrapBtn.title = "Wrap long lines";
 
-    const saveBtn = document.createElement("button");
-    saveBtn.type = "button";
-    saveBtn.className = "flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-500 shadow-sm transition-colors cursor-pointer";
-    saveBtn.innerHTML = `<span>Save</span> <span class="text-[10px] opacity-75 font-mono">(Ctrl+S)</span>`;
+    const saveBtn = btn("Save", undefined, "primary");
+
+    /** The Save label carries its shortcut until a save is in flight. */
+    const resetSaveLabel = (): void => {
+      saveBtn.replaceChildren(
+        el("span", { text: "Save" }),
+        el("span", { class: "font-mono text-[10px] opacity-60", text: "Ctrl+S" }),
+      );
+    };
+    resetSaveLabel();
 
     const closeBtn = el("button", {
       type: "button",
-      class: "flex size-7 items-center justify-center rounded-lg text-neutral-400 hover:bg-white/10 hover:text-white transition-colors cursor-pointer",
+      class:
+        "flex size-6 items-center justify-center rounded text-neutral-500 transition-colors hover:bg-neutral-800 hover:text-neutral-100",
       html: ICONS.close,
-      title: "Close editor (Esc)",
+      title: "Close the editor (Esc)",
     });
 
     headerActions.append(saveStatusNotice, statsInfo, wrapBtn, saveBtn, closeBtn);
@@ -1610,23 +1677,25 @@ export function createFilesPage(): PageHandle {
 
     if (file.truncated) {
       const truncBanner = el("div", {
-        class: "flex items-center gap-2 border-b border-amber-500/20 bg-amber-500/10 px-4 py-2 text-xs text-amber-300",
+        class: "flex items-center gap-2 border-b border-amber-500/20 bg-amber-500/10 px-3 py-2 text-[11.5px] text-amber-300",
       }, [
-        el("span", { class: "font-semibold", text: "Warning:" }),
-        el("span", { text: "This file exceeds the editor buffer limit and is truncated. Saving will permanently overwrite the file with only this loaded portion." }),
+        el("span", { class: "font-semibold", text: "Truncated:" }),
+        el("span", { text: "This file is larger than the editor buffer. Saving writes only the part shown and discards the rest." }),
       ]);
       modalWindow.append(truncBanner);
     }
 
     // Editor Area with Gutter & Textarea
-    const editorBody = el("div", { class: "flex min-h-0 flex-1 bg-[#0b0d13] overflow-hidden" });
+    const editorBody = el("div", { class: "flex min-h-0 flex-1 overflow-hidden bg-neutral-950" });
 
     const lineGutter = el("div", {
-      class: "w-12 shrink-0 select-none overflow-hidden bg-black/25 py-3 pr-3 text-right font-mono text-[11px] text-neutral-600 border-r border-white/5",
+      class:
+        "w-11 shrink-0 select-none overflow-hidden border-r border-neutral-800 py-3 pr-2.5 text-right font-mono text-[11px] leading-relaxed text-neutral-700",
     });
 
     const textarea = el("textarea", {
-      class: "flex-1 overflow-auto bg-transparent p-3 font-mono text-[12px] leading-relaxed text-neutral-100 outline-none selection:bg-emerald-500/30 whitespace-pre",
+      class:
+        "flex-1 resize-none overflow-auto whitespace-pre bg-transparent p-3 font-mono text-[12px] leading-relaxed text-neutral-200 outline-none focus:ring-0",
       spellcheck: false,
     }) as HTMLTextAreaElement;
     textarea.value = file.content;
@@ -1635,7 +1704,8 @@ export function createFilesPage(): PageHandle {
 
     // Footer with line and column count
     const footer = el("div", {
-      class: "flex h-7 shrink-0 items-center justify-between border-t border-white/5 bg-[#0f1219] px-4 font-mono text-[10px] text-neutral-500",
+      class:
+        "flex h-7 shrink-0 items-center justify-between border-t border-neutral-800 px-3 font-mono text-[10px] text-neutral-600",
     });
     const cursorInfo = el("span", { text: "Ln 1, Col 1" });
     const lineCountInfo = el("span", { text: `${file.content.split("\n").length} lines` });
@@ -1709,7 +1779,7 @@ export function createFilesPage(): PageHandle {
       wordWrap = !wordWrap;
       textarea.classList.toggle("whitespace-pre", !wordWrap);
       textarea.classList.toggle("whitespace-pre-wrap", wordWrap);
-      wrapBtn.classList.toggle("bg-white/10", wordWrap);
+      wrapBtn.classList.toggle("btn-primary", wordWrap);
     });
 
     const performSave = async (): Promise<void> => {
@@ -1741,7 +1811,7 @@ export function createFilesPage(): PageHandle {
         renderChrome();
       } finally {
         saveBtn.disabled = false;
-        saveBtn.innerHTML = `<span>Save</span> <span class="text-[10px] opacity-75 font-mono">(Ctrl+S)</span>`;
+        resetSaveLabel();
       }
     };
 
@@ -1776,120 +1846,81 @@ export function createFilesPage(): PageHandle {
   }
 
   // -------------------------------------------------------------------------
-  // Dialogs & Modals
+  // Dialogs
   // -------------------------------------------------------------------------
   function openArchiveDialog(targetPath: string): void {
     const targetName = targetPath.split("/").pop() || targetPath;
-    const close = modal(
-      `Compress ${targetName}`,
-      el("div", { class: "flex flex-col gap-4 text-xs" }, [
-        el("p", { class: "text-neutral-400", text: "Choose how to create or download this archive (.tar.zst):" }),
-        el("div", { class: "flex gap-2" }, [
-          el("button", {
-            type: "button",
-            class: "flex-1 rounded-lg bg-emerald-600 px-3 py-2 font-semibold text-white hover:bg-emerald-500 transition-colors cursor-pointer",
-            text: "Create archive here",
-          }, []),
-          el("button", {
-            type: "button",
-            class: "flex-1 rounded-lg border border-white/10 bg-white/5 px-3 py-2 font-semibold text-neutral-300 hover:bg-white/10 hover:text-white transition-colors cursor-pointer",
-            text: "Download as archive",
-          }),
-        ]),
-      ]),
-    );
+    const dialog = openModal(`Compress ${targetName}`, "max-w-md");
 
-    const buttons = document.querySelectorAll(".ss-modal-content button");
-    if (buttons[0]) {
-      buttons[0].addEventListener("click", async () => {
-        close();
+    const createBtn = btn("Create here", () => {
+      dialog.close();
+      void (async () => {
         try {
-          status = "Archiving…";
+          status = "archiving…";
           renderChrome();
           await filesApi.createArchive(targetPath);
-          status = "Archive created";
+          status = "archive created";
           await load(current, false);
         } catch (err) {
           status = errorText(err);
           renderChrome();
         }
-      });
-    }
-    if (buttons[1]) {
-      buttons[1].addEventListener("click", () => {
-        close();
-        window.location.href = filesApi.archiveUrl(targetPath);
-      });
-    }
-  }
+      })();
+    }, "primary");
 
-  function modal(title: string, content: HTMLElement): () => void {
-    const overlay = el("div", {
-      class: "fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4",
+    const downloadBtn = btn("Download", () => {
+      dialog.close();
+      window.location.href = filesApi.archiveUrl(targetPath);
     });
-    const panel = el("div", {
-      class: "ss-modal-content flex w-full max-w-md flex-col gap-3 rounded-2xl border border-white/10 bg-[#131722] p-5 shadow-2xl",
-    });
-    const close = (): void => overlay.remove();
 
-    const topBar = el("div", { class: "flex items-center justify-between border-b border-white/10 pb-3" }, [
-      el("span", { class: "text-sm font-semibold text-white", text: title }),
-      el("button", {
-        type: "button",
-        class: "text-neutral-400 hover:text-white transition-colors cursor-pointer",
-        html: ICONS.close,
+    dialog.body.append(
+      el("p", {
+        class: "text-[12.5px] leading-relaxed text-neutral-400",
+        text: `A .tar.zst of ${targetName} is written next to it, or handed to you as a download.`,
       }),
-    ]);
-    (topBar.querySelector("button") as HTMLElement).addEventListener("click", close);
-
-    panel.append(topBar, content);
-    overlay.append(panel);
-    document.body.append(overlay);
-
-    overlay.addEventListener("mousedown", (e) => {
-      if (e.target === overlay) close();
-    });
-    return close;
+      el("div", { class: "flex justify-end gap-2 pt-1" }, [btn("Cancel", () => dialog.close()), downloadBtn, createBtn]),
+    );
   }
 
-  async function promptName(title: string, onSubmit: (val: string) => Promise<unknown>, initial = ""): Promise<void> {
-    const input = el("input", {
-      type: "text",
-      value: initial,
-      class: "w-full rounded-lg border border-white/10 bg-black/40 px-3 py-2 font-mono text-xs text-white outline-none focus:border-emerald-500",
-    }) as HTMLInputElement;
+  async function promptName(
+    title: string,
+    onSubmit: (val: string) => Promise<unknown>,
+    initial = "",
+    confirmLabel = "Confirm",
+  ): Promise<void> {
+    const dialog = openModal(title, "max-w-md");
 
-    const error = el("div", { class: "min-h-4 text-xs text-rose-400" });
-    const submitBtn = document.createElement("button");
-    submitBtn.type = "button";
-    submitBtn.className = "rounded-lg bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-500 transition-colors cursor-pointer";
-    submitBtn.textContent = "Confirm";
+    // Matches every other modal's input, rather than a browser-default box.
+    const input = textInput(initial, () => undefined, { class: "w-full font-mono" });
 
-    const close = modal(
-      title,
-      el("div", { class: "flex flex-col gap-3" }, [input, error, submitBtn]),
-    );
+    const error = el("div", { class: "min-h-4 text-[11.5px] text-rose-400" });
+    const submitBtn = btn(confirmLabel, () => void execute(), "primary");
 
-    const execute = async (): Promise<void> => {
+    async function execute(): Promise<void> {
       const val = input.value.trim();
       if (!val) return;
       try {
         submitBtn.disabled = true;
         await onSubmit(val);
-        close();
+        dialog.close();
         await load(current, false);
       } catch (err) {
         error.textContent = errorText(err);
       } finally {
         submitBtn.disabled = false;
       }
-    };
+    }
 
     submitBtn.addEventListener("click", () => void execute());
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter") void execute();
-      if (e.key === "Escape") close();
     });
+
+    dialog.body.append(
+      input,
+      error,
+      el("div", { class: "flex justify-end gap-2 pt-1" }, [btn("Cancel", () => dialog.close()), submitBtn]),
+    );
 
     window.setTimeout(() => {
       input.focus();
@@ -1902,21 +1933,23 @@ export function createFilesPage(): PageHandle {
       `Rename ${entry.name}`,
       (name) => filesApi.rename(entry.path, join(parentOf(entry.path), name)),
       entry.name,
+      "Rename",
     );
   }
 
   function promptPermissions(entry: FileEntry): void {
     void promptName(
-      `Change Mode for ${entry.name}`,
+      `Change mode for ${entry.name}`,
       (mode) => filesApi.chmod(entry.path, mode),
       entry.mode ?? "644",
+      "Apply",
     );
   }
 
   async function promptOwner(entry: FileEntry): Promise<void> {
     const accounts = await filesApi.accounts().catch(() => ({ users: [], groups: [] }));
-    let user = entry.owner ?? "";
-    let group = entry.group ?? "";
+    const user = entry.owner ?? "";
+    const group = entry.group ?? "";
 
     const userList = document.createElement("datalist");
     userList.id = "ss-file-users";
@@ -1934,61 +1967,52 @@ export function createFilesPage(): PageHandle {
       groupList.append(opt);
     }
 
-    const userInput = el("input", {
-      type: "text",
-      value: user,
-      placeholder: "e.g. root",
-      class: "w-full rounded-lg border border-white/10 bg-black/40 px-3 py-2 text-xs text-white outline-none focus:border-emerald-500",
-    }) as HTMLInputElement;
+    const userInput = textInput(user, () => undefined, { placeholder: "e.g. root", class: "w-full" });
     userInput.setAttribute("list", "ss-file-users");
 
-    const groupInput = el("input", {
-      type: "text",
-      value: group,
-      placeholder: "e.g. stack-stack",
-      class: "w-full rounded-lg border border-white/10 bg-black/40 px-3 py-2 text-xs text-white outline-none focus:border-emerald-500",
-    }) as HTMLInputElement;
+    const groupInput = textInput(group, () => undefined, { placeholder: "e.g. stack-stack", class: "w-full" });
     groupInput.setAttribute("list", "ss-file-groups");
 
-    const error = el("div", { class: "min-h-4 text-xs text-rose-400" });
-    const applyBtn = document.createElement("button");
-    applyBtn.type = "button";
-    applyBtn.className = "rounded-lg bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-500 transition-colors cursor-pointer";
-    applyBtn.textContent = "Apply Ownership";
+    const error = el("div", { class: "min-h-4 text-[11.5px] text-rose-400" });
+    const applyBtn = btn("Apply", () => void apply(), "primary");
+    const dialog = openModal(`Change owner of ${entry.name}`, "max-w-md");
 
-    const form = el("div", { class: "flex flex-col gap-3 text-xs" }, [
-      el("div", { class: "flex flex-col gap-1" }, [el("label", { class: "text-neutral-400", text: "Owner user:" }), userInput, userList]),
-      el("div", { class: "flex flex-col gap-1" }, [el("label", { class: "text-neutral-400", text: "Owner group:" }), groupInput, groupList]),
-      error,
-      applyBtn,
-    ]);
-
-    const close = modal(`Change Owner for ${entry.name}`, form);
-
-    applyBtn.addEventListener("click", async () => {
-      user = userInput.value.trim();
-      group = groupInput.value.trim();
+    async function apply(): Promise<void> {
       try {
         applyBtn.disabled = true;
-        await filesApi.chown(entry.path, user || null, group || null);
-        close();
+        await filesApi.chown(entry.path, userInput.value.trim() || null, groupInput.value.trim() || null);
+        dialog.close();
         await load(current, false);
       } catch (err) {
         error.textContent = errorText(err);
       } finally {
         applyBtn.disabled = false;
       }
-    });
+    }
+
+    dialog.body.append(
+      el("label", { class: "flex flex-col gap-1" }, [
+        el("span", { class: "label-micro", text: "User" }),
+        userInput,
+        userList,
+      ]),
+      el("label", { class: "flex flex-col gap-1" }, [
+        el("span", { class: "label-micro", text: "Group" }),
+        groupInput,
+        groupList,
+      ]),
+      error,
+      el("div", { class: "flex justify-end gap-2 pt-1" }, [btn("Cancel", () => dialog.close()), applyBtn]),
+    );
   }
 
   async function removeEntry(entry: FileEntry): Promise<void> {
     const isDir = entry.kind === "dir";
-    const prompt = isDir
-      ? `Delete directory '${entry.name}' and all its contents?`
-      : `Delete file '${entry.name}'?`;
     const confirmed = await confirmDialog({
-      title: "Delete",
-      message: prompt,
+      title: `Delete ${entry.name}`,
+      message: isDir
+        ? "The folder and everything inside it is removed from disk. Nothing goes to a trash you can restore from."
+        : "The file is removed from disk. Nothing goes to a trash you can restore from.",
       confirmLabel: "Delete",
       danger: true,
     });

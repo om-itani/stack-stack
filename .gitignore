@@ -21,3 +21,7 @@ dev-config.json
 
 # Cloudflare snapshots taken before changes (rollback source)
 .cf-backup/
+
+# Local scratch trees for previewing the interface; never committed.
+.preview-data/
+.preview-files/

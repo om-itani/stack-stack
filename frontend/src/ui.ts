@@ -698,8 +698,12 @@ export function panel(title: string, extraClass = ""): { root: HTMLElement; body
 type AttrValue = string | number | boolean | EventListener | null | undefined;
 
 /**
- * `attrs`keys: `class`, `text`, `value`, `checked`, `disabled`, any other
- * attribute verbatim, and `on<event>`for listeners.
+ * `attrs` keys: `class`, `text`, `html`, `value`, `checked`, `disabled`, an
+ * `on<event>` for a listener, and any other key as an attribute verbatim.
+ *
+ * `html` sets markup rather than text. It exists for the inline SVG icons the
+ * pages carry; it is not a place to put data from the API, which goes through
+ * `text` so it can never be parsed as markup.
  */
 export function el(
   tag: string,
@@ -715,6 +719,8 @@ export function el(
       node.className = String(value);
     } else if (key === "text") {
       node.textContent = String(value);
+    } else if (key === "html") {
+      node.innerHTML = String(value);
     } else if (key.startsWith("on") && typeof value === "function") {
       node.addEventListener(key.slice(2), value as EventListener);
     } else if (key === "checked") {
