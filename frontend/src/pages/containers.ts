@@ -383,10 +383,11 @@ export function createContainersPage(): PageHandle {
     const search = textInput(searchText, (value) => {
       query = value;
       void refresh();
-    }, { type: "search", placeholder: "Search apps, or type any Docker Hub image…" });
+    }, { type: "search", placeholder: "Search 89 apps, or anything on Docker Hub…" });
 
     const status = el("span", { class: "tabular text-[11px] text-neutral-500" });
-    const results = el("div", { class: "flex max-h-[60vh] flex-col gap-2 overflow-y-auto" });
+    const hubStatus = el("span", { class: "tabular text-[10.5px] text-amber-400" });
+    const results = el("div", { class: "flex max-h-[60vh] flex-col gap-1 overflow-y-auto" });
 
     /**
      * A sequence number, not a busy flag.
@@ -411,23 +412,25 @@ export function createContainersPage(): PageHandle {
           app.tags.some((tag) => tag.toLowerCase().includes(needle)),
       );
 
-      // Show the local results immediately; Docker Hub is only consulted when
-      // the catalog has nothing, since its entries are better and a network
-      // round trip on every keystroke is wasteful.
+      // Catalog results paint first so typing feels immediate, then Docker Hub
+      // augments them. Querying Hub on every keystroke would be wasteful, so it
+      // is debounced below; showing it *only* when the catalog missed made it
+      // invisible — a search that matched the catalog never revealed that Hub
+      // was available at all.
       hubResults = null;
-      if (needle && matches.length === 0) {
-        paint(matches);
+      paint(matches);
+
+      if (needle) {
         try {
           const found = await hubApi.search(query.trim());
           if (ticket !== searchSeq) return; // a newer search won
           hubResults = found.available ? found.results : null;
           if (!found.available) {
-            status.textContent = "Docker Hub search is unavailable on this host — showing catalog only";
+            hubStatus.textContent = "Docker Hub is unavailable on this host";
           }
-        } catch (err) {
+        } catch {
           if (ticket !== searchSeq) return;
           hubResults = null;
-          status.textContent = errorText(err);
         }
       }
 
@@ -438,42 +441,27 @@ export function createContainersPage(): PageHandle {
 
     function paint(matches: App[]): void {
       results.replaceChildren();
-      status.textContent =
-        matches.length > 0
-          ? matches.length + " app(s)"
-          : hubResults
-            ? hubResults.length + " Docker Hub result(s)"
-            : query
-              ? "nothing found"
-              : "";
+      hubStatus.textContent = "";
 
-      if (matches.length === 0 && hubResults && hubResults.length > 0) {
-        for (const repo of hubResults) {
-          const line = rowLine({
-            name: repo.name,
-            sub: repo.description || "no description",
-            tags: [badge(repo.is_official ? "official" : "community", repo.is_official ? "ok" : "muted")],
-            actions: [
-              btn("add", () => {
-                modal.close();
-                openImageSetup(repo.name);
-              }, "default", true),
-            ],
-          });
-          results.append(line);
-        }
+      const hubCount = hubResults?.length ?? 0;
+      status.textContent = query
+        ? matches.length + " in the catalog" + (hubResults ? ` · ${hubCount} on Docker Hub` : "")
+        : matches.length + " apps";
+
+      // Empty with no query means the catalog has not arrived; say so rather
+      // than showing a blank panel that reads as broken.
+      if (!query && matches.length === 0) {
+        results.append(emptyNote("Loading the app catalog…"));
         return;
       }
 
-      if (matches.length === 0) {
+      if (query && matches.length === 0) {
         results.append(
-          emptyNote(
-            query
-              ? "Nothing in the catalog or on Docker Hub matches that. Try a shorter name."
-              : "The catalog has not loaded yet.",
-          ),
+          el("p", {
+            class: "px-1 pb-1 text-[11.5px] text-neutral-500",
+            text: "No catalog app matches that. Docker Hub results appear below.",
+          }),
         );
-        return;
       }
 
       for (const app of matches) {
@@ -498,6 +486,35 @@ export function createContainersPage(): PageHandle {
           ],
         });
         results.append(line);
+      }
+
+      // Docker Hub results sit underneath the catalog ones, labelled, so both
+      // sources are visible at once instead of one hiding the other.
+      if (hubResults && hubResults.length > 0) {
+        results.append(
+          el("div", {
+            class: "mt-2 flex items-baseline gap-2 border-t border-white/5 pt-2",
+          }, [
+            el("span", { class: "label-micro", text: "Docker Hub" }),
+            el("span", { class: "text-[10.5px] text-neutral-600", text: "images you configure yourself" }),
+            el("span", { class: "ml-auto" }, [hubStatus]),
+          ]),
+        );
+        for (const repo of hubResults) {
+          results.append(
+            rowLine({
+              name: repo.name,
+              sub: repo.description || "no description",
+              tags: [badge(repo.is_official ? "official" : "community", repo.is_official ? "ok" : "muted")],
+              actions: [
+                btn("add", () => {
+                  modal.close();
+                  openImageSetup(repo.name);
+                }, "default", true),
+              ],
+            }),
+          );
+        }
       }
     }
 
