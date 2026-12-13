@@ -14,6 +14,7 @@ import type { ScheduledTask, TasksState } from "../api";
 import {
   badge,
   btn,
+  confirmDialog,
   el,
   emptyNote,
   field,
@@ -147,7 +148,13 @@ export function createTasksPage(): PageHandle {
   }
 
   async function removeTask(task: ScheduledTask): Promise<void> {
-    if (!window.confirm(`Delete task ${task.name}?`)) {
+    const confirmed = await confirmDialog({
+      title: "Delete scheduled task",
+      message: `“${task.name}” will be removed. It will not run again.`,
+      confirmLabel: "Delete task",
+      danger: true,
+    });
+    if (!confirmed) {
       return;
     }
     try {
