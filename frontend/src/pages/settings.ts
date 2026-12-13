@@ -13,6 +13,7 @@ import { authApi, ddnsApi, notifyApi, systemBackupApi } from "../api";
 import type { DdnsState, NotifyConfig, ProviderConfig } from "../api";
 import {
   btn,
+  confirmDialog,
   checkbox,
   collapsible,
   el,
@@ -486,7 +487,13 @@ function disasterRecoverySection(): { root: HTMLElement; refresh: () => void } {
     const file = fileInput.files?.[0];
     if (!file) return;
 
-    if (!window.confirm(`Warning: Restoring "${file.name}" will overwrite existing configurations, secrets, and stacks. Do you want to proceed?`)) {
+    const proceed = await confirmDialog({
+      title: "Restore from backup",
+      message: `Restoring "${file.name}" replaces the current configuration, secrets and stacks on this machine. Anything not in the backup is lost.`,
+      confirmLabel: "Restore",
+      danger: true,
+    });
+    if (!proceed) {
       fileInput.value = "";
       return;
     }

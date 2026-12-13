@@ -14,6 +14,7 @@ import { showToast } from "../toast";
 import {
   badge,
   btn,
+  confirmDialog,
   button,
   bytes,
   checkbox,
@@ -218,7 +219,13 @@ export function createBackupsPage(): PageHandle {
         btn("credentials", () => openCredentialsModal(job), "ghost", true),
         btn("edit", () => openJobWizard(structuredClone(job), false), "ghost", true),
         btn("delete", async () => {
-          if (!window.confirm(`Delete backup job '${job.name}' (${job.id})? Existing repository snapshots will not be destroyed.`)) return;
+          const confirmed = await confirmDialog({
+            title: "Delete backup job",
+            message: `"${job.name}" is removed from the schedule. Snapshots already in the repository are kept, so you can still restore from them.`,
+            confirmLabel: "Delete job",
+            danger: true,
+          });
+          if (!confirmed) return;
           const remaining = state!.config.jobs.filter((entry) => entry.id !== job.id);
           await withBusy(() => backupApi.saveConfig({ jobs: remaining }));
           showToast({ tone: "info", title: "Job Deleted", message: `Backup job '${job.name}' removed` });

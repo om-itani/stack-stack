@@ -1,0 +1,520 @@
+/**
+ * Logs page (journald).
+ *
+ * Unit picker, severity filter, tail depth, client-side search, and a follow
+ * mode that streams new lines over the WebSocket. Strictly isolates and follows
+ * logs for the chosen unit only.
+ */
+
+import { logsApi } from "../api";
+import type { LogEntry, LogsState } from "../api";
+import { showToast } from "../toast";
+import { btn, debounce, dropdown, el, emptyNote, field, pageHead, textInput } from "../ui";
+
+export interface PageHandle {
+  root: HTMLElement;
+  onShow?: () => void;
+  onHide?: () => void;
+}
+
+const DEFAULT_PRIORITIES: [string, string][] = [
+  ["", "any severity"],
+  ["3", "error"],
+  ["4", "warning"],
+  ["5", "notice"],
+  ["6", "info"],
+  ["7", "debug"],
+];
+
+const LEVEL_CLASS: Record<number, string> = {
+  0: "text-rose-500 font-bold",
+  1: "text-rose-500 font-semibold",
+  2: "text-rose-400 font-semibold",
+  3: "text-rose-400 font-medium",
+  4: "text-amber-400",
+  5: "text-neutral-300",
+  6: "text-neutral-400",
+  7: "text-neutral-500",
+};
+
+const LEVEL_LABEL: Record<number, string> = {
+  0: "EMERG",
+  1: "ALERT",
+  2: "CRIT",
+  3: "ERR",
+  4: "WARN",
+  5: "NOTE",
+  6: "INFO",
+  7: "DEBUG",
+};
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function formatTime(tsMs: number): string {
+  return new Date(tsMs).toLocaleTimeString();
+}
+
+function matchesUnit(entryUnit: string, selectedUnit: string): boolean {
+  if (!selectedUnit) return true;
+  const s = selectedUnit.toLowerCase().replace(/\.service$/, "");
+  const e = entryUnit.toLowerCase().replace(/\.service$/, "");
+  return e === s || e.startsWith(s);
+}
+
+export function createLogsPage(): PageHandle {
+  const root = el("div", { class: "flex min-h-0 flex-1 flex-col gap-2 p-3 font-mono text-xs" });
+
+  let state: LogsState | null = null;
+  let entries: LogEntry[] = [];
+  let unit = "";
+  let priority = "";
+  let lines = 200;
+  let filter = "";
+  let follow = false;
+  let autoScroll = true;
+  let busy = false;
+  let status = "";
+  let loaded = false;
+  let socket: WebSocket | null = null;
+
+  const statusLine = el("span", { class: "tabular text-[11px] text-neutral-400" });
+  const countBadge = el("span", { class: "tabular text-[11px] text-neutral-500" });
+
+  // The unit list and severity list arrive from the server, so both pickers are
+  // rebuilt when it does. A native <select> could append options in place; the
+  // styled dropdown cannot, so it is swapped for a fresh one.
+  const unitHost = el("div");
+  const priorityHost = el("div");
+
+  let unitOptions: { value: string; label: string }[] = [
+    { value: "", label: "All units (global)" },
+  ];
+  let priorityOptions: { value: string; label: string }[] = DEFAULT_PRIORITIES.map(
+    ([value, label]) => ({ value, label }),
+  );
+
+  const unitDropdown = dropdown("", unitOptions, (value) => switchUnit(value), "All units");
+  const priorityDropdown = dropdown(
+    priority,
+    priorityOptions,
+    (value) => {
+      priority = value;
+      if (follow) restartFollow();
+      else void tail();
+    },
+    "Any severity",
+  );
+  unitHost.append(unitDropdown.root);
+  priorityHost.append(priorityDropdown.root);
+  const linesDropdown = dropdown(
+    String(lines),
+    [
+      { value: "100", label: "100 lines" },
+      { value: "200", label: "200 lines" },
+      { value: "500", label: "500 lines" },
+      { value: "1000", label: "1000 lines" },
+      { value: "2000", label: "2000 lines" },
+    ],
+    (value) => {
+      lines = Number.parseInt(value, 10) || 200;
+      void tail();
+    },
+    "200 lines",
+  );
+
+  const debouncedRenderTable = debounce(renderTable, 100);
+  const search = textInput("", (value) => {
+    filter = value.toLowerCase();
+    debouncedRenderTable();
+  }, { class: "w-44 text-xs font-sans", placeholder: "Filter messages…" });
+
+  const head = pageHead("Logs", "");
+  head.sub.append(statusLine, countBadge);
+
+  const followButton = btn("Follow live", () => {
+    follow = !follow;
+    if (follow) restartFollow();
+    else stopFollow();
+  }, "primary");
+
+  const refreshButton = btn("Refresh", () => void tail());
+
+  const autoScrollBtn = btn("Auto-scroll: on", () => {
+    autoScroll = !autoScroll;
+    autoScrollBtn.textContent = autoScroll ? "Auto-scroll: on" : "Auto-scroll: off";
+    autoScrollBtn.className = autoScroll ? "btn btn-sm" : "btn btn-sm btn-ghost";
+  }, "default", true);
+
+  const clearBtn = btn("Clear view", () => {
+    entries = [];
+    renderTable();
+    showToast({ title: "View cleared", tone: "info" });
+  }, "default", true);
+
+  const copyBtn = btn("Copy", () => {
+    const text = entries
+      .filter((e) => !unit || matchesUnit(e.unit, unit))
+      .map((e) => `[${formatTime(e.ts_ms)}] [${e.unit}] [${LEVEL_LABEL[e.priority] ?? e.priority}] ${e.message}`)
+      .join("\n");
+    navigator.clipboard.writeText(text).then(() => {
+      showToast({ title: `Copied ${entries.length} log lines to clipboard`, tone: "ok" });
+    }).catch(() => {
+      showToast({ title: "Clipboard copy failed", tone: "error" });
+    });
+  }, "default", true);
+
+  head.actions.append(followButton, autoScrollBtn, clearBtn, copyBtn, refreshButton);
+
+  const filters = el("div", {
+    class: "flex flex-wrap items-end gap-3 border-b border-white/10 px-1 pb-2",
+  }, [
+    field("Unit", unitHost, "Which service's journal to read."),
+    field("Severity", priorityHost, "Show messages at this level or more urgent."),
+    field("Lines", linesDropdown.root, "How many recent lines to load."),
+    field("Filter", search, "Client-side search across the loaded lines."),
+  ]);
+
+  const quickPills = el("div", { class: "flex flex-wrap items-center gap-1.5 px-1 py-1" });
+  const pillLabel = el("span", { class: "mr-1 font-sans text-[10px] font-semibold uppercase tracking-wider text-neutral-500", text: "Presets" });
+  quickPills.append(pillLabel);
+
+  const presets = [
+    { label: "All Logs", unit: "" },
+    { label: "stack-stack", unit: "stack-stack.service" },
+    { label: "Docker", unit: "docker.service" },
+    { label: "Kernel", unit: "kernel" },
+  ];
+
+  const pillButtons: HTMLButtonElement[] = [];
+  const updatePillStyles = () => {
+    presets.forEach((p, idx) => {
+      const pill = pillButtons[idx];
+      if (pill) {
+        pill.className = unit === p.unit ? "btn btn-sm" : "btn btn-sm btn-ghost";
+      }
+    });
+  };
+
+  presets.forEach((p) => {
+    const pill = btn(p.label, () => {
+      switchUnit(p.unit);
+    }, "default", true);
+    pillButtons.push(pill);
+    quickPills.append(pill);
+  });
+  updatePillStyles();
+
+  function switchUnit(newUnit: string): void {
+    if (unit === newUnit && loaded) return;
+    unit = newUnit;
+    // Paint the picker immediately, even before the server list is rebuilt.
+    rebuildUnitDropdown();
+    updatePillStyles();
+
+    // Immediately isolate: clear old entries so user only sees the selected unit
+    entries = [];
+    tableBody.replaceChildren(
+      el("tr", { "data-empty": "true" }, [
+        el("td", { colspan: "4", class: "px-3 py-6 text-center text-neutral-400" }, [
+          el("span", { class: "animate-pulse", text: `Loading logs for ${unit || "all units"}…` }),
+        ]),
+      ]),
+    );
+
+    if (follow) restartFollow();
+    else void tail();
+  }
+
+  const tableHost = el("div", {
+    class: "min-h-0 flex-1 overflow-auto rounded border border-white/5 bg-[#0a0d14] font-mono",
+  });
+  const tableBody = el("tbody");
+  // Deliberately not dataTable(): this table streams rows in from a WebSocket
+  // and pins its header while a long log scrolls. `.dtable`'s row padding would
+  // double the height of hundreds of lines, so the house look is matched by
+  // hand and the sticky head and incremental append are kept intact.
+  const table = el("table", { class: "w-full border-collapse text-left text-[11px]" });
+  table.append(
+    el("thead", {
+      class:
+        "sticky top-0 z-10 border-b border-white/10 bg-[#0d121c] text-[10px] uppercase tracking-wider text-neutral-500",
+    }, [
+      el("tr", {}, [
+        el("th", { class: "w-24 px-2 py-1.5 font-semibold", text: "Time" }),
+        el("th", { class: "w-16 px-2 py-1.5 font-semibold", text: "Level" }),
+        el("th", { class: "w-48 px-2 py-1.5 font-semibold", text: "Unit / source" }),
+        el("th", { class: "px-2 py-1.5 font-semibold", text: "Message" }),
+      ]),
+    ]),
+    tableBody,
+  );
+  tableHost.append(table);
+
+  root.append(head.root, filters, quickPills, tableHost);
+
+  function renderChrome(): void {
+    statusLine.textContent = status + (follow ? " ·  live follow" : "");
+    followButton.textContent = follow ? "Stop follow" : "Follow live";
+    followButton.className = follow ? "btn btn-danger" : "btn btn-primary";
+    refreshButton.disabled = busy;
+  }
+
+  async function tail(): Promise<void> {
+    if (busy) return;
+    busy = true;
+    status = "loading…";
+    renderChrome();
+    try {
+      state = await logsApi.state(unit, lines, priority);
+      // Strictly isolate: assign entries returned for this unit
+      entries = state.entries;
+      if (state.units_error) status = state.units_error;
+      else if (state.entries_error) status = state.entries_error;
+      else status = "";
+      syncSelectors();
+    } catch (err) {
+      status = errorText(err);
+    } finally {
+      busy = false;
+      loaded = true;
+      renderChrome();
+      renderTable();
+      if (autoScroll) {
+        tableHost.scrollTop = 0;
+      }
+    }
+  }
+
+  function syncSelectors(): void {
+    if (state && state.units.length > 0) {
+      unitOptions = [
+        { value: "", label: "All units (global)" },
+        ...state.units.map((info) => ({
+          value: info.unit,
+          label: info.description ? `${info.unit} (${info.description})` : info.unit,
+        })),
+      ];
+      // A unit that came from a preset or a URL may not be in the server list
+      // yet; keep it selectable so the picker never silently clears.
+      if (unit && !unitOptions.some((option) => option.value === unit)) {
+        unitOptions.push({ value: unit, label: unit });
+      }
+      rebuildUnitDropdown();
+    }
+    if (state && state.priorities.length > 0) {
+      priorityOptions = state.priorities.map(([value, label]) => ({ value, label }));
+      if (!priorityOptions.some((option) => option.value === "")) {
+        priorityOptions.unshift({ value: "", label: "Any severity" });
+      }
+      const replacement = dropdown(priority, priorityOptions, (value) => {
+        priority = value;
+        if (follow) restartFollow();
+        else void tail();
+      }, "Any severity");
+      priorityHost.replaceChildren(replacement.root);
+    }
+  }
+
+  /**
+   * Rebuild the unit picker around the current selection.
+   *
+   * The presets and the server's own unit list both change `unit` outside the
+   * picker, and the styled dropdown paints its label from the value it was
+   * built with — so it is swapped for a fresh one whenever the selection moves.
+   */
+  function rebuildUnitDropdown(): void {
+    const replacement = dropdown(unit, unitOptions, (value) => switchUnit(value), "All units");
+    unitHost.replaceChildren(replacement.root);
+  }
+
+  function renderLogRow(entry: LogEntry): HTMLElement {
+    const tr = el("tr", { class: "hover:bg-white/[0.03] border-b border-white/[0.02] transition-colors leading-relaxed" });
+
+    const timeTd = el("td", { class: "px-2 py-0.5 whitespace-nowrap text-neutral-500 tabular" });
+    timeTd.textContent = formatTime(entry.ts_ms);
+
+    const levelTd = el("td", { class: "px-2 py-0.5 whitespace-nowrap" });
+    const levelTag = el("span", {
+      class: `text-[10px] uppercase font-bold tracking-wider ${LEVEL_CLASS[entry.priority] ?? "text-neutral-400"}`,
+      text: LEVEL_LABEL[entry.priority] ?? String(entry.priority),
+    });
+    levelTd.append(levelTag);
+
+    const unitTd = el("td", { class: "px-2 py-0.5 whitespace-nowrap text-cyan-400/80 truncate max-w-48 font-medium" });
+    unitTd.textContent = entry.unit;
+    unitTd.title = entry.unit;
+
+    const msgTd = el("td", {
+      class: `px-2 py-0.5 break-all ${LEVEL_CLASS[entry.priority] ?? "text-neutral-300"}`,
+      text: entry.message,
+    });
+
+    tr.append(timeTd, levelTd, unitTd, msgTd);
+    return tr;
+  }
+
+  function renderTable(): void {
+    tableBody.replaceChildren();
+    if (!loaded && entries.length === 0) {
+      tableBody.append(
+        el("tr", { "data-empty": "true" }, [
+          el("td", { colspan: "4", class: "px-3 py-6 text-center text-neutral-400" }, [
+            el("span", { class: "animate-pulse", text: "Loading system journal…" }),
+          ]),
+        ]),
+      );
+      countBadge.textContent = "";
+      return;
+    }
+
+    // Filter strictly by unit and by search filter
+    const visible = entries.filter((entry) => {
+      if (unit && !matchesUnit(entry.unit, unit)) return false;
+      if (!filter) return true;
+      return (
+        entry.message.toLowerCase().includes(filter) ||
+        entry.unit.toLowerCase().includes(filter)
+      );
+    });
+
+    countBadge.textContent = `${visible.length} lines`;
+
+    if (visible.length === 0) {
+      tableBody.append(
+        el("tr", { "data-empty": "true" }, [
+          el("td", { colspan: "4", class: "px-3 py-6 text-center text-neutral-500" }, [
+            emptyNote(
+              filter
+                ? `No log lines matching "${filter}"`
+                : unit
+                  ? `No recent log entries found for ${unit}`
+                  : "No log entries found in current boot",
+            ),
+          ]),
+        ]),
+      );
+      return;
+    }
+
+    for (const entry of visible) {
+      tableBody.append(renderLogRow(entry));
+    }
+  }
+
+  function restartFollow(): void {
+    stopFollow();
+    follow = true;
+    try {
+      socket = new WebSocket(logsApi.followUrl(unit, priority));
+    } catch (err) {
+      status = errorText(err);
+      follow = false;
+      renderChrome();
+      return;
+    }
+
+    socket.onmessage = (event) => {
+      if (typeof event.data !== "string") return;
+      try {
+        const parsed = JSON.parse(event.data) as { type?: string; line?: string; data?: string };
+        if (parsed.type === "line" && typeof parsed.line === "string") {
+          appendFollowLine(parsed.line);
+        } else if (typeof parsed.data === "string") {
+          status = parsed.data.trim();
+          renderChrome();
+        }
+      } catch {
+        // ignore
+      }
+    };
+
+    socket.onclose = () => {
+      follow = false;
+      status = "live follow ended";
+      renderChrome();
+    };
+
+    renderChrome();
+  }
+
+  function stopFollow(): void {
+    follow = false;
+    socket?.close();
+    socket = null;
+    renderChrome();
+  }
+
+  function pauseFollow(): void {
+    if (follow) {
+      follow = false;
+      socket?.close();
+      socket = null;
+      status = "live follow paused";
+      renderChrome();
+    }
+  }
+
+  const onVisibilityChange = (): void => {
+    if (document.hidden && follow) {
+      pauseFollow();
+    }
+  };
+  document.addEventListener("visibilitychange", onVisibilityChange);
+
+  function appendFollowLine(line: string): void {
+    try {
+      const value = JSON.parse(line) as Record<string, unknown>;
+      const entry: LogEntry = {
+        ts_ms: Number(value.__REALTIME_TIMESTAMP ?? 0) / 1000,
+        priority: Number(value.PRIORITY ?? 6),
+        unit: String(value._SYSTEMD_UNIT ?? value.SYSLOG_IDENTIFIER ?? value._COMM ?? "kernel"),
+        message: String(value.MESSAGE ?? ""),
+      };
+
+      // Strict unit check for incoming live lines
+      if (unit && !matchesUnit(entry.unit, unit)) {
+        return;
+      }
+
+      entries.unshift(entry);
+      if (entries.length > 3000) {
+        entries.pop();
+      }
+
+      if (!loaded) return;
+
+      const matchesFilter =
+        !filter ||
+        entry.message.toLowerCase().includes(filter) ||
+        entry.unit.toLowerCase().includes(filter);
+
+      if (matchesFilter) {
+        const first = tableBody.firstElementChild;
+        if (first && first.getAttribute("data-empty") === "true") {
+          tableBody.replaceChildren();
+        }
+        tableBody.prepend(renderLogRow(entry));
+        countBadge.textContent = `${entries.length} lines`;
+
+        if (autoScroll) {
+          tableHost.scrollTop = 0;
+        }
+      }
+    } catch {
+      // ignore parse faults
+    }
+  }
+
+  return {
+    root,
+    onShow: () => {
+      if (!loaded) void tail();
+      else if (follow) restartFollow();
+    },
+    onHide: () => {
+      if (follow) pauseFollow();
+    },
+  };
+}

@@ -32,6 +32,7 @@ const loadTerminal = () => import("../terminal");
 import {
   button,
   bytes,
+  confirmDialog,
   checkbox,
   el,
   emptyNote,
@@ -300,7 +301,13 @@ export function createVirtualizationPage(): PageHandle {
         );
         const removeBtn = button("delete", "text-[10px] text-rose-400 hover:border-rose-500");
         removeBtn.addEventListener("click", async () => {
-          if (!window.confirm(`Delete ${image.name} from the images directory?`)) {
+          const confirmed = await confirmDialog({
+            title: "Delete image",
+            message: `"${image.name}" is removed from the image library. Virtual machines already created from it keep working, but you cannot make new ones until you download it again.`,
+            confirmLabel: "Delete image",
+            danger: true,
+          });
+          if (!confirmed) {
             return;
           }
           try {
@@ -1489,17 +1496,19 @@ export function createVirtualizationPage(): PageHandle {
     const deleteBtn = button("delete", "text-rose-400 hover:border-rose-500");
     deleteBtn.disabled = busy;
     deleteBtn.addEventListener("click", () => {
-      if (
-        window.confirm(
-          `Delete ${status.name}? Its disk and configuration are removed. This cannot be undone.`,
-        )
-      ) {
+      void confirmDialog({
+        title: status.kind === "vm" ? "Delete virtual machine" : "Delete container",
+        message: `"${status.name}" is stopped and its disk and configuration are removed. This cannot be undone.`,
+        confirmLabel: "Delete",
+        danger: true,
+      }).then((confirmed) => {
+        if (!confirmed) return;
         void run(
           () =>
             status.kind === "vm" ? virtApi.vmDelete(status.id) : virtApi.ctDelete(status.id),
           `deleting ${status.id}`,
         );
-      }
+      });
     });
     actions.append(deleteBtn);
 

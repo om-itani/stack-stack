@@ -757,21 +757,29 @@ export function createContainersPage(): PageHandle {
       );
       redeploy.disabled = busy;
       const removeBtn = btn("remove", () => {
-        if (window.confirm(`Remove stack ${stack.name}? Its containers are stopped and removed.`)) {
+        void confirmDialog({
+          title: "Remove stack",
+          message: `"${stack.name}" and its containers are stopped and removed. Compose volumes it created are deleted, so any data kept inside a container is lost.`,
+          confirmLabel: "Remove stack",
+          danger: true,
+        }).then((confirmed) => {
+          if (!confirmed) return;
           void run(() => stacksApi.remove(stack.name), `removing ${stack.name}…`);
-        }
+        });
       }, "danger", true);
       removeBtn.disabled = busy;
       // Force removal skips `down`, so it is only offered behind its own, more
       // explicit confirmation.
       const forceBtn = btn("force remove", () => {
-        if (
-          window.confirm(
-            `Force-remove ${stack.name}? Running containers are left untouched and the compose file is deleted.`,
-          )
-        ) {
+        void confirmDialog({
+          title: "Force remove",
+          message: `The compose file for "${stack.name}" is deleted without stopping its containers first, so any that are running keep running untracked. Use this only when a normal removal failed.`,
+          confirmLabel: "Force remove",
+          danger: true,
+        }).then((confirmed) => {
+          if (!confirmed) return;
           void run(() => stacksApi.remove(stack.name, true), `force-removing ${stack.name}…`);
-        }
+        });
       }, "danger", true);
       forceBtn.disabled = busy;
       // Auto-update is opt-in per stack and defaults to off. Only a stack can be
@@ -807,13 +815,14 @@ export function createContainersPage(): PageHandle {
       checkBtn.disabled = busy;
 
       const rollbackBtn = btn("rollback", () => {
-        if (
-          window.confirm(
-            `Roll ${stack.name} back to the previous image digest? Its compose file is rewritten to pin that digest.`,
-          )
-        ) {
+        void confirmDialog({
+          title: "Roll back",
+          message: `"${stack.name}" is redeployed from the image version it ran before the last update, and its compose file is rewritten to pin that version.`,
+          confirmLabel: "Roll back",
+        }).then((confirmed) => {
+          if (!confirmed) return;
           void runUpdate(() => updatesApi.rollback(stack.name));
-        }
+        });
       }, "default", true);
       rollbackBtn.disabled = busy;
       rollbackBtn.hidden = !update?.previous_digest;

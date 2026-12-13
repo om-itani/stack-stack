@@ -17,7 +17,7 @@
 import { filesApi } from "../api";
 import type { FileEntry, FilesState } from "../api";
 import { showToast } from "../toast";
-import { bytes, el, pageHead } from "../ui";
+import { bytes, confirmDialog, el, pageHead } from "../ui";
 
 export interface PageHandle {
   root: HTMLElement;
@@ -854,7 +854,13 @@ export function createFilesPage(): PageHandle {
         openArchiveDialog(Array.from(selected)[0]);
       }),
       toolBtn(ICONS.trash, `Delete (${selected.size})`, async () => {
-        if (!window.confirm(`Delete ${selected.size} selected item(s)?`)) return;
+        const confirmed = await confirmDialog({
+          title: "Delete selected items",
+          message: `${selected.size} item(s) are deleted permanently. Folders are removed with everything inside them.`,
+          confirmLabel: "Delete",
+          danger: true,
+        });
+        if (!confirmed) return;
         const targets = Array.from(selected);
         busy = true;
         status = "deleting…";
@@ -1708,7 +1714,14 @@ export function createFilesPage(): PageHandle {
 
     const performSave = async (): Promise<void> => {
       if (file.truncated) {
-        if (!window.confirm("Warning: This file was truncated when loaded! Saving will overwrite the entire file with only this truncated portion. Are you sure?")) {
+        const proceed = await confirmDialog({
+          title: "Save a truncated file",
+          message:
+            "This file was too large to load in full. Saving now writes only the part you can see, permanently discarding the rest.",
+          confirmLabel: "Overwrite anyway",
+          danger: true,
+        });
+        if (!proceed) {
           return;
         }
       }
@@ -1734,9 +1747,15 @@ export function createFilesPage(): PageHandle {
 
     saveBtn.addEventListener("click", () => void performSave());
 
-    const closeEditor = (): void => {
+    const closeEditor = async (): Promise<void> => {
       if (isDirty) {
-        if (!window.confirm("You have unsaved changes. Discard them?")) return;
+        const discard = await confirmDialog({
+          title: "Discard changes",
+          message: "Edits to this file are thrown away and the version on disk is kept.",
+          confirmLabel: "Discard",
+          danger: true,
+        });
+        if (!discard) return;
       }
       overlay.remove();
       document.removeEventListener("keydown", onGlobalKey);
@@ -1967,7 +1986,13 @@ export function createFilesPage(): PageHandle {
     const prompt = isDir
       ? `Delete directory '${entry.name}' and all its contents?`
       : `Delete file '${entry.name}'?`;
-    if (!window.confirm(prompt)) return;
+    const confirmed = await confirmDialog({
+      title: "Delete",
+      message: prompt,
+      confirmLabel: "Delete",
+      danger: true,
+    });
+    if (!confirmed) return;
     busy = true;
     status = "deleting…";
     renderChrome();

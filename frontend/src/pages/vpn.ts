@@ -28,6 +28,7 @@ import { showToast } from "../toast";
 import {
   badge,
   btn,
+  confirmDialog,
   checkbox,
   collapsible,
   dataTable,
@@ -538,10 +539,16 @@ export function createVpnPage(): PageHandle {
               btn(
                 "delete",
                 () => {
-                  if (window.confirm(`Delete WireGuard peer '${peer.name}'?`)) {
+                  void confirmDialog({
+                    title: "Delete peer",
+                    message: `${peer.name} loses access to this VPN. You will need to add it again and re-export its configuration.`,
+                    confirmLabel: "Delete peer",
+                    danger: true,
+                  }).then((confirmed) => {
+            if (!confirmed) return;
                     state?.config.peers.splice(idx, 1);
                     render();
-                  }
+                            });
                 },
                 "danger",
                 true,
@@ -1104,8 +1111,17 @@ export function createVpnPage(): PageHandle {
   // --- actions -----------------------------------------------------------
 
   async function generateServerKey(): Promise<void> {
-    if (state?.has_key && !window.confirm("Replace the existing server key? Peers must be re-added.")) {
-      return;
+    if (state?.has_key) {
+      const replace = await confirmDialog({
+        title: "Replace server key",
+        message:
+          "Every existing peer will stop connecting until it is re-added and gets a new configuration. Only do this if the key is compromised.",
+        confirmLabel: "Replace key",
+        danger: true,
+      });
+      if (!replace) {
+        return;
+      }
     }
     const key = await withBusy(() => wireguardApi.generateKey(true));
     if (key) {
