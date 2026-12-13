@@ -11,6 +11,7 @@ import type { UserRole, UserSummary } from "../api";
 import { showToast } from "../toast";
 import {
   btn,
+  confirmDialog,
   dataTable,
   dropdown,
   el,
@@ -139,7 +140,14 @@ export function createUsersPage(): PageHandle {
   }
 
   async function deleteUser(user: UserSummary): Promise<void> {
-    if (!window.confirm(`Are you sure you want to permanently delete user account '${user.username}'?`)) {
+    const confirmed = await confirmDialog({
+      title: "Delete user",
+      message:
+        `The account “${user.username}” will be removed permanently. They will not be able to sign in again, and this cannot be undone.`,
+      confirmLabel: "Delete account",
+      danger: true,
+    });
+    if (!confirmed) {
       return;
     }
     try {

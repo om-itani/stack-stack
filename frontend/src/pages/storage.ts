@@ -12,6 +12,7 @@ import type { BlockDevice, StorageState } from "../api";
 import {
   badge,
   btn,
+  confirmDialog,
   button,
   bytes,
   collapsible,
@@ -412,7 +413,13 @@ export function createStoragePage(): PageHandle {
 
   async function unmount(device: BlockDevice): Promise<void> {
     const mountpoint = device.mountpoint ?? device.path;
-    if (!window.confirm(`Unmount ${mountpoint}? Running programs using it will see I/O errors.`)) {
+    const confirmed = await confirmDialog({
+      title: "Unmount drive",
+      message:
+        `${mountpoint} will be unmounted. Any program reading or writing it right now will hit an I/O error, so stop those first.`,
+      confirmLabel: "Unmount",
+    });
+    if (!confirmed) {
       return;
     }
     busy = true;

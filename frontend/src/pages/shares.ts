@@ -12,6 +12,7 @@ import { showToast } from "../toast";
 import {
   badge,
   btn,
+  confirmDialog,
   button,
   checkbox,
   collapsible,
@@ -753,10 +754,17 @@ export function createSharesPage(): PageHandle {
       const actionsTd = el("td", { class: "text-right" }, [
         btn("edit", () => openShareWizard(share, idx), "ghost", true),
         btn("remove", () => {
-          if (window.confirm(`Delete share '${share.name}'?`)) {
+          void confirmDialog({
+            title: "Remove share",
+            message:
+              `“${share.name}” is removed from the draft. Nothing changes on disk until you apply.`,
+            confirmLabel: "Remove share",
+            danger: true,
+          }).then((confirmed) => {
+            if (!confirmed) return;
             draft?.shares.splice(idx, 1);
             render();
-          }
+          });
         }, "ghost", true),
       ]);
 
@@ -784,7 +792,14 @@ export function createSharesPage(): PageHandle {
         actions: [
           btn("change password", () => openSetPasswordModal(user.username), "ghost", true),
           btn("delete", async () => {
-            if (window.confirm(`Delete Samba user '${user.username}'?`)) {
+            const confirmed = await confirmDialog({
+              title: "Delete Samba user",
+              message:
+                `The account “${user.username}” is removed from this machine immediately, and taken out of every share that lists it.`,
+              confirmLabel: "Delete user",
+              danger: true,
+            });
+            if (confirmed) {
               await withBusy(() => sambaApi.removeUser(user.username));
               if (draft) {
                 draft.users = draft.users.filter((u) => u.username !== user.username);
@@ -824,10 +839,17 @@ export function createSharesPage(): PageHandle {
         actions: [
           btn("edit", () => openExportWizard(exp, idx), "ghost", true),
           btn("remove", () => {
-            if (window.confirm(`Delete NFS export '${exp.path}'?`)) {
+            void confirmDialog({
+              title: "Remove NFS export",
+              message:
+                `${exp.path} is removed from the draft. Nothing changes on disk until you apply.`,
+              confirmLabel: "Remove export",
+              danger: true,
+            }).then((confirmed) => {
+              if (!confirmed) return;
               nfs?.config.exports.splice(idx, 1);
               render();
-            }
+            });
           }, "ghost", true),
         ],
       }),
