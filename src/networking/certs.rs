@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::ApiError;
 use crate::networking::model::NetworkConfig;
 use crate::networking::runner::Runner;
-use crate::networking::store::write_atomic;
+use crate::networking::store::{write_atomic, write_atomic_mode};
 
 /// Self-signed validity, matching the 825-day cap modern clients enforce.
 const SELF_SIGNED_DAYS: u32 = 825;
@@ -169,7 +169,8 @@ pub fn import(
 
     write_atomic(&cert_path, upload.cert_pem.as_bytes())
         .map_err(|err| ApiError::internal(format!("cannot write certificate: {err}")))?;
-    write_atomic(&key_path, upload.key_pem.as_bytes())
+    // Create the key with 0600 from the start: no window where it is readable.
+    write_atomic_mode(&key_path, upload.key_pem.as_bytes(), Some(0o600))
         .map_err(|err| ApiError::internal(format!("cannot write private key: {err}")))?;
     restrict_permissions(&key_path);
 
@@ -417,7 +418,7 @@ pub fn issue_acme(
 
         write_atomic(&cert_path, &cert_bytes)
             .map_err(|err| ApiError::internal(format!("cannot save certificate: {err}")))?;
-        write_atomic(&key_path, &key_bytes)
+        write_atomic_mode(&key_path, &key_bytes, Some(0o600))
             .map_err(|err| ApiError::internal(format!("cannot save private key: {err}")))?;
         restrict_permissions(&key_path);
     } else {

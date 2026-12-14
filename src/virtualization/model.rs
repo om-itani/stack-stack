@@ -965,6 +965,22 @@ impl VirtualizationConfig {
                 format!("{field}.vnc_bind"),
                 "VNC bind address must be a valid IPv4 address",
             ));
+        } else if vm.vnc_enabled {
+            // VNC has no password support here, so any bind other than loopback
+            // exposes an unauthenticated console. `0.0.0.0` is the worst case.
+            let bind = vm.vnc_bind.trim();
+            let is_loopback = bind == "127.0.0.1" || bind.starts_with("127.");
+            if bind == "0.0.0.0" {
+                problems.push(Problem::new(
+                    format!("{field}.vnc_bind"),
+                    "VNC is unauthenticated and bound to every interface; use 127.0.0.1",
+                ));
+            } else if !is_loopback {
+                problems.push(Problem::new(
+                    format!("{field}.vnc_bind"),
+                    "VNC is unauthenticated; binding to a non-loopback address exposes the console",
+                ));
+            }
         }
 
         if let Some(cpuset) = &vm.cpuset

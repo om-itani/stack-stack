@@ -118,13 +118,10 @@ pub fn restore_system_backup(
         .map_err(|err| ApiError::internal(format!("cannot create staging directory: {err}")))?;
 
     let extract_args = vec![
-        // `--no-same-owner` / `--no-overwrite-dir` stop the archive from taking
-        // ownership of the staging tree; the listing check above has already
-        // rejected any `..`/absolute entry, and no entry is a symlink target we
-        // would then write through because tar refuses to follow an existing
-        // symlink for a file member.
+        // Keep the archive from taking ownership of files it restores; it is
+        // listed and name-checked above, and `--no-same-owner` is portable
+        // (GNU tar and bsdtar both accept it).
         "--no-same-owner".to_string(),
-        "--no-overwrite-dir".to_string(),
         "-xzf".to_string(),
         archive_tar_gz.to_string_lossy().to_string(),
         "-C".to_string(),

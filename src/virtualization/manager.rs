@@ -171,6 +171,13 @@ pub fn create_vm(
     let dir = store::guest_dir(cfg, &vm.id);
     fs::create_dir_all(&dir)
         .map_err(|err| ApiError::internal(format!("cannot create {}: {err}", dir.display())))?;
+    // The QMP UNIX socket and disks live here. Keep the directory 0700 so a
+    // local unprivileged user cannot reach the control socket.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+    }
 
     let disk = store::disk_path(cfg, vm);
     if disk.exists() {

@@ -353,11 +353,14 @@ pub async fn upload(
             ApiError::internal(format!("cannot create {}: {err}", part.display()))
         })?;
 
-        while let Some(chunk) = field
-            .chunk()
-            .await
-            .map_err(|err| ApiError::bad_request(format!("upload interrupted: {err}")))?
-        {
+        while let Some(chunk) = match field.chunk().await {
+            Ok(chunk) => chunk,
+            Err(err) => {
+                // A truncated upload must not leave a `.part` behind.
+                let _ = tokio::fs::remove_file(&part).await;
+                return Err(ApiError::bad_request(format!("upload interrupted: {err}")));
+            }
+        } {
             total += chunk.len() as u64;
             if total > config.upload_max_bytes {
                 let _ = tokio::fs::remove_file(&part).await;
@@ -371,12 +374,14 @@ pub async fn upload(
                 return Err(ApiError::internal(format!("cannot write upload: {err}")));
             }
         }
-        file.flush()
-            .await
-            .map_err(|err| ApiError::internal(format!("cannot flush upload: {err}")))?;
-        file.sync_all()
-            .await
-            .map_err(|err| ApiError::internal(format!("cannot flush upload: {err}")))?;
+        if let Err(err) = file.flush().await {
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err(ApiError::internal(format!("cannot flush upload: {err}")));
+        }
+        if let Err(err) = file.sync_all().await {
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err(ApiError::internal(format!("cannot flush upload: {err}")));
+        }
         drop(file);
 
         let dir = dest_dir.clone();
