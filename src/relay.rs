@@ -309,13 +309,8 @@ async fn handle_satisfactory_conn(
     }
     tracing::info!(%peer, ip = %client_ip, "upgraded Satisfactory WS session");
 
-    let Ok(udp) = UdpSocket::bind("127.0.0.1:0").await else {
-        return;
-    };
-    let udp = Arc::new(udp);
-
     let (mut reader, mut writer) = stream.into_split();
-    let (ws_tx, mut ws_rx) = mpsc::channel::<Vec<u8>>(256);
+    let (ws_tx, mut ws_rx) = mpsc::channel::<Vec<u8>>(512);
 
     let writer_task = tokio::spawn(async move {
         while let Some(frame) = ws_rx.recv().await {
@@ -326,25 +321,12 @@ async fn handle_satisfactory_conn(
         let _ = writer.shutdown().await;
     });
 
-    let udp_task = tokio::spawn({
-        let udp = udp.clone();
-        let ws_tx = ws_tx.clone();
-        async move {
-            let mut buf = vec![0u8; MAX_FRAME];
-            loop {
-                match udp.recv(&mut buf).await {
-                    Ok(n) if n > 0 => {
-                        let frame = build_ws_frame(0x02, &pack_relay_packet(KIND_UDP, 1, 0, &buf[..n]));
-                        if ws_tx.send(frame).await.is_err() {
-                            break;
-                        }
-                    }
-                    Ok(_) => continue,
-                    Err(_) => break,
-                }
-            }
-        }
-    });
+    // Dedicated upstream UDP socket per (stream, conn_id) so Satisfactory's
+    // Game NetDriver and Server Manager Lightweight Query never overwrite one another.
+    let udp_conns: Arc<Mutex<HashMap<u8, Arc<UdpSocket>>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+    let udp_tasks: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>> =
+        Arc::new(Mutex::new(Vec::new()));
 
     let tcp_conns: Arc<Mutex<HashMap<(u8, u8), (u64, mpsc::Sender<Vec<u8>>)>>> =
         Arc::new(Mutex::new(HashMap::new()));
@@ -376,7 +358,9 @@ async fn handle_satisfactory_conn(
                 };
 
                 if kind == KIND_UDP && allow_udp {
-                    let _ = udp.send_to(body, dest).await;
+                    if let Some(udp_sock) = get_or_spawn_udp(&udp_conns, &udp_tasks, stream_id, conn_id, &ws_tx).await {
+                        let _ = udp_sock.send_to(body, dest).await;
+                    }
                 } else if kind == KIND_TCP && allow_tcp {
                     let tx = get_or_spawn_tcp(
                         &tcp_conns,
@@ -409,10 +393,74 @@ async fn handle_satisfactory_conn(
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .clear();
-    udp_task.abort();
+    udp_conns
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clear();
+    for handle in udp_tasks.lock().unwrap_or_else(|p| p.into_inner()).drain(..) {
+        handle.abort();
+    }
     drop(ws_tx);
     let _ = writer_task.await;
     tracing::info!(%peer, "closed Satisfactory WS session");
+}
+
+async fn get_or_spawn_udp(
+    udp_conns: &Arc<Mutex<HashMap<u8, Arc<UdpSocket>>>>,
+    udp_tasks: &Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+    stream_id: u8,
+    conn_id: u8,
+    ws_tx: &mpsc::Sender<Vec<u8>>,
+) -> Option<Arc<UdpSocket>> {
+    if let Some(existing) = udp_conns
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(&conn_id)
+        .cloned()
+    {
+        return Some(existing);
+    }
+
+    let bound = UdpSocket::bind("127.0.0.1:0").await.ok()?;
+    let sock = Arc::new(bound);
+
+    let inserted = {
+        let mut map = udp_conns.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(existing) = map.get(&conn_id) {
+            return Some(existing.clone());
+        }
+        if map.len() >= 32 {
+            return None;
+        }
+        map.insert(conn_id, sock.clone());
+        true
+    };
+
+    if inserted {
+        let sock_reader = sock.clone();
+        let ws_tx = ws_tx.clone();
+        let handle = tokio::spawn(async move {
+            let mut buf = vec![0u8; MAX_FRAME];
+            loop {
+                match sock_reader.recv(&mut buf).await {
+                    Ok(n) if n > 0 => {
+                        let frame = build_ws_frame(
+                            0x02,
+                            &pack_relay_packet(KIND_UDP, stream_id, conn_id, &buf[..n]),
+                        );
+                        if ws_tx.send(frame).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(_) => continue,
+                    Err(_) => break,
+                }
+            }
+        });
+        udp_tasks.lock().unwrap_or_else(|p| p.into_inner()).push(handle);
+    }
+
+    Some(sock)
 }
 
 fn get_or_spawn_tcp(
@@ -1076,5 +1124,67 @@ mod tests {
         let mut bodies = vec![got1, got2];
         bodies.sort();
         assert_eq!(bodies, vec![b"tcp:api".to_vec(), b"udp:ping".to_vec()]);
+    }
+
+    #[tokio::test]
+    async fn satisfactory_relay_isolates_multiple_udp_conn_ids() {
+        let udp_srv = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let udp_port = udp_srv.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 256];
+            for _ in 0..2 {
+                if let Ok((n, peer)) = udp_srv.recv_from(&mut buf).await {
+                    let _ = udp_srv.send_to(&buf[..n], peer).await;
+                }
+            }
+        });
+
+        let relay_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relay_addr = relay_listener.local_addr().unwrap();
+        let cfg = Arc::new(SatisfactoryConfig {
+            listen_addr: relay_addr.to_string(),
+            secret: String::new(),
+            stream1_port: udp_port,
+            stream2_port: 8888,
+            idle_timeout: Duration::from_secs(10),
+            max_per_ip: 4,
+            max_failures: 5,
+            fail_window: Duration::from_secs(60),
+        });
+        let limiter = Arc::new(IpLimiter::new(4, 5, Duration::from_secs(60)));
+        tokio::spawn(async move {
+            if let Ok((s, peer)) = relay_listener.accept().await {
+                handle_satisfactory_conn(s, peer, cfg, limiter).await;
+            }
+        });
+
+        let mut client = TcpStream::connect(relay_addr).await.unwrap();
+        let upgrade = "GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+        client.write_all(upgrade.as_bytes()).await.unwrap();
+        let mut hdr = vec![0u8; 512];
+        let _ = client.read(&mut hdr).await.unwrap();
+
+        let mask = [0xAAu8, 0xBB, 0xCC, 0xDD];
+        for (conn_id, msg) in [(1u8, b"game-tick".as_slice()), (2u8, b"query-poll".as_slice())] {
+            let pkt = pack_relay_packet(KIND_UDP, 1, conn_id, msg);
+            let mut frame = vec![0x82, 0x80 | (pkt.len() as u8)];
+            frame.extend_from_slice(&mask);
+            for (i, b) in pkt.iter().enumerate() {
+                frame.push(b ^ mask[i & 3]);
+            }
+            client.write_all(&frame).await.unwrap();
+        }
+
+        let mut scratch = Vec::new();
+        let (_, f1) = read_ws_frame(&mut client, &mut scratch).await.unwrap().unwrap();
+        let (_, f2) = read_ws_frame(&mut client, &mut scratch).await.unwrap().unwrap();
+        let p1 = unpack_relay_packet(&f1).unwrap();
+        let p2 = unpack_relay_packet(&f2).unwrap();
+        let mut got = vec![(p1.2, p1.3.to_vec()), (p2.2, p2.3.to_vec())];
+        got.sort_by_key(|x| x.0);
+        assert_eq!(
+            got,
+            vec![(1u8, b"game-tick".to_vec()), (2u8, b"query-poll".to_vec())]
+        );
     }
 }
