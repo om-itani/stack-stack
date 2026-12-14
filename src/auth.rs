@@ -238,6 +238,76 @@ impl Sessions {
     }
 }
 
+/// In-memory brute-force limiter for `/api/auth/login`.
+#[derive(Debug, Default)]
+struct LoginLimiter {
+    entries: Mutex<HashMap<String, FailRecord>>,
+}
+
+#[derive(Debug, Clone)]
+struct FailRecord {
+    count: u32,
+    window_start: Instant,
+    blocked_until: Option<Instant>,
+}
+
+impl LoginLimiter {
+    fn check(&self, key: &str) -> Result<(), ApiError> {
+        let now = Instant::now();
+        let mut guard = self.entries.lock().expect("login limiter lock");
+        if let Some(entry) = guard.get(key) {
+            if entry.window_start.elapsed() > Duration::from_secs(300) {
+                guard.remove(key);
+                return Ok(());
+            }
+            if let Some(until) = entry.blocked_until
+                && until > now
+            {
+                return Err(ApiError::too_many_requests(
+                    "too many failed login attempts; wait before retrying",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn record_failure(&self, key: &str, threshold: u32, max_cooldown_s: u64) {
+        let now = Instant::now();
+        let mut guard = self.entries.lock().expect("login limiter lock");
+        if guard.len() >= 256 {
+            guard.retain(|k, v| {
+                k == "__global__" || v.window_start.elapsed() <= Duration::from_secs(300)
+            });
+            if guard.len() >= 256 {
+                guard.retain(|k, _| k == "__global__");
+            }
+        }
+        let entry = guard.entry(key.to_string()).or_insert(FailRecord {
+            count: 0,
+            window_start: now,
+            blocked_until: None,
+        });
+        if entry.window_start.elapsed() > Duration::from_secs(300) {
+            entry.count = 0;
+            entry.window_start = now;
+            entry.blocked_until = None;
+        }
+        entry.count = entry.count.saturating_add(1);
+        if entry.count >= threshold {
+            let exp = (entry.count - threshold).min(6);
+            let secs = 2u64.saturating_pow(exp).min(max_cooldown_s);
+            entry.blocked_until = Some(now + Duration::from_secs(secs));
+        }
+    }
+
+    fn record_success(&self, key: &str) {
+        self.entries
+            .lock()
+            .expect("login limiter lock")
+            .remove(key);
+    }
+}
+
 /// Shared runtime handles for the auth surface.
 #[derive(Clone)]
 pub struct AuthContext {
@@ -245,6 +315,7 @@ pub struct AuthContext {
     pub runner: Arc<dyn Runner>,
     pub sessions: Arc<Sessions>,
     pub ttl: Duration,
+    limiter: Arc<LoginLimiter>,
 }
 
 impl AuthContext {
@@ -254,6 +325,7 @@ impl AuthContext {
             runner,
             sessions: Arc::new(Sessions::new(ttl)),
             ttl,
+            limiter: Arc::new(LoginLimiter::default()),
         }
     }
 
@@ -374,6 +446,19 @@ impl AuthContext {
         username: Option<&str>,
         password: &str,
     ) -> Result<(String, String, Role), ApiError> {
+        let rate_key = username
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("admin")
+            .to_ascii_lowercase();
+        self.limiter.check(&rate_key)?;
+        self.limiter.check("__global__")?;
+
+        let record_fail = || {
+            self.limiter.record_failure(&rate_key, 5, 60);
+            self.limiter.record_failure("__global__", 25, 30);
+        };
+
         let file = match self.state() {
             AuthState::Configured(file) => file,
             AuthState::Missing => {
@@ -389,6 +474,7 @@ impl AuthContext {
         };
 
         if password.is_empty() || password.len() > MAX_PASSWORD_LEN {
+            record_fail();
             return Err(ApiError::unauthorized("invalid password"));
         }
         if !self.openssl_available() {
@@ -406,8 +492,10 @@ impl AuthContext {
                 .find(|user| user.username.eq_ignore_ascii_case(u_trimmed))
             {
                 if !verify_password(self.runner.as_ref(), &user.password_hash, password)? {
+                    record_fail();
                     return Err(ApiError::unauthorized("invalid password"));
                 }
+                self.limiter.record_success(&rate_key);
                 let token = self.issue_session_for(&user.username, user.role);
                 return Ok((token, user.username.clone(), user.role));
             }
@@ -415,12 +503,15 @@ impl AuthContext {
             // Fallback for "admin" when legacy password_hash is set
             if u_trimmed.eq_ignore_ascii_case("admin") && !file.password_hash.is_empty() {
                 if !verify_password(self.runner.as_ref(), &file.password_hash, password)? {
+                    record_fail();
                     return Err(ApiError::unauthorized("invalid password"));
                 }
+                self.limiter.record_success(&rate_key);
                 let token = self.issue_session_for("admin", Role::Admin);
                 return Ok((token, "admin".to_string(), Role::Admin));
             }
 
+            record_fail();
             return Err(ApiError::unauthorized("user not found or invalid password"));
         }
 
@@ -428,6 +519,7 @@ impl AuthContext {
         if !file.password_hash.is_empty()
             && verify_password(self.runner.as_ref(), &file.password_hash, password)?
         {
+            self.limiter.record_success(&rate_key);
             let role = file
                 .users
                 .iter()
@@ -444,6 +536,7 @@ impl AuthContext {
             .find(|u| u.username.eq_ignore_ascii_case("admin"))
             && verify_password(self.runner.as_ref(), &admin.password_hash, password)?
         {
+            self.limiter.record_success(&rate_key);
             let token = self.issue_session_for(&admin.username, admin.role);
             return Ok((token, admin.username.clone(), admin.role));
         }
@@ -451,11 +544,13 @@ impl AuthContext {
         if file.users.len() == 1 {
             let user = &file.users[0];
             if verify_password(self.runner.as_ref(), &user.password_hash, password)? {
+                self.limiter.record_success(&rate_key);
                 let token = self.issue_session_for(&user.username, user.role);
                 return Ok((token, user.username.clone(), user.role));
             }
         }
 
+        record_fail();
         Err(ApiError::unauthorized("invalid password"))
     }
 
@@ -918,6 +1013,24 @@ mod tests {
         assert!(status.setup_required);
         assert!(!ctx.configured());
         assert!(status.error.is_none());
+    }
+
+    #[test]
+    fn login_rate_limiter_blocks_after_repeated_failures() {
+        let dir = temp_path("ratelimit").parent().expect("dir").to_path_buf();
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("auth.json");
+        let ctx = AuthContext::new(path, Arc::new(CryptRunner), Duration::from_secs(3600));
+        ctx.setup("correct-password-123").expect("setup");
+
+        for _ in 0..5 {
+            let err = ctx.login_user(Some("admin"), "wrong-password-1").expect_err("fail");
+            assert!(matches!(err, ApiError::Unauthorized(_)), "{err:?}");
+        }
+        let blocked = ctx
+            .login_user(Some("admin"), "correct-password-123")
+            .expect_err("rate limited");
+        assert!(matches!(blocked, ApiError::TooManyRequests(_)), "{blocked:?}");
     }
 
     #[test]

@@ -11,7 +11,7 @@
 
 use axum::Json;
 use axum::extract::{Request, State};
-use axum::http::header::{COOKIE, SET_COOKIE};
+use axum::http::header::{COOKIE, HOST, ORIGIN, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -37,6 +37,38 @@ fn is_exempt(path: &str) -> bool {
     )
 }
 
+/// Reject cross-origin WebSocket upgrades or state-mutating browser requests
+/// (blocks sibling-subdomain CSWSH/CSRF such as an untrusted `*.example.dev` app
+/// targeting `stack.example.dev` with a `SameSite=Lax` cookie).
+fn origin_matches_host(headers: &HeaderMap) -> bool {
+    let Some(raw_origin) = headers.get(ORIGIN).and_then(|v| v.to_str().ok()) else {
+        return true;
+    };
+    let origin = raw_origin.trim();
+    let Some((scheme, rest)) = origin
+        .strip_prefix("https://")
+        .map(|r| ("https", r))
+        .or_else(|| origin.strip_prefix("http://").map(|r| ("http", r)))
+    else {
+        return false;
+    };
+    let origin_authority = rest.trim_end_matches('/');
+    if origin_authority.is_empty() || origin_authority.contains('/') {
+        return false;
+    }
+    let Some(raw_host) = headers.get(HOST).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let host = raw_host.trim();
+    if origin_authority.eq_ignore_ascii_case(host) {
+        return true;
+    }
+    let default_port = if scheme == "https" { ":443" } else { ":80" };
+    let norm_origin = origin_authority.strip_suffix(default_port).unwrap_or(origin_authority);
+    let norm_host = host.strip_suffix(default_port).unwrap_or(host);
+    norm_origin.eq_ignore_ascii_case(norm_host)
+}
+
 /// The login gate. Non-`/api/` paths (the embedded SPA) pass through so the
 /// login screen itself can load; the API is what is protected.
 pub async fn gate(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
@@ -47,6 +79,26 @@ pub async fn gate(State(state): State<AppState>, mut request: Request, next: Nex
             tracing::debug!(path, "websocket upgrade exempt from auth gate");
         }
         return next.run(request).await;
+    }
+
+    let method = request.method().clone();
+    let is_mutating = matches!(
+        method,
+        axum::http::Method::POST
+            | axum::http::Method::PUT
+            | axum::http::Method::DELETE
+            | axum::http::Method::PATCH
+    );
+
+    if (is_upgrade || is_mutating) && !origin_matches_host(request.headers()) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorResponse::new(
+                "Forbidden",
+                "cross-origin request rejected",
+            )),
+        )
+            .into_response();
     }
 
     let token = cookie_value(request.headers(), COOKIE_NAME).or_else(|| {
@@ -63,15 +115,6 @@ pub async fn gate(State(state): State<AppState>, mut request: Request, next: Nex
         && let Some((username, role)) = state.auth.validate_token_rbac(&token)
     {
         // Enforce RBAC
-        let method = request.method().clone();
-        let is_mutating = matches!(
-            method,
-            axum::http::Method::POST
-                | axum::http::Method::PUT
-                | axum::http::Method::DELETE
-                | axum::http::Method::PATCH
-        );
-
         if is_mutating && role == crate::auth::Role::Viewer {
             return (
                 StatusCode::FORBIDDEN,
@@ -120,12 +163,26 @@ pub async fn gate(State(state): State<AppState>, mut request: Request, next: Nex
 
         if is_mutating
             && role == crate::auth::Role::Operator
-            && (path == "/api/backup/system/import"
-                || path == "/api/system/services"
+            && (path == "/api/auth/password"
+                || path == "/api/backup/system/import"
+                || path.starts_with("/api/system/services")
+                || path == "/api/system/hardening"
+                || path == "/api/system/reboot"
+                || path == "/api/system/shutdown"
                 || path.contains("/format")
                 || path.starts_with("/api/network")
-                || path == "/api/system/reboot"
-                || path == "/api/system/shutdown")
+                || path.starts_with("/api/proxy")
+                || path.starts_with("/api/ca")
+                || path.starts_with("/api/wireguard")
+                || path.starts_with("/api/samba")
+                || path.starts_with("/api/nfs")
+                || path.starts_with("/api/vpn/outbound")
+                || path.starts_with("/api/remote-access")
+                || path.starts_with("/api/ddns")
+                || path.starts_with("/api/tasks")
+                || path == "/api/files/config"
+                || path.starts_with("/api/containers/stacks")
+                || path.starts_with("/api/secrets"))
         {
             return (
                 StatusCode::FORBIDDEN,
@@ -390,5 +447,24 @@ mod tests {
                 .expect("ascii")
                 .contains("Max-Age=0")
         );
+    }
+
+    #[test]
+    fn origin_check_blocks_sibling_subdomains_and_allows_same_host() {
+        let mut h = HeaderMap::new();
+        h.insert(HOST, HeaderValue::from_static("stack.omaritani.dev"));
+        h.insert(ORIGIN, HeaderValue::from_static("https://stack.omaritani.dev"));
+        assert!(origin_matches_host(&h));
+
+        h.insert(ORIGIN, HeaderValue::from_static("https://seerr.omaritani.dev"));
+        assert!(!origin_matches_host(&h));
+
+        h.insert(ORIGIN, HeaderValue::from_static("null"));
+        assert!(!origin_matches_host(&h));
+
+        let mut local = HeaderMap::new();
+        local.insert(HOST, HeaderValue::from_static("192.168.0.3:8553"));
+        local.insert(ORIGIN, HeaderValue::from_static("http://192.168.0.3:8553"));
+        assert!(origin_matches_host(&local));
     }
 }

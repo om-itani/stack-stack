@@ -767,14 +767,28 @@ pub fn redirect_response(request: &str, https_port: u16) -> String {
         })
         .unwrap_or_default();
 
-    // Strip any `:80` the client sent; keep the authority otherwise.
-    let host = proxy::normalise_host(&host);
+    // Strip any `:80` and control characters; keep authority clean.
+    let host: String = proxy::normalise_host(&host)
+        .chars()
+        .filter(|c| !c.is_control() && !c.is_whitespace())
+        .collect();
     let authority = if https_port == 443 {
         host
     } else {
         format!("{host}:{https_port}")
     };
-    let target = if target.starts_with('/') { target } else { "/" };
+    let clean_target: String = target
+        .chars()
+        .filter(|c| !c.is_control() && !c.is_whitespace())
+        .collect();
+    let mut target = if clean_target.starts_with('/') {
+        clean_target.as_str()
+    } else {
+        "/"
+    };
+    while target.starts_with("//") {
+        target = &target[1..];
+    }
     let location = format!("https://{authority}{target}");
 
     format!(
