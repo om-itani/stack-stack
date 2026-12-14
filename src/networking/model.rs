@@ -859,6 +859,14 @@ impl NetworkConfig {
                 ));
             }
         }
+        for (index, source) in self.firewall.management_sources.iter().enumerate() {
+            if let Err(err) = Ipv4Net::parse(source) {
+                problems.push(Problem::new(
+                    format!("firewall.management_sources[{index}]"),
+                    format!("invalid CIDR {source:?}: {err}"),
+                ));
+            }
+        }
 
         let mut ids: Vec<&str> = Vec::new();
         for (index, rule) in self.firewall.rules.iter().enumerate() {

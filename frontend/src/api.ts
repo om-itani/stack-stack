@@ -304,6 +304,7 @@ export interface FirewallConfig {
   allow_icmp: boolean;
   lan_interface: string | null;
   management_ports: number[];
+  management_sources?: string[];
   policies?: FirewallPolicy[];
   rules: FirewallRule[];
 }

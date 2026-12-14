@@ -1555,6 +1555,10 @@ export function createNetworkPage(): PageHandle {
                   fwDraft.management_ports = values.map((v) => Number.parseInt(v, 10) || 0);
                 }, { numeric: true }),
                 "Ports kept reachable for administration, e.g. 22 and 8553."),
+                field("Allowed admin subnets (CIDR)", listInput(fwDraft.management_sources ?? [], (values) => {
+                  fwDraft.management_sources = values.filter(Boolean);
+                }, { placeholder: "e.g. 10.0.0.0/24 (blank = all interfaces)" }),
+                "Restrict web admin ports (like 8553) to these local CIDRs. Port 22 (SSH) stays reachable as recovery."),
               );
             },
           },
@@ -1667,7 +1671,8 @@ export function createNetworkPage(): PageHandle {
             ? "Default policy: closed — unmatched traffic is rejected"
             : "Default policy: closed — unmatched traffic is dropped",
         sub: (firewall.lan_interface ? `Trusted: ${firewall.lan_interface}` : "No trusted network") +
-          ` · Admin ports: ${firewall.management_ports.join(", ") || "none"}`,
+          ` · Admin ports: ${firewall.management_ports.join(", ") || "none"}` +
+          ` · Sources: ${firewall.management_sources?.length ? firewall.management_sources.join(", ") : "all interfaces"}`,
         tags: [badge(firewall.default_input, firewall.default_input === "accept" ? "warn" : "ok")],
         actions: [btn("Edit", () => openPolicyWizard(), "ghost", true)],
       }),
