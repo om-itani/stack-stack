@@ -236,11 +236,27 @@ pub async fn image_upload(
         .map_err(|err| ApiError::internal(format!("cannot create {}: {err}", part.display())))?;
 
     let mut field = field;
+    let mut total: u64 = 0;
+    // Cap the streamed bytes at the file manager's ceiling, so a runaway upload
+    // cannot fill the images directory. Reading the files config is a small
+    // blocking read; do it once, off the async worker.
+    let files_config_path = state.files.config_path.clone();
+    let max_bytes = tokio::task::spawn_blocking(move || crate::files::load(&files_config_path).0)
+        .await
+        .map(|config| config.upload_max_bytes)
+        .unwrap_or(crate::files::DEFAULT_UPLOAD_MAX_BYTES);
     while let Some(chunk) = field
         .chunk()
         .await
         .map_err(|err| ApiError::bad_request(format!("upload interrupted: {err}")))?
     {
+        total += chunk.len() as u64;
+        if max_bytes > 0 && total > max_bytes {
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err(ApiError::bad_request(format!(
+                "image upload exceeds the {max_bytes} byte limit"
+            )));
+        }
         if let Err(err) = file.write_all(&chunk).await {
             let _ = tokio::fs::remove_file(&part).await;
             return Err(ApiError::internal(format!("cannot write upload: {err}")));

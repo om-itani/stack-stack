@@ -538,8 +538,22 @@ export function createVirtualizationPage(): PageHandle {
   }
 
   function renderTabs(force = true): void {
+    // Build the signature from only what each tab actually renders. In
+    // particular `cpu_seconds` ticks on every poll but is never shown, so
+    // leaving it in defeats the guard and forced a full rebuild (losing search
+    // focus and scroll) on every 5 s refresh.
+    const guestSig = state?.statuses.map((status) => [
+      status.id,
+      status.kind,
+      status.name,
+      status.state,
+      status.pid,
+      status.memory_bytes,
+      status.ip,
+      status.autostart,
+    ]);
     const sig = state
-      ? JSON.stringify([activeTab, state.statuses, state.config, state.catalog, state.host])
+      ? JSON.stringify([activeTab, guestSig, state.config, state.catalog, state.host])
       : activeTab;
     if (!force && sig === lastRenderSig && tabBody.childElementCount > 0) {
       return;

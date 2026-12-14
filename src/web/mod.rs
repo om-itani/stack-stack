@@ -324,7 +324,6 @@ pub fn router(state: AppState) -> Router {
         .route("/api/smart/selftest/abort", post(smart::abort))
         .route("/api/logs", get(logs::state))
         .route("/api/logs/system", get(logs::system))
-        .route("/api/logs/units", get(logs::state))
         .route("/api/logs/ws", get(logs::ws))
         .route("/api/ddns", get(ddns::state))
         .route("/api/ddns/config", put(ddns::save_config))
@@ -344,7 +343,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/api/virt/images/upload",
-            post(virtualization::image_upload),
+            post(virtualization::image_upload)
+                // Images are large; the streaming handler enforces the exact
+                // byte budget, this only stops an absurd single request body.
+                .layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024 * 1024)),
         )
         .route(
             "/api/virt/images/{name}",

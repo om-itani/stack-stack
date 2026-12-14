@@ -74,11 +74,25 @@ pub struct NotificationProvidersResponse {
     pub default_provider: Option<String>,
 }
 
-pub async fn list_providers(State(state): State<AppState>) -> Json<NotificationProvidersResponse> {
+pub async fn list_providers(
+    State(state): State<AppState>,
+    caller: Option<axum::Extension<crate::web::auth::AuthUser>>,
+) -> Json<NotificationProvidersResponse> {
     let (alerts_doc, _) = state.alerts.load();
     let config = state.notify.config();
+    // A Viewer may not modify providers, so it has no reason to see the stored
+    // webhook secret. Operators and Admins edit them and get the real value.
+    let redact = matches!(
+        caller.map(|axum::Extension(user)| user.role),
+        Some(crate::auth::Role::Viewer)
+    );
+    let providers = alerts_doc
+        .providers
+        .into_iter()
+        .map(|provider| if redact { provider.redacted() } else { provider })
+        .collect();
     Json(NotificationProvidersResponse {
-        providers: alerts_doc.providers,
+        providers,
         default_provider: config.default_provider,
     })
 }

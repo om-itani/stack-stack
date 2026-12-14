@@ -29,6 +29,18 @@ pub struct AuthUser {
     pub role: crate::auth::Role,
 }
 
+tokio::task_local! {
+    /// The authenticated username for the request currently being handled.
+    /// Scoped by the gate so `AppState::audit` can attribute an action without
+    /// every handler having to thread an `AuthUser` through.
+    static ACTOR: String;
+}
+
+/// The authenticated username for the current request, if the gate ran for it.
+pub fn current_actor() -> Option<String> {
+    ACTOR.try_with(|actor| actor.clone()).ok()
+}
+
 /// Routes reachable without a session. Everything else under `/api/` is gated.
 fn is_exempt(path: &str) -> bool {
     matches!(
@@ -197,8 +209,15 @@ pub async fn gate(State(state): State<AppState>, mut request: Request, next: Nex
         if is_upgrade {
             tracing::debug!(path, "websocket upgrade authenticated via session");
         }
-        request.extensions_mut().insert(AuthUser { username, role });
-        return next.run(request).await;
+        request.extensions_mut().insert(AuthUser {
+            username: username.clone(),
+            role,
+        });
+        // Scope the actor task-local to the rest of this request so
+        // `AppState::audit` records who did it.
+        return ACTOR
+            .scope(username, next.run(request))
+            .await;
     }
 
     if is_upgrade {

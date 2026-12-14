@@ -116,6 +116,8 @@ export function createNetworkPage(): PageHandle {
   let dirty = false;
   let busy = false;
   let activeTab = "interfaces";
+  /** Set when the proxy tab should re-fetch on next render (it mounts once). */
+  let proxyRefreshPending = true;
   let preview: PreviewBundle | null = null;
   let previewFile: keyof PreviewBundle = "nftables";
   let report: ApplyReport | null = null;
@@ -597,6 +599,17 @@ export function createNetworkPage(): PageHandle {
     const current = allTabs.find((entry) => entry.id === activeTab) ?? allTabs[0];
     hintSlot.replaceChildren(tabHint(current.hint));
     tabBody.replaceChildren(current.build());
+    // The proxy tab keeps its own state and does not re-fetch on mount, so
+    // refresh it only when it newly becomes the visible tab (not on every
+    // in-tab re-render). The page's onShow also triggers this by clearing the
+    // marker so a re-visit re-reads.
+    if (current.id === "proxy" && proxyRefreshPending) {
+      proxyRefreshPending = false;
+      proxyTab?.refresh();
+    }
+    if (current.id !== "proxy") {
+      proxyRefreshPending = true;
+    }
   }
 
   function loadingSkeleton(): HTMLElement {
@@ -2877,8 +2890,20 @@ export function createNetworkPage(): PageHandle {
     }
 
     const copyBtn = btn("Copy file", () => {
-      void navigator.clipboard.writeText(preview?.[previewFile] ?? "");
-      showToast({ tone: "ok", title: "Copied", message: `${previewFile} copied to clipboard` });
+      // The Clipboard API rejects without secure context or permission; only
+      // claim success once the write actually resolves.
+      navigator.clipboard
+        .writeText(preview?.[previewFile] ?? "")
+        .then(() =>
+          showToast({ tone: "ok", title: "Copied", message: `${previewFile} copied to clipboard` }),
+        )
+        .catch((err: unknown) =>
+          showToast({
+            tone: "error",
+            title: "Copy failed",
+            message: err instanceof Error ? err.message : "the clipboard is unavailable",
+          }),
+        );
     }, "ghost", true);
 
     sec.body.append(
@@ -3112,6 +3137,8 @@ export function createNetworkPage(): PageHandle {
     root,
     onShow: () => {
       if (pending) startCountdown();
+      // Re-read the proxy tab on re-visit so container/cert lists are current.
+      proxyRefreshPending = true;
       void load(false);
     },
     onHide: () => {

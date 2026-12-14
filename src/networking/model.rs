@@ -969,8 +969,11 @@ impl NetworkConfig {
                     ));
                 }
             }
-            match crate::networking::ipmath::parse_ipv4(&forward.internal_ip) {
-                Ok(ip) => {
+            // Accept IPv6 targets too: `render` already emits an `ip6 dnat`
+            // branch for them, so rejecting them here only made that branch
+            // unreachable.
+            match forward.internal_ip.parse::<std::net::IpAddr>() {
+                Ok(std::net::IpAddr::V4(ip)) => {
                     if !lan_nets.is_empty() && !lan_nets.iter().any(|net| net.contains(ip)) {
                         problems.push(Problem::new(
                             format!("{field}.internal_ip"),
@@ -978,7 +981,11 @@ impl NetworkConfig {
                         ));
                     }
                 }
-                Err(err) => problems.push(Problem::new(format!("{field}.internal_ip"), err)),
+                Ok(std::net::IpAddr::V6(_)) => {}
+                Err(_) => problems.push(Problem::new(
+                    format!("{field}.internal_ip"),
+                    "internal_ip must be an IPv4 or IPv6 address",
+                )),
             }
         }
 

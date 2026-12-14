@@ -1614,6 +1614,10 @@ export function createFilesPage(): PageHandle {
     const close = (): void => {
       menu.remove();
       document.removeEventListener("click", close);
+      document.removeEventListener("keydown", onKey);
+    };
+    const onKey = (ev: KeyboardEvent): void => {
+      if (ev.key === "Escape") close();
     };
 
     const add = (icon: string, label: string, action: () => void): void => {
@@ -1629,7 +1633,10 @@ export function createFilesPage(): PageHandle {
     add(ICONS.fileCode, "New file", () => void promptName("New file", (n) => filesApi.createFile(join(current, n))));
 
     document.body.append(menu);
-    window.setTimeout(() => document.addEventListener("click", close), 0);
+    window.setTimeout(() => {
+      document.addEventListener("click", close);
+      document.addEventListener("keydown", onKey);
+    }, 0);
   }
 
   // -------------------------------------------------------------------------
@@ -2079,5 +2086,13 @@ export function createFilesPage(): PageHandle {
 
   // Initial load
   void load("");
-  return { root };
+  return {
+    root,
+    // Re-read the current directory when the page is shown again so the listing
+    // is not stale after files changed elsewhere (a terminal, an upload from
+    // another tab, a backup restore). This does not push a history entry.
+    onShow: () => {
+      if (loaded) void load(current, false);
+    },
+  };
 }

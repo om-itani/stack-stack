@@ -6,10 +6,13 @@
 //! final `{"type":"exit"}`.
 //!
 //! The PTY is blocking by nature, so reads run on a dedicated blocking task that
-//! feeds an unbounded channel; the async side fans frames out with a per-client
-//! rate cap. When the socket closes the shell is hung up, and when the shell
-//! exits the socket is closed — both directions end cleanly. The endpoint sits
-//! under `/api/*`, so the login gate covers it like everything else.
+//! feeds a **bounded** channel; the async side fans frames out with a per-client
+//! rate cap. A bounded queue is what stops a runaway `cat` on a slow browser
+//! from growing process memory without limit — when it fills, the reader blocks
+//! and the PTY feels the backpressure. When the socket closes the shell is hung
+//! up, and when the shell exits the socket is closed — both directions end
+//! cleanly. The endpoint sits under `/api/*`, so the login gate covers it like
+//! everything else.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -28,6 +31,9 @@ use crate::state::AppState;
 const OUTPUT_CAP_BYTES_PER_SEC: usize = 64 * 1024;
 /// Read chunk size from the master.
 const READ_CHUNK: usize = 8 * 1024;
+/// Frames that may queue between the PTY reader and the socket writer. At an
+/// 8 KiB read chunk this bounds the backlog to ~2 MiB per shell.
+const OUTPUT_QUEUE_FRAMES: usize = 256;
 
 pub async fn shell_ws(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
     let hostname = state
@@ -53,9 +59,10 @@ async fn session(socket: WebSocket, hostname: String) {
     tracing::info!(pid = shell.pid(), "host shell opened");
 
     let (mut sink, mut source) = socket.split();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(OUTPUT_QUEUE_FRAMES);
 
-    // Banner so the operator knows which box this shell belongs to.
+    // Banner so the operator knows which box this shell belongs to. The queue is
+    // empty here, so this cannot fail for a capacity reason.
     let banner = format!(
         "stack-stack host shell{}\r\n",
         if hostname.is_empty() {
@@ -64,9 +71,10 @@ async fn session(socket: WebSocket, hostname: String) {
             format!(" on {hostname}")
         }
     );
-    let _ = tx.send(banner.into_bytes());
+    let _ = tx.try_send(banner.into_bytes());
 
-    // Blocking reader: master -> channel.
+    // Blocking reader: master -> channel. `blocking_send` applies backpressure
+    // to the PTY when the socket writer falls behind.
     let read_shell = Arc::clone(&shell);
     let reader = tokio::task::spawn_blocking(move || {
         let mut carry: Vec<u8> = Vec::new();
@@ -78,14 +86,14 @@ async fn session(socket: WebSocket, hostname: String) {
                     buffer.truncate(read);
                     if carry.is_empty() {
                         let (valid, rest) = utf8_split(&buffer);
-                        if !valid.is_empty() && tx.send(valid.to_vec()).is_err() {
+                        if !valid.is_empty() && tx.blocking_send(valid.to_vec()).is_err() {
                             break;
                         }
                         carry = rest.to_vec();
                     } else {
                         carry.extend_from_slice(&buffer);
                         let (valid, rest) = utf8_split(&carry);
-                        if !valid.is_empty() && tx.send(valid.to_vec()).is_err() {
+                        if !valid.is_empty() && tx.blocking_send(valid.to_vec()).is_err() {
                             break;
                         }
                         carry = rest.to_vec();

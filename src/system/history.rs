@@ -42,7 +42,10 @@ impl History {
     }
 
     pub fn push(&self, point: HistoryPoint) {
-        let mut points = self.points.write().expect("history lock");
+        // A poisoned lock means some other thread panicked while holding it.
+        // Recovering the inner data keeps telemetry alive; re-panicking here
+        // would wedge the sampler for the life of the process.
+        let mut points = self.points.write().unwrap_or_else(|poison| poison.into_inner());
         points.push_back(point);
         // The buffer is a ring: the oldest minute falls off the front.
         while points.len() > CAPACITY {
@@ -52,7 +55,7 @@ impl History {
 
     /// Points at or after `from_ms`, oldest first.
     pub fn since(&self, from_ms: u64) -> Vec<HistoryPoint> {
-        let points = self.points.read().expect("history lock");
+        let points = self.points.read().unwrap_or_else(|poison| poison.into_inner());
         points
             .iter()
             .filter(|point| point.ts_ms >= from_ms)
@@ -61,7 +64,10 @@ impl History {
     }
 
     pub fn len(&self) -> usize {
-        self.points.read().expect("history lock").len()
+        self.points
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .len()
     }
 }
 

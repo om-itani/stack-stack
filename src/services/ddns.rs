@@ -33,6 +33,11 @@ pub struct DdnsConfig {
     /// Last address pushed, so unchanged records are not written every tick.
     pub last_seen_ip: Option<String>,
     pub last_ok_at: Option<u64>,
+    /// Opt-in: when the router document has no WAN address, query a third-party
+    /// echo service. Off by default so the documented "never a third-party echo
+    /// service" contract holds unless the operator explicitly accepts it.
+    #[serde(default)]
+    pub wan_ip_echo: bool,
 }
 
 impl Default for DdnsConfig {
@@ -46,6 +51,7 @@ impl Default for DdnsConfig {
             ttl: DEFAULT_TTL,
             last_seen_ip: None,
             last_ok_at: None,
+            wan_ip_echo: false,
         }
     }
 }
@@ -199,6 +205,12 @@ impl DdnsContext {
     pub fn wan_ip(&self) -> Option<String> {
         if let Some(ip) = wan_ip(&self.network()) {
             return Some(ip);
+        }
+        // Third-party echo is opt-in only: the module contract is that the WAN
+        // address comes from the router document, so a host with no recorded
+        // WAN lease reports "unknown" rather than silently calling out.
+        if !self.config().wan_ip_echo {
+            return None;
         }
         let args = [
             "-s".to_string(),

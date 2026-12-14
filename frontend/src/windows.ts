@@ -52,8 +52,9 @@ export function openFloatingWindow(opts: FloatingWindowOptions): FloatingWindowH
   const winEl = document.createElement("section");
   winEl.className =
     "panel modal-plate shadow-float fixed flex flex-col overflow-hidden border border-[var(--line-strong)] bg-[var(--surface)] select-none";
-  // `.panel` is defined outside @layer and sets `position: relative`, so force
-  // `fixed` inline so floating windows stay pinned to the viewport.
+  // `.panel` lives in `@layer components`, so the `fixed` utility above wins —
+  // the inline assignment is kept as a belt-and-braces guard against a future
+  // unlayered `.panel` rule sneaking back in.
   winEl.style.position = "fixed";
   winEl.style.margin = "0";
   winEl.style.zIndex = String(++topZ);

@@ -101,6 +101,9 @@ export function createContainersPage(): PageHandle {
   let updates: UpdateEntry[] = [];
   /** Last rendered container list, so a stack-row action can re-render in place. */
   let lastContainers: Container[] = [];
+  /** Signature of the stack panels last built, so the 5 s poll can skip work
+   *  (and keep an open auto-update dropdown and focus) when nothing changed. */
+  let lastStacksSig = "";
 
   function setStatus(text: string, tone: "muted" | "error" | "ok"): void {
     status.textContent = text;
@@ -716,10 +719,9 @@ export function createContainersPage(): PageHandle {
   /// One row per operator-authored stack, with the state of each of its
   /// containers (matched by the compose project the daemon reports).
   function renderStacks(containers: Container[]): void {
-    stacksHost.replaceChildren();
-    if (stacks.length === 0) {
-      return;
-    }
+    // Members and per-stack update state fully determine the panels. When the
+    // poll returns the same picture, rebuild nothing: this keeps the open
+    // auto-update dropdown, hover state and focus intact between ticks.
     const byStack = new Map<string, Container[]>();
     for (const container of containers) {
       if (!container.stack) continue;
@@ -727,7 +729,30 @@ export function createContainersPage(): PageHandle {
       list.push(container);
       byStack.set(container.stack, list);
     }
+    const sig = JSON.stringify([
+      stacks.map((s) => [s.name, s.compose]),
+      stacks.map((s) => {
+        const members = byStack.get(s.name) ?? [];
+        const update = updates.find((row) => row.id === s.name);
+        return [
+          s.name,
+          members.map((m) => [m.name, m.state]),
+          update?.schedule ?? "manual",
+          update?.update_available ?? false,
+          update?.previous_digest ?? "",
+        ];
+      }),
+      busy,
+    ]);
+    if (sig === lastStacksSig && stacksHost.childElementCount > 0) {
+      return;
+    }
+    lastStacksSig = sig;
 
+    stacksHost.replaceChildren();
+    if (stacks.length === 0) {
+      return;
+    }
     for (const stack of stacks) {
       const members = byStack.get(stack.name) ?? [];
       const panel = document.createElement("section");

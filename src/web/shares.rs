@@ -178,11 +178,14 @@ pub async fn samba_set_user(
                 username: uname,
                 enabled: true,
             });
-            let _ = samba::save(&path, &config);
+            // Surface a write failure: the account exists in Samba's passdb but
+            // would silently not appear in the managed document.
+            samba::save(&path, &config)?;
         }
+        Ok::<(), ApiError>(())
     })
     .await
-    .ok();
+    .map_err(|err| ApiError::internal(format!("samba task failed: {err}")))??;
 
     Ok(Json(OkResult { ok: true }))
 }
@@ -210,11 +213,12 @@ pub async fn samba_remove_user(
                     share.force_user = None;
                 }
             }
-            let _ = samba::save(&path, &config);
+            samba::save(&path, &config)?;
         }
+        Ok::<(), ApiError>(())
     })
     .await
-    .ok();
+    .map_err(|err| ApiError::internal(format!("samba task failed: {err}")))??;
 
     Ok(Json(OkResult { ok: true }))
 }

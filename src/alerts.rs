@@ -119,7 +119,8 @@ pub struct ProviderConfig {
     pub id: String,
     pub name: String,
     pub kind: ProviderKind,
-    /// Webhook URL for the HTTP kinds; unused for email.
+    /// Webhook URL for the HTTP kinds; unused for email. Carries the provider
+    /// secret, so it is redacted from read responses for a Viewer.
     #[serde(default)]
     pub url: Option<String>,
     /// Recipient for the email kind; unused otherwise.
@@ -127,6 +128,22 @@ pub struct ProviderConfig {
     pub to: Option<String>,
     #[serde(default = "default_enabled")]
     pub enabled: bool,
+}
+
+impl ProviderConfig {
+    /// A copy safe to hand to a read-only observer: the webhook URL (and the
+    /// email recipient, which is also private) are blanked, while everything
+    /// needed to render the row is kept.
+    pub fn redacted(&self) -> Self {
+        Self {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            kind: self.kind,
+            url: self.url.as_ref().map(|_| "•••• redacted".to_string()),
+            to: self.to.as_ref().map(|_| "•••• redacted".to_string()),
+            enabled: self.enabled,
+        }
+    }
 }
 
 /// The alerting document: providers plus rules.

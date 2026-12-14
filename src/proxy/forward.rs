@@ -128,7 +128,19 @@ pub fn parse_head(bytes: &[u8]) -> Option<Head> {
         if name.is_empty() {
             return None;
         }
-        headers.push((name.to_string(), value.trim().to_string()));
+        let value = value.trim();
+        // `lines()` splits on `\n` only, so a bare CR smuggled inside a value
+        // survives. Rejecting CR/LF/NUL here stops header-injection into the
+        // re-emitted upstream head and into `X-Forwarded-Host`. Tab is legal in
+        // a header value, so it is not rejected.
+        if name
+            .chars()
+            .any(|c| matches!(c, '\r' | '\n' | '\0'))
+            || value.chars().any(|c| matches!(c, '\r' | '\0'))
+        {
+            return None;
+        }
+        headers.push((name.to_string(), value.to_string()));
     }
 
     Some(Head {
@@ -365,5 +377,14 @@ mod tests {
         assert!(parse_head(b"").is_none());
         assert!(parse_head(b"GET\r\n").is_none());
         assert!(parse_head(b"GET / HTTP/1.1\r\nBrokenHeader\r\n").is_none());
+    }
+
+    #[test]
+    fn parse_head_rejects_smuggled_cr() {
+        // A bare CR inside a value survives `str::lines()` (which splits on LF
+        // only) and would otherwise be re-emitted into the upstream head.
+        assert!(parse_head(b"GET / HTTP/1.1\r\nX-Evil: a\rInjected: b\r\n").is_none());
+        // A legal value with a tab is still accepted.
+        assert!(parse_head(b"GET / HTTP/1.1\r\nX-Ok: a\tb\r\n").is_some());
     }
 }

@@ -21,6 +21,9 @@ use crate::state::AppState;
 const HEARTBEAT: Duration = Duration::from_secs(30);
 /// Per-client follow cap.
 const FOLLOW_LINES_PER_SEC: usize = 256;
+/// Lines that may queue between the journalctl reader and the socket writer.
+/// Bounded so a slow client cannot let the queue grow without limit.
+const LOG_QUEUE_FRAMES: usize = 1024;
 
 #[derive(Debug, Serialize)]
 pub struct LogsState {
@@ -191,11 +194,13 @@ async fn session(
 
     // Forward the blocking reader thread into an async channel; dropping `rx`
     // makes `send` fail, which ends the thread, which drops the stream, which
-    // kills the child. Every exit path therefore reaps journalctl.
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    // kills the child. Every exit path therefore reaps journalctl. The channel
+    // is bounded so a burst of journal lines on a slow client blocks the reader
+    // thread instead of growing memory without limit.
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(LOG_QUEUE_FRAMES);
     let forward = std::thread::spawn(move || {
         while let Some(line) = stream.recv_blocking() {
-            if tx.send(line).is_err() {
+            if tx.blocking_send(line).is_err() {
                 break;
             }
         }

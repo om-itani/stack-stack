@@ -74,6 +74,10 @@ pub struct Job {
     /// Tail of the job's own log lines.
     pub logs: Vec<String>,
     pub started_ms: u64,
+    /// Last time the job showed life (log line or progress change). Used to
+    /// distinguish a wedged job from a long one that is still reporting.
+    #[serde(default)]
+    pub updated_ms: u64,
     pub finished_ms: Option<u64>,
     /// Short summary set on success.
     pub message: Option<String>,
@@ -128,6 +132,24 @@ impl JobManager {
     /// told it lagged; the client then re-fetches the list.
     pub fn subscribe(&self) -> broadcast::Receiver<Job> {
         self.live.subscribe()
+    }
+
+    /// Acquire the registry for reading, recovering from a poisoned lock.
+    ///
+    /// A worker that panicked while holding the write lock would otherwise pin
+    /// every job listing, progress update and completion at a panic boundary
+    /// for the life of the process. The map itself is still structurally sound,
+    /// so reading through the poison is safe and keeps the drawer live.
+    fn read_inner(&self) -> std::sync::RwLockReadGuard<'_, Inner> {
+        self.inner
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn write_inner(&self) -> std::sync::RwLockWriteGuard<'_, Inner> {
+        self.inner
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner())
     }
 
     /// Register an operation and run it inline, forwarding progress to the job.
@@ -244,7 +266,7 @@ impl JobManager {
     /// be work the client throws away.
     pub fn list(&self) -> Vec<Job> {
         self.maybe_prune();
-        let inner = self.inner.read().expect("jobs lock");
+        let inner = self.read_inner();
         inner
             .order
             .iter()
@@ -262,13 +284,13 @@ impl JobManager {
 
     pub fn get(&self, id: &str) -> Option<Job> {
         self.maybe_prune();
-        self.inner.read().expect("jobs lock").jobs.get(id).cloned()
+        self.read_inner().jobs.get(id).cloned()
     }
 
     /// Forget one job. Finished jobs can be cleared from history; a running job
     /// is left alone because its worker still holds a `JobCtx`.
     pub fn remove(&self, id: &str) -> Result<(), ()> {
-        let mut inner = self.inner.write().expect("jobs lock");
+        let mut inner = self.write_inner();
         match inner.jobs.get(id) {
             Some(job) if job.is_finished() => {
                 inner.jobs.remove(id);
@@ -285,16 +307,18 @@ impl JobManager {
     // -----------------------------------------------------------------------
 
     fn insert(&self, name: String, status: JobStatus, announce: bool) -> (String, JobCtx) {
-        let mut inner = self.inner.write().expect("jobs lock");
+        let mut inner = self.write_inner();
         inner.next += 1;
         let id = format!("job-{}", inner.next);
+        let now = now_ms();
         let job = Job {
             id: id.clone(),
             name,
             status,
             progress: 0,
             logs: Vec::new(),
-            started_ms: now_ms(),
+            started_ms: now,
+            updated_ms: now,
             finished_ms: None,
             message: None,
             error: None,
@@ -315,10 +339,11 @@ impl JobManager {
 
     fn mark_running(&self, id: &str) {
         let updated = {
-            let mut inner = self.inner.write().expect("jobs lock");
+            let mut inner = self.write_inner();
             match inner.jobs.get_mut(id) {
                 Some(job) => {
                     job.status = JobStatus::Running;
+                    job.updated_ms = now_ms();
                     Some(job.clone())
                 }
                 None => None,
@@ -331,7 +356,7 @@ impl JobManager {
 
     fn finish(&self, id: &str, status: JobStatus, message: Option<String>, error: Option<String>) {
         let finished = {
-            let mut inner = self.inner.write().expect("jobs lock");
+            let mut inner = self.write_inner();
             match inner.jobs.get_mut(id) {
                 Some(job) => {
                     job.status = status;
@@ -340,6 +365,7 @@ impl JobManager {
                     job.message = message.or_else(|| job.logs.last().cloned());
                     job.error = error;
                     job.finished_ms = Some(now_ms());
+                    job.updated_ms = now_ms();
                     job.progress = 100;
                     job.clone()
                 }
@@ -383,7 +409,7 @@ impl JobManager {
             return;
         }
         self.last_prune_ms.store(now, Ordering::Relaxed);
-        let mut inner = self.inner.write().expect("jobs lock");
+        let mut inner = self.write_inner();
         prune_locked(&mut inner);
     }
 }
@@ -398,12 +424,21 @@ pub struct JobCtx {
 }
 
 impl JobCtx {
+    /// Acquire the shared registry for writing, recovering from a poisoned lock
+    /// so one panicking worker cannot wedge every other job's progress writes.
+    fn write_inner(&self) -> std::sync::RwLockWriteGuard<'_, Inner> {
+        self.inner
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
     /// Set completion percentage. Values are clamped to 0..=100.
     pub fn set_progress(&self, percent: u8) {
         let updated = {
-            let mut inner = self.inner.write().expect("jobs lock");
+            let mut inner = self.write_inner();
             inner.jobs.get_mut(&self.id).map(|job| {
                 job.progress = percent.min(100);
+                job.updated_ms = now_ms();
                 job.clone()
             })
         };
@@ -416,13 +451,14 @@ impl JobCtx {
     pub fn log(&self, line: impl Into<String>) {
         let line = line.into();
         let updated = {
-            let mut inner = self.inner.write().expect("jobs lock");
+            let mut inner = self.write_inner();
             inner.jobs.get_mut(&self.id).map(|job| {
                 job.logs.push(line);
                 if job.logs.len() > MAX_LOGS {
                     let excess = job.logs.len() - MAX_LOGS;
                     job.logs.drain(0..excess);
                 }
+                job.updated_ms = now_ms();
                 job.clone()
             })
         };
@@ -468,10 +504,15 @@ fn prune_locked(inner: &mut Inner) {
     // the settle guard) is failed rather than counted as running forever.
     let stale_before = now.saturating_sub(STALE_JOB_MS);
     for job in inner.jobs.values_mut() {
-        if !job.is_finished() && job.started_ms < stale_before {
+        // A long backup that logs progress is not stale: compare against the
+        // last sign of life, not the start time, so a finished-but-slow job is
+        // not failed out from under its worker.
+        let last_life = job.updated_ms.max(job.started_ms);
+        if !job.is_finished() && last_life < stale_before {
             job.status = JobStatus::Failed;
             job.error = Some("stale: no completion was recorded".to_string());
             job.finished_ms = Some(now);
+            job.updated_ms = now;
             job.progress = 100;
         }
     }

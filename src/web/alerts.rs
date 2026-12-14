@@ -34,17 +34,30 @@ pub struct TestResult {
     pub detail: String,
 }
 
-fn state_of(state: &AppState) -> AlertsState {
+fn state_of(state: &AppState, redact: bool) -> AlertsState {
     let (doc, doc_error) = state.alerts.load();
+    let providers = if redact {
+        doc.providers.iter().map(|p| p.redacted()).collect()
+    } else {
+        doc.providers
+    };
     AlertsState {
-        providers: doc.providers,
+        providers,
         rules: doc.rules,
         doc_error,
     }
 }
 
-pub async fn state(State(state): State<AppState>) -> Json<AlertsState> {
-    Json(state_of(&state))
+pub async fn state(
+    State(state): State<AppState>,
+    caller: Option<axum::Extension<crate::web::auth::AuthUser>>,
+) -> Json<AlertsState> {
+    // Providers carry webhook secrets; a read-only Viewer sees them redacted.
+    let redact = matches!(
+        caller.map(|axum::Extension(user)| user.role),
+        Some(crate::auth::Role::Viewer)
+    );
+    Json(state_of(&state, redact))
 }
 
 /// Replace the whole document. Validation runs before anything is written, so a
@@ -75,7 +88,9 @@ pub async fn save(
             doc.providers.len()
         ),
     );
-    Ok(Json(state_of(&state)))
+    // A save is a mutating call (never a Viewer), so the caller gets the real
+    // document back to keep editing.
+    Ok(Json(state_of(&state, false)))
 }
 
 /// Send a synthetic message through one provider, for the "Test" button.
@@ -290,7 +305,7 @@ mod tests {
         };
         app.alerts.save(&doc).expect("save");
 
-        let Json(view) = state(State(app)).await;
+        let Json(view) = state(State(app), None).await;
         assert_eq!(view.rules.len(), 1);
         assert_eq!(view.providers.len(), 1);
         assert!(view.doc_error.is_none());

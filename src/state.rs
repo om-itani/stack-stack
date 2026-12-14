@@ -264,13 +264,17 @@ impl AppState {
 
     /// Record a destructive operation in the audit trail. Fire-and-forget on the
     /// blocking pool so the file write never slows a handler.
+    ///
+    /// The actor is the authenticated username when one is known for the
+    /// current request (set by the auth gate), falling back to `"admin"`.
     pub fn audit(&self, action: &str, target: &str, detail: &str) {
         let path = self.config.audit_path.clone();
+        let actor = crate::web::auth::current_actor().unwrap_or_else(|| "admin".to_string());
         let (action, target, detail) = (action.to_string(), target.to_string(), detail.to_string());
         // Detached: the handle is dropped on purpose so the write never gates the
         // response.
         drop(tokio::task::spawn_blocking(move || {
-            crate::audit::record(&path, "admin", &action, &target, &detail);
+            crate::audit::record(&path, &actor, &action, &target, &detail);
         }));
     }
 }
