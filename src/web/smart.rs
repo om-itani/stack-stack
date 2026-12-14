@@ -180,18 +180,20 @@ async fn collect(state: &AppState) -> SmartState {
         .unwrap_or_else(|err| (SmartConfig::default(), Some(err.to_string())));
     let problems = config.validate();
 
-    let mut progress = Vec::new();
-    for plan in &config.devices {
+    // Probe every scheduled disk concurrently: each `progress()` forks
+    // `smartctl`, and doing them serially adds up with several disks.
+    let progress = futures_util::future::join_all(config.devices.iter().map(|plan| async {
         let progress_value = state
             .smart
             .progress(&plan.device)
             .await
             .unwrap_or_else(|err| TestProgress::idle(err.to_string()));
-        progress.push(DeviceProgress {
+        DeviceProgress {
             device: plan.device.clone(),
             progress: progress_value,
-        });
-    }
+        }
+    }))
+    .await;
 
     let detected = {
         let smart = state.smart.clone();
