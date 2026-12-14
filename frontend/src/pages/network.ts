@@ -122,6 +122,7 @@ export function createNetworkPage(): PageHandle {
   let previewFile: keyof PreviewBundle = "nftables";
   let report: ApplyReport | null = null;
   let blocklistCache: BlocklistState | null = null;
+  let adblockSubTab: "subs" | "custom" | "allow" = "subs";
   let proxyTab: ProxyTabHandle | null = null;
 
   const openSections = new Map<string, boolean>();
@@ -2077,15 +2078,61 @@ export function createNetworkPage(): PageHandle {
       builtin: row.builtin,
     }));
 
-    async function saveSources(messageText: string): Promise<void> {
+    async function saveSources(messageText: string): Promise<BlocklistState | null> {
       try {
         const next = await blocklistsApi.saveSources(working);
         showToast({ tone: "ok", title: "Blocklists updated", message: messageText });
         renderBlocklists(host, next);
+        return next;
       } catch (err) {
         showToast({ tone: "error", title: "Blocklist update failed", message: errorText(err) });
+        return null;
       }
     }
+
+    const ADBLOCK_CATALOG: Array<{
+      category: string;
+      items: Array<{ name: string; desc: string; url: string; essential?: boolean }>;
+    }> = [
+      {
+        category: "Ads & Trackers",
+        items: [
+          { name: "HaGeZi Multi Pro", desc: "Balanced all-in-one ads, trackers, and telemetry blocker (recommended)", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt", essential: true },
+          { name: "OISD Big", desc: "Broad ad/tracking filter tuned to minimize false positives", url: "https://big.oisd.nl/", essential: true },
+          { name: "OISD Small", desc: "Lightweight ad/tracking filter for low-RAM devices", url: "https://small.oisd.nl/" },
+          { name: "AdGuard DNS Filter", desc: "AdGuard official DNS ad, tracker, and mobile/Android ad filter", url: "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt", essential: true },
+          { name: "StevenBlack Unified", desc: "Unified hosts list covering ads and malware", url: "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts" },
+          { name: "SomeoneWhoCares", desc: "Classic zero-address hosts file against trackers and shock sites", url: "https://someonewhocares.org/hosts/zero/hosts" },
+        ],
+      },
+      {
+        category: "OS & Device Telemetry",
+        items: [
+          { name: "Windows / Office Telemetry (HaGeZi)", desc: "Blocks Microsoft Windows diagnostic, Cortana, and Xbox tracking", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/native.winoffice.txt", essential: true },
+          { name: "Apple Native Telemetry (HaGeZi)", desc: "Blocks iOS/macOS diagnostic metrics and Siri analytics", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/native.apple.txt", essential: true },
+          { name: "Samsung Smart Devices (HaGeZi)", desc: "Blocks Samsung Smart TV, Android phone ACR, and telemetry endpoints", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/native.samsung.txt", essential: true },
+          { name: "Xiaomi / MIUI Telemetry (HaGeZi)", desc: "Blocks Xiaomi/MIUI analytics and Android telemetry beacons", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/native.xiaomi.txt", essential: true },
+          { name: "Amazon / Fire / Alexa Telemetry (HaGeZi)", desc: "Blocks Amazon device & Fire TV diagnostics", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/native.amazon.txt", essential: true },
+          { name: "LG webOS Telemetry (HaGeZi)", desc: "Blocks LG Smart TV tracking and ACR beacons", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/native.lgwebos.txt" },
+        ],
+      },
+      {
+        category: "Video, Social & Mobile OEMs",
+        items: [
+          { name: "TikTok / ByteDance (HaGeZi)", desc: "Blocks TikTok app, web, and tracker domains", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/native.tiktok.extended.txt" },
+          { name: "Vivo / OPPO Telemetry (HaGeZi)", desc: "Blocks Vivo and OPPO Android tracking domains", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/native.vivo.txt" },
+          { name: "OPPO / Realme Telemetry (HaGeZi)", desc: "Blocks OPPO & ColorOS telemetry endpoints", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/native.oppo-realme.txt" },
+        ],
+      },
+      {
+        category: "Malware, Phishing & Threat Intel",
+        items: [
+          { name: "HaGeZi Threat Intelligence Feeds", desc: "Blocks malware C2, cryptojacking, scam, and phishing domains", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/tif.txt", essential: true },
+          { name: "URLhaus Malware Hosts", desc: "abuse.ch malicious payload distribution hostnames", url: "https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-hosts.txt", essential: true },
+          { name: "Phishing Army Extended", desc: "Continuously updated phishing domains filter", url: "https://phishing.army/download/phishing_army_blocklist_extended.txt", essential: true },
+        ],
+      },
+    ];
 
     // --- Status & update ---
     const statusSec = section("adblock-status", "Protection status", `${state.total.toLocaleString()} domains blocked`, true);
@@ -2104,101 +2151,61 @@ export function createNetworkPage(): PageHandle {
       }
     }, "primary", true);
 
+    const essentialsBtn = btn("Enable essentials", async () => {
+      essentialsBtn.disabled = true;
+      essentialsBtn.textContent = "Enabling…";
+      try {
+        const essentials = ADBLOCK_CATALOG.flatMap((g) => g.items).filter((i) => i.essential);
+        const byUrl = new Map(working.map((s) => [s.url, { ...s }]));
+        for (const item of essentials) {
+          const existing = byUrl.get(item.url);
+          if (existing) {
+            existing.enabled = true;
+          } else {
+            byUrl.set(item.url, { name: item.name, url: item.url, enabled: true, builtin: false });
+          }
+        }
+        // OISD Small is a subset of OISD Big; turn it off to avoid redundant fetches.
+        const small = byUrl.get("https://small.oisd.nl/");
+        if (small && byUrl.get("https://big.oisd.nl/")?.enabled) {
+          small.enabled = false;
+        }
+        working = Array.from(byUrl.values());
+        await blocklistsApi.saveSources(working);
+        const result = await blocklistsApi.update();
+        showToast({ tone: "ok", title: "Essentials enabled & compiled", message: result.message });
+        renderBlocklists(host, result.state);
+      } catch (err) {
+        showToast({ tone: "error", title: "Enable essentials failed", message: errorText(err) });
+      } finally {
+        essentialsBtn.disabled = false;
+        essentialsBtn.textContent = "Enable essentials";
+      }
+    }, "default", true);
+
     statusSec.body.append(
       rowLine({
         name: `${state.total.toLocaleString()} blocked domains`,
         sub: (state.updated_at ? `Updated ${new Date(state.updated_at * 1000).toLocaleString()}` : "Never updated") +
           (state.compiled_file ? ` · ${state.compiled_file}` : ""),
         tags: [state.unbound_enabled ? badge("Unbound active", "ok") : badge("Unbound off", "warn")],
-        actions: [btn("Refresh", () => void refreshBlocklists(host), "ghost", true), updateBtn],
+        actions: [btn("Refresh", () => void refreshBlocklists(host), "ghost", true), essentialsBtn, updateBtn],
       }),
     );
     host.append(statusSec.root);
 
-    // --- Subscriptions ---
-    const subsSec = section("adblock-subs", "Blocklist subscriptions", `${state.sources.length} sources`, true);
-    const sourceRows = state.sources.map((row) => {
-      const tone = row.status === "ok"
-        ? "ok"
-        : row.status === "warning"
-          ? "warn"
-          : row.status === "failed"
-            ? "err"
-            : "muted";
-      const statusLabel = row.status
-        ? `${row.status}${row.domains !== null ? ` · ${row.domains.toLocaleString()}` : ""}`
-        : row.enabled
-          ? "enabled"
-          : "disabled";
-      return rowLine({
-        name: row.name,
-        sub: row.error ? `${row.url} — ${row.error}` : row.url,
-        tags: [
-          badge(row.enabled ? "on" : "off", row.enabled ? "ok" : "muted"),
-          badge(statusLabel, tone),
-        ],
-        actions: [
-          btn(row.enabled ? "Disable" : "Enable", () => {
-            working = working.map((entry) =>
-              entry.url === row.url ? { ...entry, enabled: !row.enabled } : entry,
-            );
-            void saveSources(`${row.name} ${!row.enabled ? "enabled" : "disabled"}`);
-          }, "ghost", true),
-          ...(!row.builtin
-            ? [
-                btn("Remove", () => {
-                  working = working.filter((entry) => entry.url !== row.url);
-                  void saveSources(`${row.name} removed`);
-                }, "ghost", true),
-              ]
-            : []),
-        ],
-      });
-    });
-
-    const ADBLOCK_CATALOG: Array<{
-      category: string;
-      items: Array<{ name: string; desc: string; url: string }>;
-    }> = [
-      {
-        category: "Ads & Trackers",
-        items: [
-          { name: "HaGeZi Multi Pro", desc: "Balanced all-in-one ads, trackers, and telemetry blocker (recommended)", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/pro.txt" },
-          { name: "OISD Big", desc: "Broad ad/tracking filter tuned to minimize false positives", url: "https://big.oisd.nl/" },
-          { name: "OISD Small", desc: "Lightweight ad/tracking filter for low-RAM devices", url: "https://small.oisd.nl/" },
-          { name: "AdGuard DNS Filter", desc: "AdGuard official DNS ad, tracker, and mobile ad filter", url: "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt" },
-          { name: "StevenBlack Unified", desc: "Unified hosts list covering ads and malware", url: "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts" },
-          { name: "SomeoneWhoCares", desc: "Classic zero-address hosts file against trackers and shock sites", url: "https://someonewhocares.org/hosts/zero/hosts" },
-        ],
-      },
-      {
-        category: "OS & Device Telemetry",
-        items: [
-          { name: "Windows / Office Telemetry (HaGeZi)", desc: "Blocks Microsoft Windows diagnostic, Cortana, and Xbox tracking", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/native.winoffice.txt" },
-          { name: "Apple Native Telemetry (HaGeZi)", desc: "Blocks iOS/macOS diagnostic metrics and Siri analytics", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/native.apple.txt" },
-          { name: "Samsung Smart Devices (HaGeZi)", desc: "Blocks Samsung Smart TV, phone ACR, and telemetry endpoints", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/native.samsung.txt" },
-          { name: "Xiaomi / MIUI Telemetry (HaGeZi)", desc: "Blocks Xiaomi/MIUI analytics and phone telemetry beacons", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/native.xiaomi.txt" },
-          { name: "Amazon / Fire / Alexa Telemetry (HaGeZi)", desc: "Blocks Amazon device & Fire TV diagnostics", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/native.amazon.txt" },
-          { name: "LG webOS Telemetry (HaGeZi)", desc: "Blocks LG Smart TV tracking and ACR beacons", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/native.lgwebos.txt" },
-        ],
-      },
-      {
-        category: "Video, Social & Gaming",
-        items: [
-          { name: "TikTok / ByteDance (HaGeZi)", desc: "Blocks TikTok app, web, and tracker domains", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/native.tiktok.extended.txt" },
-          { name: "Vivo / OPPO Telemetry (HaGeZi)", desc: "Blocks Vivo and OPPO mobile tracking domains", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/native.vivo.txt" },
-          { name: "OPPO / Realme Telemetry (HaGeZi)", desc: "Blocks OPPO & ColorOS telemetry endpoints", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/native.oppo-realme.txt" },
-        ],
-      },
-      {
-        category: "Malware, Phishing & Threat Intel",
-        items: [
-          { name: "HaGeZi Threat Intelligence Feeds", desc: "Blocks malware C2, cryptojacking, scam, and phishing domains", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/tif.txt" },
-          { name: "URLhaus Malware Hosts", desc: "abuse.ch malicious payload distribution hostnames", url: "https://urlhaus.abuse.ch/downloads/hostfile/" },
-          { name: "Phishing Army Extended", desc: "Continuously updated phishing domains filter", url: "https://phishing.army/download/phishing_army_blocklist_extended.txt" },
-        ],
-      },
+    // --- Inner Sub-tabs: Subscriptions / Custom rules / Allowlist & lookup ---
+    const subBar = tabBar();
+    const subBody = el("div", { class: "flex flex-col gap-2" });
+    const subTabs: Array<{ id: "subs" | "custom" | "allow"; label: string }> = [
+      { id: "subs", label: `Subscriptions (${state.sources.filter((s) => s.enabled).length}/${state.sources.length})` },
+      { id: "custom", label: `Custom rules (${(state.blocked_domains ?? []).length})` },
+      { id: "allow", label: `Allowlist & lookup (${state.allowlist.length})` },
     ];
+    const switchSub = (id: "subs" | "custom" | "allow"): void => {
+      adblockSubTab = id;
+      renderAdblockSub();
+    };
 
     function openProviderCatalogModal(): void {
       const modal = openModal("Adblock provider directory", "max-w-2xl");
@@ -2242,7 +2249,7 @@ export function createNetworkPage(): PageHandle {
       modal.body.append(
         el("p", {
           class: "text-xs text-neutral-400 leading-relaxed",
-          text: "Enable curated filter lists by OS telemetry, ads/trackers, or security — Unbound compiles enabled feeds into NXDOMAIN rules. Click \"Update lists now\" when done.",
+          text: "Enable curated filter lists by OS telemetry, ads/trackers, or security — Unbound deduplicates and compiles enabled feeds into NXDOMAIN rules. Click \"Update lists now\" when done.",
         }),
         contentHost,
         el("div", { class: "flex justify-end gap-2 pt-2 border-t border-[var(--line)]" }, [
@@ -2251,56 +2258,6 @@ export function createNetworkPage(): PageHandle {
       );
     }
 
-    subsSec.body.append(
-      ...(sourceRows.length > 0 ? sourceRows : [emptyNote("No blocklist subscriptions configured.")]),
-      el("div", { class: "flex flex-wrap items-center gap-2 pt-3 mt-1 border-t border-[var(--line)]" }, [
-        btn("Browse providers (OS, Telemetry, Malware…)", () => openProviderCatalogModal(), "primary", true),
-        btn("+ Add custom source", () => openAddSourceModal(), "default", true),
-      ]),
-    );
-    host.append(subsSec.root);
-
-    // --- Custom block rules (Unbound local-zone NXDOMAIN) ---
-    const customBlocked = state.blocked_domains ?? [];
-    const customSec = section("adblock-custom", "Custom block rules", `${customBlocked.length} rules`);
-
-    function openCustomBlockModal(): void {
-      let blockDraft = [...customBlocked];
-      const modal = openModal("Edit custom blocked domains", "max-w-md");
-      const errorEl = el("div", { class: "text-xs text-rose-400 min-h-4" });
-      modal.body.append(
-        el("p", {
-          class: "text-xs text-neutral-400 leading-relaxed",
-          text: "Any domain listed here (plus all of its subdomains) is blocked immediately via Unbound NXDOMAIN without waiting for an external list.",
-        }),
-        field("Blocked domains", listInput(blockDraft, (vals) => { blockDraft = vals; }, { placeholder: "telemetry.example.com, ads.vendor.net" })),
-        errorEl,
-        el("div", { class: "flex justify-end gap-2 pt-2 border-t border-[var(--line)]" }, [
-          btn("Cancel", () => modal.close()),
-          btn("Save & apply", async () => {
-            try {
-              const next = await blocklistsApi.saveBlockedDomains(blockDraft);
-              showToast({ tone: "ok", title: "Custom block rules saved", message: `${(next.blocked_domains ?? []).length} domain(s) blocked.` });
-              modal.close();
-              renderBlocklists(host, next);
-            } catch (err) {
-              errorEl.textContent = errorText(err);
-            }
-          }, "primary"),
-        ]),
-      );
-    }
-
-    customSec.body.append(
-      rowLine({
-        name: "Custom domain blocks",
-        sub: customBlocked.length > 0 ? customBlocked.join(", ") : "No custom blocked domains",
-        tags: [badge(`${customBlocked.length} domains`, customBlocked.length > 0 ? "warn" : "muted")],
-        actions: [btn("Edit", () => openCustomBlockModal(), "ghost", true)],
-      }),
-    );
-    host.append(customSec.root);
-
     function openAddSourceModal(): void {
       const modal = openModal("Add blocklist source", "max-w-md");
       let name = "";
@@ -2308,7 +2265,7 @@ export function createNetworkPage(): PageHandle {
       const errorEl = el("div", { class: "text-xs text-rose-400 min-h-4" });
       modal.body.append(
         field("List name", textInput("", (v) => { name = v; }, { placeholder: "e.g. OISD Big" })),
-        field("Hosts / domain list URL", textInput("", (v) => { url = v; }, { placeholder: "https://example.com/hosts.txt" })),
+        field("Hosts / domain / Adblock URL", textInput("", (v) => { url = v; }, { placeholder: "https://example.com/hosts.txt" })),
         errorEl,
         el("div", { class: "flex justify-end gap-2 pt-2 border-t border-[var(--line)]" }, [
           btn("Cancel", () => modal.close()),
@@ -2316,6 +2273,10 @@ export function createNetworkPage(): PageHandle {
             errorEl.textContent = "";
             if (!name.trim() || !url.trim()) {
               errorEl.textContent = "Both a list name and URL are required.";
+              return;
+            }
+            if (working.some((s) => s.url === url.trim())) {
+              errorEl.textContent = "That blocklist URL is already configured.";
               return;
             }
             working = [...working, { name: name.trim(), url: url.trim(), enabled: true, builtin: false }];
@@ -2326,76 +2287,250 @@ export function createNetworkPage(): PageHandle {
       );
     }
 
-    // --- Allowlist & domain lookup ---
-    const allowSec = section("adblock-allow", "Allowlist & domain lookup", `${state.allowlist.length} allowed`);
+    function renderAdblockSub(): void {
+      subBar.replaceChildren(
+        ...subTabs.map((t) => tab(t.label, t.id === adblockSubTab, () => switchSub(t.id))),
+      );
+      subBody.replaceChildren();
 
-    function openAllowlistModal(): void {
-      let allowDraft = [...state.allowlist];
-      const modal = openModal("Edit domain allowlist", "max-w-md");
-      const errorEl = el("div", { class: "text-xs text-rose-400 min-h-4" });
-      modal.body.append(
-        el("p", {
-          class: "text-xs text-neutral-400 leading-relaxed",
-          text: "Domains listed here (and their subdomains) are never blocked by DNS filtering.",
-        }),
-        field("Allowed domains", listInput(allowDraft, (vals) => { allowDraft = vals; }, { placeholder: "example.com, analytics.vendor.com" })),
-        errorEl,
-        el("div", { class: "flex justify-end gap-2 pt-2 border-t border-[var(--line)]" }, [
-          btn("Cancel", () => modal.close()),
-          btn("Save allowlist", async () => {
-            try {
-              const next = await blocklistsApi.saveAllowlist(allowDraft);
-              showToast({ tone: "ok", title: "Allowlist saved", message: `${next.allowlist.length} domains allowed.` });
-              modal.close();
-              renderBlocklists(host, next);
-            } catch (err) {
-              errorEl.textContent = errorText(err);
+      if (adblockSubTab === "subs") {
+        const subsSec = section("adblock-subs", "Blocklist subscriptions", `${state.sources.length} sources`, true);
+        const sourceRows = state.sources.map((row) => {
+          const tone = row.status === "ok"
+            ? "ok"
+            : row.status === "warning"
+              ? "warn"
+              : row.status === "failed"
+                ? "err"
+                : "muted";
+          const statusLabel = row.status
+            ? `${row.status}${row.domains !== null ? ` · ${row.domains.toLocaleString()}` : ""}`
+            : row.enabled
+              ? "enabled"
+              : "disabled";
+          return rowLine({
+            name: row.name,
+            sub: row.error ? `${row.url} — ${row.error}` : row.url,
+            tags: [
+              badge(row.enabled ? "on" : "off", row.enabled ? "ok" : "muted"),
+              badge(statusLabel, tone),
+            ],
+            actions: [
+              btn(row.enabled ? "Disable" : "Enable", () => {
+                working = working.map((entry) =>
+                  entry.url === row.url ? { ...entry, enabled: !row.enabled } : entry,
+                );
+                void saveSources(`${row.name} ${!row.enabled ? "enabled" : "disabled"}`);
+              }, "ghost", true),
+              ...(!row.builtin
+                ? [
+                    btn("Remove", () => {
+                      working = working.filter((entry) => entry.url !== row.url);
+                      void saveSources(`${row.name} removed`);
+                    }, "ghost", true),
+                  ]
+                : []),
+            ],
+          });
+        });
+
+        subsSec.body.append(
+          ...(sourceRows.length > 0 ? sourceRows : [emptyNote("No blocklist subscriptions configured.")]),
+          el("div", { class: "flex flex-wrap items-center gap-2 pt-3 mt-1 border-t border-[var(--line)]" }, [
+            btn("Browse providers (OS, Telemetry, Malware…)", () => openProviderCatalogModal(), "primary", true),
+            btn("+ Add custom source", () => openAddSourceModal(), "default", true),
+          ]),
+        );
+        subBody.append(subsSec.root);
+        return;
+      }
+
+      if (adblockSubTab === "custom") {
+        const customBlocked = state.blocked_domains ?? [];
+        const customSec = section("adblock-custom", "Custom DNS block rules", `${customBlocked.length} rules`, true);
+        const textarea = document.createElement("textarea");
+        textarea.rows = 10;
+        textarea.spellcheck = false;
+        textarea.className = "w-full rounded-[6px] border border-[var(--line)] bg-[var(--bg)] p-2.5 font-mono text-xs text-neutral-200 focus:border-emerald-500/60 focus:outline-none";
+        textarea.placeholder = "# One domain or rule per line (supports plain, 0.0.0.0 hosts, or ||domain^)\nalb.reddit.com\npi.reddit.com\ntelemetry.example.com";
+        textarea.value = customBlocked.join("\n");
+
+        const errorEl = el("div", { class: "text-xs text-rose-400 min-h-4" });
+        const countBadge = badge(`${customBlocked.length} rules`, customBlocked.length > 0 ? "warn" : "muted");
+
+        const appendPreset = (domains: string[], label: string): void => {
+          const existing = new Set(
+            textarea.value
+              .split(/\r?\n/)
+              .map((l) => l.trim().toLowerCase())
+              .filter(Boolean),
+          );
+          const added: string[] = [];
+          for (const d of domains) {
+            if (!existing.has(d)) {
+              existing.add(d);
+              added.push(d);
             }
-          }, "primary"),
+          }
+          if (added.length > 0) {
+            textarea.value = textarea.value.trimEnd()
+              ? `${textarea.value.trimEnd()}\n${added.join("\n")}\n`
+              : `${added.join("\n")}\n`;
+            countBadge.textContent = `${textarea.value.split(/\r?\n/).filter((l) => l.trim() && !l.trim().startsWith("#") && !l.trim().startsWith("!")).length} lines`;
+            showToast({ tone: "info", title: `Added ${added.length} ${label} domain(s)`, message: "Click Save & apply to activate in Unbound." });
+          } else {
+            showToast({ tone: "info", title: `${label} domains already present` });
+          }
+        };
+
+        const saveBtn = btn("Save & apply", async () => {
+          errorEl.textContent = "";
+          saveBtn.disabled = true;
+          saveBtn.textContent = "Applying…";
+          try {
+            const lines = textarea.value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+            const next = await blocklistsApi.saveBlockedDomains(lines);
+            showToast({ tone: "ok", title: "Custom DNS rules applied", message: `${(next.blocked_domains ?? []).length} domain(s) blocked in Unbound.` });
+            renderBlocklists(host, next);
+          } catch (err) {
+            errorEl.textContent = errorText(err);
+          } finally {
+            saveBtn.disabled = false;
+            saveBtn.textContent = "Save & apply";
+          }
+        }, "primary");
+
+        customSec.body.append(
+          el("p", {
+            class: "text-xs text-neutral-400 leading-relaxed mb-2",
+            text: "Enter one domain or filter rule per line (plain domain, 0.0.0.0 hosts entry, or ||domain^). Blocked domains and all their subdomains immediately return NXDOMAIN via Unbound.",
+          }),
+          el("div", { class: "flex flex-wrap items-center gap-2 mb-2" }, [
+            countBadge,
+            btn("+ Reddit telemetry & pixels", () => appendPreset([
+              "alb.reddit.com",
+              "pi.reddit.com",
+              "w3-reporting.reddit.com",
+              "error-tracking.reddit.com",
+              "events.reddit.com",
+              "events.redditmedia.com",
+            ], "Reddit"), "ghost", true),
+            btn("+ Windows / Xbox telemetry", () => appendPreset([
+              "telemetry.microsoft.com",
+              "vortex.data.microsoft.com",
+              "settings-win.data.microsoft.com",
+              "watson.telemetry.microsoft.com",
+            ], "Windows"), "ghost", true),
+          ]),
+          textarea,
+          errorEl,
+          el("div", { class: "flex justify-end gap-2 pt-2" }, [saveBtn]),
+        );
+        subBody.append(customSec.root);
+
+        // Helper note for Reddit's first-party "Get Reddit / Log in" modal + scroll lock
+        const redditCosmetic = [
+          "! Hide Reddit login / Get Reddit modal without breaking page scrolling",
+          "www.reddit.com##desktop-dynamic-upsell-modal, #desktop-dynamic-upsell-dialog, rpl-dialog-sheet[id=\"desktop-dynamic-upsell\"], .configured-xpromo, .configured-xpromo-bottom-sheet, .configured-xpromo-bottom-sheet-v2, .configured-xpromo-full-screen",
+          "www.reddit.com##body.rpl-scroll-lock:style(overflow: auto !important; overflow-y: auto !important; position: static !important;)",
+        ].join("\n");
+        const redditCard = section("adblock-reddit-help", "Reddit banner & scroll-lock filter (browser / Android)", "uBlock / AdGuard", true);
+        const filterPre = el("pre", {
+          class: "overflow-x-auto rounded-[6px] border border-[var(--line)] bg-[var(--bg)] p-2.5 font-mono text-[11px] text-neutral-300",
+          text: redditCosmetic,
+        });
+        redditCard.body.append(
+          el("p", {
+            class: "text-xs text-neutral-400 leading-relaxed mb-2",
+            text: "Reddit renders its \"Get Reddit\" / login modal and scroll-lock directly inside www.reddit.com HTML, so DNS alone cannot hide it without breaking Reddit. Hiding the dialog alone also leaves body.rpl-scroll-lock stuck with overflow: hidden. Paste these two lines into uBlock Origin (My filters) or AdGuard on Windows/Android to remove the popup AND restore scrolling:",
+          }),
+          filterPre,
+          el("div", { class: "flex justify-end pt-2" }, [
+            btn("Copy browser filter", () => {
+              void navigator.clipboard.writeText(redditCosmetic).then(() => {
+                showToast({ tone: "ok", title: "Copied filter lines", message: "Paste into uBlock Origin -> My filters or AdGuard User rules." });
+              });
+            }, "ghost", true),
+          ]),
+        );
+        subBody.append(redditCard.root);
+        return;
+      }
+
+      // Allowlist & domain lookup sub-tab
+      const allowSec = section("adblock-allow", "Allowlist & domain lookup", `${state.allowlist.length} allowed`, true);
+
+      function openAllowlistModal(): void {
+        let allowDraft = [...state.allowlist];
+        const modal = openModal("Edit domain allowlist", "max-w-md");
+        const errorEl = el("div", { class: "text-xs text-rose-400 min-h-4" });
+        modal.body.append(
+          el("p", {
+            class: "text-xs text-neutral-400 leading-relaxed",
+            text: "Domains listed here (and their subdomains) are never blocked by DNS filtering.",
+          }),
+          field("Allowed domains", listInput(allowDraft, (vals) => { allowDraft = vals; }, { placeholder: "example.com, analytics.vendor.com" })),
+          errorEl,
+          el("div", { class: "flex justify-end gap-2 pt-2 border-t border-[var(--line)]" }, [
+            btn("Cancel", () => modal.close()),
+            btn("Save allowlist", async () => {
+              try {
+                const next = await blocklistsApi.saveAllowlist(allowDraft);
+                showToast({ tone: "ok", title: "Allowlist saved", message: `${next.allowlist.length} domains allowed.` });
+                modal.close();
+                renderBlocklists(host, next);
+              } catch (err) {
+                errorEl.textContent = errorText(err);
+              }
+            }, "primary"),
+          ]),
+        );
+      }
+
+      allowSec.body.append(
+        rowLine({
+          name: "Allowlist exceptions",
+          sub: state.allowlist.length > 0 ? state.allowlist.join(", ") : "No domains allowlisted",
+          tags: [badge(`${state.allowlist.length} entries`, "muted")],
+          actions: [btn("Edit", () => openAllowlistModal(), "ghost", true)],
+        }),
+      );
+
+      let query = "";
+      const lookupBadgeHost = el("span", { class: "flex items-center" });
+      const lookupInput = textInput("", (v) => { query = v; }, { placeholder: "Check a domain, e.g. ads.example.com", class: "flex-1 min-w-48" });
+      const runLookup = async () => {
+        if (!query.trim()) return;
+        lookupBadgeHost.replaceChildren(badge("checking…", "muted"));
+        try {
+          const result = await blocklistsApi.lookup(query.trim());
+          lookupBadgeHost.replaceChildren(
+            result.blocked
+              ? badge(`${result.domain} · blocked`, "err")
+              : result.allowed
+                ? badge(`${result.domain} · allowlisted`, "ok")
+                : badge(`${result.domain} · not blocked`, "ok"),
+          );
+        } catch (err) {
+          lookupBadgeHost.replaceChildren(badge(errorText(err), "warn"));
+        }
+      };
+      lookupInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") void runLookup();
+      });
+
+      allowSec.body.append(
+        el("div", { class: "mt-3 flex flex-wrap items-center gap-2 border-t border-[var(--line)] pt-3" }, [
+          lookupInput,
+          btn("Check domain", () => void runLookup(), "default", true),
+          lookupBadgeHost,
         ]),
       );
+      subBody.append(allowSec.root);
     }
 
-    allowSec.body.append(
-      rowLine({
-        name: "Allowlist exceptions",
-        sub: state.allowlist.length > 0 ? state.allowlist.join(", ") : "No domains allowlisted",
-        tags: [badge(`${state.allowlist.length} entries`, "muted")],
-        actions: [btn("Edit", () => openAllowlistModal(), "ghost", true)],
-      }),
-    );
-
-    let query = "";
-    const lookupBadgeHost = el("span", { class: "flex items-center" });
-    const lookupInput = textInput("", (v) => { query = v; }, { placeholder: "Check a domain, e.g. ads.example.com", class: "flex-1 min-w-48" });
-    const runLookup = async () => {
-      if (!query.trim()) return;
-      lookupBadgeHost.replaceChildren(badge("checking…", "muted"));
-      try {
-        const result = await blocklistsApi.lookup(query.trim());
-        lookupBadgeHost.replaceChildren(
-          result.blocked
-            ? badge(`${result.domain} · blocked`, "err")
-            : result.allowed
-              ? badge(`${result.domain} · allowlisted`, "ok")
-              : badge(`${result.domain} · not blocked`, "ok"),
-        );
-      } catch (err) {
-        lookupBadgeHost.replaceChildren(badge(errorText(err), "warn"));
-      }
-    };
-    lookupInput.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") void runLookup();
-    });
-
-    allowSec.body.append(
-      el("div", { class: "mt-3 flex flex-wrap items-center gap-2 border-t border-[var(--line)] pt-3" }, [
-        lookupInput,
-        btn("Check domain", () => void runLookup(), "default", true),
-        lookupBadgeHost,
-      ]),
-    );
-    host.append(allowSec.root);
+    renderAdblockSub();
+    host.append(subBar, subBody);
   }
 
   // --- tab: sqm ----------------------------------------------------------

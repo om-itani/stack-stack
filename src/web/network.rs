@@ -420,14 +420,11 @@ pub async fn blocklists_blocked(
     }
     let mut cleaned = Vec::with_capacity(request.domains.len());
     for entry in request.domains {
-        let entry = entry.trim();
-        if entry.is_empty() {
-            continue;
+        if let Some(domain) =
+            blocklists::parse_custom_rule_line(&entry).map_err(ApiError::bad_request)?
+        {
+            cleaned.push(domain);
         }
-        let domain = blocklists::normalize_domain(entry).ok_or_else(|| {
-            ApiError::bad_request(format!("{entry:?} is not a valid domain name"))
-        })?;
-        cleaned.push(domain);
     }
     cleaned.sort();
     cleaned.dedup();

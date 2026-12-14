@@ -1566,7 +1566,7 @@ pub fn default_blocklists() -> Vec<BlocklistSource> {
         ),
         (
             "hagezi Pro",
-            "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/pro.txt",
+            "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt",
         ),
     ]
     .into_iter()

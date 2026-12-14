@@ -28,9 +28,10 @@ pub const COMPILED_FILE: &str = "unbound-blocklist.conf";
 /// Stats written beside it for the UI.
 pub const STATS_FILE: &str = "blocklist-stats.json";
 
-/// Ceiling on compiled domains. A list this large is already pathological; the
-/// cap keeps one bad subscription from exhausting memory.
-pub const MAX_DOMAINS: usize = 500_000;
+/// Ceiling on compiled domains. Keeps pathological lists bounded while allowing
+/// combined threat-intel + multi-pro + OS telemetry subscriptions without
+/// alphabetical truncation.
+pub const MAX_DOMAINS: usize = 2_000_000;
 
 /// Names hosts files legitimately point at loopback. Turning these into NXDOMAIN
 /// breaks the machine that asked.
@@ -294,11 +295,12 @@ pub fn is_blocked(config_path: &Path, allowlist: &[String], domain: &str) -> boo
 pub fn parse_domains(text: &str, out: &mut BTreeSet<String>) {
     for raw in text.lines() {
         let line = raw.split('#').next().unwrap_or("").trim();
-        // Ignore comments, adblock metadata, and adblock exception rules (@@)
+        // Ignore comments, adblock metadata, negation ($badfilter), and exception rules (@@)
         if line.is_empty()
             || line.starts_with('!')
             || line.starts_with("@@")
             || line.starts_with('[')
+            || line.contains("$badfilter")
         {
             continue;
         }
@@ -355,6 +357,23 @@ fn looks_like_address(token: &str) -> bool {
         && parts.iter().all(|part| {
             !part.is_empty() && part.len() <= 3 && part.chars().all(|c| c.is_ascii_digit())
         })
+}
+
+/// Parse one custom DNS block rule line (`domain`, `0.0.0.0 domain`, `||domain^`,
+/// or comment/blank). Returns `Ok(None)` for comments/blanks and `Err` for
+/// invalid entries.
+pub fn parse_custom_rule_line(raw: &str) -> Result<Option<String>, String> {
+    let trimmed = raw.split('#').next().unwrap_or("").trim();
+    if trimmed.is_empty() || trimmed.starts_with('!') || trimmed.starts_with('[') {
+        return Ok(None);
+    }
+    let mut out = BTreeSet::new();
+    parse_domains(trimmed, &mut out);
+    if let Some(domain) = out.into_iter().next() {
+        Ok(Some(domain))
+    } else {
+        Err(format!("{raw:?} is not a valid domain or DNS block rule"))
+    }
 }
 
 /// Case-fold, drop the root dot, and reject anything that is not a plausible
@@ -496,6 +515,7 @@ another.example.net
 ||tracking.oisd.nl^$third-party
 @@||trusted.com^
 ||bad-domain.org^$image,domain=sub.example.com
+||pl.ua^$badfilter
 plain-blocked.com^
 ";
         let mut out = BTreeSet::new();
@@ -505,6 +525,22 @@ plain-blocked.com^
         assert!(out.contains("bad-domain.org"));
         assert!(out.contains("plain-blocked.com"));
         assert!(!out.contains("trusted.com"));
+        assert!(!out.contains("pl.ua"));
+    }
+
+    #[test]
+    fn custom_rule_line_accepts_hosts_adblock_and_comments() {
+        assert_eq!(parse_custom_rule_line("# note").unwrap(), None);
+        assert_eq!(parse_custom_rule_line("! comment").unwrap(), None);
+        assert_eq!(
+            parse_custom_rule_line("0.0.0.0 pi.reddit.com").unwrap().as_deref(),
+            Some("pi.reddit.com")
+        );
+        assert_eq!(
+            parse_custom_rule_line("||alb.reddit.com^").unwrap().as_deref(),
+            Some("alb.reddit.com")
+        );
+        assert!(parse_custom_rule_line("not a valid entry!!").is_err());
     }
 
     #[test]
