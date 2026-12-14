@@ -74,15 +74,6 @@ fn render_input(
 
     if firewall.allow_established {
         let _ = writeln!(out, "    ct state established,related accept");
-
-    for policy in config
-        .firewall
-        .policies
-        .iter()
-        .filter(|p| p.enabled && p.direction == "forward")
-    {
-        let _ = writeln!(out, "    {}", render_policy(policy));
-    }
         let _ = writeln!(out, "    ct state invalid drop");
     }
     if firewall.allow_icmp {
@@ -155,15 +146,16 @@ fn render_input(
         }
     }
 
-    let _ = writeln!(out, "    # Samba file sharing");
-    let _ = writeln!(out, "    tcp dport {{ 139, 445 }} accept");
-    let _ = writeln!(out, "    udp dport {{ 137, 138 }} accept");
-
     let lan_set = if lan_networks.is_empty() {
         None
     } else {
         Some("@lan_nets")
     };
+    if let Some(set) = lan_set {
+        let _ = writeln!(out, "    # Samba file sharing (LAN only)");
+        let _ = writeln!(out, "    ip saddr {set} tcp dport {{ 139, 445 }} accept");
+        let _ = writeln!(out, "    ip saddr {set} udp dport {{ 137, 138 }} accept");
+    }
     for rule in firewall.rules.iter().filter(|rule| rule.enabled) {
         let _ = writeln!(out, "    {}", render_rule(rule, lan_set));
     }
@@ -323,6 +315,7 @@ fn render_rule(rule: &FirewallRule, lan_set: Option<&str>) -> String {
     }
 
     match rule.protocol.as_str() {
+        "any" => {}
         "icmp" => parts.push("ip protocol icmp".to_string()),
         protocol => match rule.port {
             Some(port) => parts.push(format!("{protocol} dport {port}")),

@@ -124,6 +124,14 @@ impl WgConfig {
                     field: format!("{field}.name"),
                     message: "a peer name is required".to_string(),
                 });
+            } else if name
+                .chars()
+                .any(|c| matches!(c, '\r' | '\n' | '\0' | '=' | '[' | ']'))
+            {
+                problems.push(Problem {
+                    field: format!("{field}.name"),
+                    message: "peer name contains disallowed control or config characters".to_string(),
+                });
             } else if names.iter().any(|seen| seen.eq_ignore_ascii_case(name)) {
                 problems.push(Problem {
                     field: format!("{field}.name"),
@@ -204,7 +212,13 @@ impl WgConfig {
             out.push('\n');
             let _ = writeln!(out, "[Peer]");
             if !peer.name.trim().is_empty() {
-                let _ = writeln!(out, "# {}", peer.name.trim());
+                let clean: String = peer
+                    .name
+                    .trim()
+                    .chars()
+                    .filter(|c| !matches!(c, '\r' | '\n' | '\0'))
+                    .collect();
+                let _ = writeln!(out, "# {clean}");
             }
             let _ = writeln!(out, "PublicKey = {}", peer.public_key.trim());
             let allowed = peer
@@ -399,9 +413,9 @@ pub fn parse_dump(output: &str) -> InterfaceStatus {
     let fields: Vec<&str> = interface.split('\t').collect();
     // `wg show <iface> dump` line 0: private_key, public_key, listen_port, fwmark.
     let status = InterfaceStatus {
-        public_key: fields.get(2).unwrap_or(&"").trim().to_string(),
+        public_key: fields.get(1).unwrap_or(&"").trim().to_string(),
         listen_port: fields
-            .get(3)
+            .get(2)
             .and_then(|port| port.trim().parse::<u16>().ok())
             .unwrap_or(0),
         peers: Vec::new(),
@@ -455,18 +469,24 @@ pub fn render_client(
     endpoint: &str,
     dns: Option<&str>,
 ) -> String {
+    let clean = |s: &str| -> String {
+        s.trim()
+            .chars()
+            .filter(|c| !matches!(c, '\r' | '\n' | '\0'))
+            .collect()
+    };
     let mut out = String::new();
     out.push_str("[Interface]\n");
-    let _ = writeln!(out, "PrivateKey = {}", client_private.trim());
-    let _ = writeln!(out, "Address = {}", client_address.trim());
+    let _ = writeln!(out, "PrivateKey = {}", clean(client_private));
+    let _ = writeln!(out, "Address = {}", clean(client_address));
     if let Some(dns) = dns.map(str::trim).filter(|d| !d.is_empty()) {
-        let _ = writeln!(out, "DNS = {dns}");
+        let _ = writeln!(out, "DNS = {}", clean(dns));
     }
     out.push('\n');
     out.push_str("[Peer]\n");
-    let _ = writeln!(out, "PublicKey = {}", server_public.trim());
+    let _ = writeln!(out, "PublicKey = {}", clean(server_public));
     let _ = writeln!(out, "AllowedIPs = 0.0.0.0/0");
-    let _ = writeln!(out, "Endpoint = {}", endpoint.trim());
+    let _ = writeln!(out, "Endpoint = {}", clean(endpoint));
     let _ = writeln!(out, "PersistentKeepalive = 25");
     out
 }
@@ -691,9 +711,10 @@ mod tests {
     #[test]
     fn dump_output_is_parsed() {
         let dump = format!(
-            "wg0\t{PRIVATE}\tFv0nServerKey=\t51820\t0\n{PUBLIC}\t(none)\t1.2.3.4:51820\t10.10.0.2/32\t1700000000\t1024\t2048\t25\n"
+            "{PRIVATE}\tFv0nServerKey=\t51820\t0\n{PUBLIC}\t(none)\t1.2.3.4:51820\t10.10.0.2/32\t1700000000\t1024\t2048\t25\n"
         );
         let status = parse_dump(&dump);
+        assert_eq!(status.public_key, "Fv0nServerKey=");
         assert_eq!(status.listen_port, 51820);
         assert_eq!(status.peers.len(), 1);
         assert_eq!(status.peers[0].endpoint, "1.2.3.4:51820");
@@ -704,7 +725,9 @@ mod tests {
 
     #[test]
     fn dump_with_no_peers_yields_an_empty_list() {
-        let status = parse_dump("wg0\tkey\tpub\t51820\t0\n");
+        let status = parse_dump("key\tpub\t51820\t0\n");
+        assert_eq!(status.public_key, "pub");
+        assert_eq!(status.listen_port, 51820);
         assert!(status.peers.is_empty());
     }
 

@@ -44,9 +44,16 @@ pub struct ActionResult {
 // ---------------------------------------------------------------------------
 
 pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<Container>>, ApiError> {
-    let installed = store::installed_ids(&state.config);
-    let apps = store::catalog(&state.config);
-    let host_ip = host::detect().ip;
+    let cfg = state.config.clone();
+    let (installed, apps, host_ip) = tokio::task::spawn_blocking(move || {
+        (
+            store::installed_ids(&cfg),
+            store::catalog(&cfg),
+            host::detect().ip,
+        )
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("container metadata task failed: {err}")))?;
     let containers = state.docker.list(&host_ip, &installed, &apps).await?;
     Ok(Json(containers))
 }

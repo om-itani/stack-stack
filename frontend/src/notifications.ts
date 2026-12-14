@@ -144,10 +144,19 @@ export function createBell(): Bell {
       setOpen(false);
     }
   };
-  const onStackNotification = (event: Event): void => {
-    const item = (event as CustomEvent).detail as Notification | undefined;
-    if (typeof item !== "object" || item === null || typeof item.title !== "string") {
+  const seenKeys = new Set<string>();
+  const dedupKey = (item: Notification): string =>
+    `${item.ts_ms}|${item.level}|${item.title}|${item.message}`;
+
+  function pushNotification(item: Notification): void {
+    const key = dedupKey(item);
+    if (seenKeys.has(key)) {
       return;
+    }
+    seenKeys.add(key);
+    if (seenKeys.size > 250) {
+      const oldest = seenKeys.values().next().value;
+      if (oldest !== undefined) seenKeys.delete(oldest);
     }
     items = [item, ...items].slice(0, 200);
     if (open) {
@@ -156,6 +165,14 @@ export function createBell(): Bell {
       unread += 1;
       updateBadge();
     }
+  }
+
+  const onStackNotification = (event: Event): void => {
+    const item = (event as CustomEvent).detail as Notification | undefined;
+    if (typeof item !== "object" || item === null || typeof item.title !== "string") {
+      return;
+    }
+    pushNotification(item);
   };
 
   document.addEventListener("click", onDocumentClick);
@@ -165,10 +182,16 @@ export function createBell(): Bell {
     root,
     start() {
       window.addEventListener("stack:notification", onStackNotification);
-      void notifyApi.feed(200).then((state) => {
-        items = state.items;
-        renderPanel();
-      });
+      void notifyApi
+        .feed(200)
+        .then((state) => {
+          items = state.items;
+          for (const item of state.items) {
+            seenKeys.add(dedupKey(item));
+          }
+          renderPanel();
+        })
+        .catch(() => {});
       try {
         socket = new WebSocket(wsUrl("/api/notifications/ws"));
       } catch {
@@ -187,13 +210,7 @@ export function createBell(): Bell {
         if (typeof item !== "object" || item === null || typeof item.title !== "string") {
           return;
         }
-        items = [item, ...items].slice(0, 200);
-        if (open) {
-          renderPanel();
-        } else {
-          unread += 1;
-          updateBadge();
-        }
+        pushNotification(item);
       };
     },
     stop() {

@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, RwLock};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::{ClientHello, ResolvesServerCert};
@@ -116,6 +116,7 @@ pub struct TlsRuntime {
     pub ca: CaContext,
     pub resolver: CertResolver,
     pub supervisor: TlsSupervisor,
+    proxy_cache: Arc<RwLock<Option<(Option<SystemTime>, ProxyConfig)>>>,
 }
 
 impl TlsRuntime {
@@ -128,8 +129,32 @@ impl TlsRuntime {
             ca,
             resolver: CertResolver::new(),
             supervisor: TlsSupervisor::default(),
+            proxy_cache: Arc::new(RwLock::new(None)),
         }
     }
+}
+
+async fn load_proxy_cached(state: &AppState) -> ProxyConfig {
+    let mtime = tokio::fs::metadata(&state.config.proxy_path)
+        .await
+        .ok()
+        .and_then(|meta| meta.modified().ok());
+    if let Some((cached_mtime, cfg)) = state
+        .tls
+        .proxy_cache
+        .read()
+        .expect("proxy cache lock")
+        .as_ref()
+        && *cached_mtime == mtime
+    {
+        return cfg.clone();
+    }
+    let path = PathBuf::from(&state.config.proxy_path);
+    let fresh = tokio::task::spawn_blocking(move || proxy::load(&path).0)
+        .await
+        .unwrap_or_default();
+    *state.tls.proxy_cache.write().expect("proxy cache lock") = Some((mtime, fresh.clone()));
+    fresh
 }
 
 /// One port's preflight result, shown before the listener is switched on.
@@ -185,6 +210,7 @@ pub fn refresh(state: &AppState) -> Result<(), ApiError> {
     let ca_dir = PathBuf::from(&state.config.ca_dir);
     let certs_dir = network_certs_dir(state);
     let (config, _) = proxy::load(std::path::Path::new(&state.config.proxy_path));
+    *state.tls.proxy_cache.write().expect("proxy cache lock") = None;
 
     let mut map: HashMap<String, Arc<CertifiedKey>> = HashMap::new();
     let mut fallback: Option<Arc<CertifiedKey>> = None;
@@ -563,7 +589,7 @@ where
         return;
     }
 
-    let (config, _) = proxy::load(std::path::Path::new(&state.config.proxy_path));
+    let config = load_proxy_cached(&state).await;
     let Some(route) = config.find(&host) else {
         let _ = write_plain(
             &mut tls,

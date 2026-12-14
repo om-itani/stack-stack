@@ -44,8 +44,23 @@ pub fn probe_all(
     for vm in &config.vms {
         statuses.push(probe_vm(cfg, vm));
     }
-    for ct in &config.cts {
-        statuses.push(probe_ct(cfg, ct, runner));
+    if config.cts.len() <= 1 {
+        for ct in &config.cts {
+            statuses.push(probe_ct(cfg, ct, runner));
+        }
+    } else {
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = config
+                .cts
+                .iter()
+                .map(|ct| scope.spawn(move || probe_ct(cfg, ct, runner)))
+                .collect();
+            for handle in handles {
+                if let Ok(status) = handle.join() {
+                    statuses.push(status);
+                }
+            }
+        });
     }
     statuses
 }

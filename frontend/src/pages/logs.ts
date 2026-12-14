@@ -498,6 +498,9 @@ export function createLogsPage(): PageHandle {
           tableBody.replaceChildren();
         }
         tableBody.prepend(renderLogRow(entry));
+        while (tableBody.childElementCount > 3000) {
+          tableBody.lastElementChild?.remove();
+        }
         countBadge.textContent = `${entries.length} lines`;
 
         if (autoScroll) {

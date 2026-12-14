@@ -890,6 +890,43 @@ export function createFilesPage(): PageHandle {
     }
   }
 
+  /** Update row/card selection highlights, select-all state, bulk bar, and status line without tearing down the listing DOM. */
+  function syncSelectionUi(): void {
+    const entries = getVisibleEntries();
+    const selectAll = tableHost.querySelector<HTMLInputElement>("thead input[type='checkbox']");
+    if (selectAll) {
+      selectAll.checked = entries.length > 0 && entries.every((e) => selected.has(e.path));
+    }
+    for (const node of tableHost.querySelectorAll<HTMLElement>("[data-ss-path]")) {
+      const path = node.dataset.ssPath ?? "";
+      const isSelected = selected.has(path);
+      const box = node.querySelector<HTMLInputElement>("input[type='checkbox']");
+      if (box) box.checked = isSelected;
+      if (node.tagName === "TR") {
+        node.classList.toggle("bg-neutral-800", isSelected);
+        node.classList.toggle("hover:bg-neutral-900", !isSelected);
+      } else {
+        node.classList.toggle("border-neutral-700", isSelected);
+        node.classList.toggle("bg-neutral-800", isSelected);
+        node.classList.toggle("border-neutral-800", !isSelected);
+        node.classList.toggle("bg-neutral-900/40", !isSelected);
+        node.classList.toggle("hover:border-neutral-700", !isSelected);
+        node.classList.toggle("hover:bg-neutral-900", !isSelected);
+        if (box) {
+          box.classList.toggle("opacity-100", isSelected);
+          box.classList.toggle("opacity-0", !isSelected);
+          box.classList.toggle("group-hover:opacity-100", !isSelected);
+        }
+      }
+    }
+    if (selected.size > 0) {
+      centerContent.append(renderBulkBar());
+    } else {
+      centerContent.querySelectorAll(".ss-bulk-bar").forEach((b) => b.remove());
+    }
+    renderStatusLine();
+  }
+
   function renderBulkBar(): HTMLElement {
     // Remove previous bulk bar if any
     centerContent.querySelectorAll(".ss-bulk-bar").forEach((b) => b.remove());
@@ -964,7 +1001,7 @@ export function createFilesPage(): PageHandle {
       } else {
         selected.clear();
       }
-      render();
+      syncSelectionUi();
     });
 
     const th = (label: string, key: SortKey | null, extraClass = ""): HTMLElement => {
@@ -1042,6 +1079,7 @@ export function createFilesPage(): PageHandle {
         isSelected ? "bg-neutral-800" : "hover:bg-neutral-900"
       }`,
     });
+    row.dataset.ssPath = entry.path;
 
     // Checkbox
     const check = el("input", {
@@ -1053,7 +1091,7 @@ export function createFilesPage(): PageHandle {
       e.stopPropagation();
       if (check.checked) selected.add(entry.path);
       else selected.delete(entry.path);
-      render();
+      syncSelectionUi();
     });
     const checkTd = el("td", { class: "w-8 text-center" }, [check]);
 
@@ -1169,6 +1207,7 @@ export function createFilesPage(): PageHandle {
             : "border-neutral-800 bg-neutral-900/40 hover:border-neutral-700 hover:bg-neutral-900"
         }`,
       });
+      card.dataset.ssPath = entry.path;
 
       // Checkbox top-left
       const check = el("input", {
@@ -1182,7 +1221,7 @@ export function createFilesPage(): PageHandle {
         e.stopPropagation();
         if (check.checked) selected.add(entry.path);
         else selected.delete(entry.path);
-        render();
+        syncSelectionUi();
       });
 
       // Icon container

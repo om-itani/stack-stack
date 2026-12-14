@@ -712,6 +712,7 @@ impl BackupEngine {
 
     /// Verify a repository (`restic check`).
     pub async fn verify(&self, job: &BackupJob) -> Result<String, ApiError> {
+        let _guard = self.lock.lock().await;
         let secrets = load_secrets(&self.secrets_path);
         let secret = secrets
             .repos
@@ -749,6 +750,7 @@ impl BackupEngine {
     }
 
     pub async fn snapshots(&self, job: &BackupJob) -> Result<Vec<Snapshot>, ApiError> {
+        let _guard = self.lock.lock().await;
         let secrets = load_secrets(&self.secrets_path);
         let secret = secrets
             .repos
@@ -772,6 +774,7 @@ impl BackupEngine {
         snapshot: String,
         path: String,
     ) -> Result<Vec<LsEntry>, ApiError> {
+        let _guard = self.lock.lock().await;
         let secrets = load_secrets(&self.secrets_path);
         let secret = secrets
             .repos
@@ -799,6 +802,7 @@ impl BackupEngine {
         target: String,
         include: Option<String>,
     ) -> Result<String, ApiError> {
+        let _guard = self.lock.lock().await;
         let secrets = load_secrets(&self.secrets_path);
         let secret = secrets
             .repos

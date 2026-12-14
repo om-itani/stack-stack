@@ -122,8 +122,16 @@ pub async fn apply(
     }
 
     let ctx = state.network.clone();
+    let cfg_path = ctx.config_path.clone();
+    let prior_bytes = tokio::task::spawn_blocking(move || std::fs::read(&cfg_path).ok())
+        .await
+        .ok()
+        .flatten();
     persist(&ctx, &config).await?;
-    let report = ctx.apply.apply(&config).await?;
+    let report = ctx
+        .apply
+        .apply_with_config_backup(&config, Some((ctx.config_path.clone(), prior_bytes)))
+        .await?;
     Ok(Json(report).into_response())
 }
 

@@ -125,6 +125,7 @@ export class Telemetry {
   private retries = 0;
   private stopped = false;
   private pollTimer: number | null = null;
+  private reconnectTimer: number | null = null;
 
   constructor(private readonly onState: (state: LinkState) => void) {}
 
@@ -138,7 +139,12 @@ export class Telemetry {
 
   stop(): void {
     this.stopped = true;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     this.socket?.close();
+    this.socket = null;
     if (this.pollTimer !== null) {
       window.clearInterval(this.pollTimer);
       this.pollTimer = null;
@@ -263,9 +269,15 @@ export class Telemetry {
     if (this.stopped) {
       return;
     }
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+    }
     const delay = Math.min(1000 * 2 ** this.retries, 15000);
     this.retries += 1;
-    window.setTimeout(() => this.connect(), delay);
+    this.reconnectTimer = window.setTimeout(() => {
+      this.reconnectTimer = null;
+      this.connect();
+    }, delay);
   }
 }
 

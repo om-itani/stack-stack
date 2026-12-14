@@ -34,8 +34,8 @@ pub mod status;
 pub mod store;
 
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tokio::sync::Mutex;
@@ -168,6 +168,9 @@ pub struct VirtContext {
     /// Serialises lifecycle operations: two `create`/`start` calls for the same
     /// guest would otherwise race on the same disk and pidfile.
     pub lock: Arc<Mutex<()>>,
+    /// Short-lived cache for host capabilities so 5s UI polls do not re-spawn
+    /// `qemu`/`lxc` capability probes every tick.
+    host_cache: Arc<StdMutex<Option<(Instant, host::HostCapabilities)>>>,
 }
 
 impl VirtContext {
@@ -179,6 +182,24 @@ impl VirtContext {
             config_path,
             runner,
             lock: Arc::new(Mutex::new(())),
+            host_cache: Arc::new(StdMutex::new(None)),
         }
+    }
+
+    pub fn probe_host(&self) -> host::HostCapabilities {
+        const TTL: Duration = Duration::from_secs(20);
+        if let Some((at, caps)) = self
+            .host_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < TTL)
+        {
+            let _ = at;
+            return caps.clone();
+        }
+        let fresh = host::probe(self.runner.as_ref());
+        *self.host_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), fresh.clone()));
+        fresh
     }
 }

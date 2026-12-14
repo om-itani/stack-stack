@@ -16,6 +16,8 @@ use std::{io, thread};
 
 /// How often the child is polled while waiting for it to exit.
 const POLL_INTERVAL: Duration = Duration::from_millis(40);
+/// Cap captured stdout/stderr per stream so a noisy child cannot exhaust RAM.
+const MAX_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Output {
@@ -118,69 +120,95 @@ fn run_inner(
     for (key, value) in env {
         command.env(key, value);
     }
-
-    let mut child = command.spawn()?;
-
-    // Write stdin first, then close it, so a child reading to EOF is unblocked.
-    if let Some(bytes) = input
-        && let Some(mut stdin) = child.stdin.take()
+    #[cfg(unix)]
     {
-        let _ = stdin.write_all(bytes);
-        // Dropping `stdin` closes the pipe.
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
     }
 
-    // Take the pipes and drain them concurrently.
+    let mut child = command.spawn()?;
+    let stdin = child.stdin.take();
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
-    let stdout_reader = thread::spawn(move || drain(stdout));
-    let stderr_reader = thread::spawn(move || drain(stderr));
 
-    let deadline = Instant::now() + timeout;
-    let mut timed_out = false;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    timed_out = true;
-                    break None;
-                }
-                thread::sleep(POLL_INTERVAL);
-            }
-            Err(err) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                // Reap the readers so the threads do not outlive this call.
-                let _ = stdout_reader.join();
-                let _ = stderr_reader.join();
-                return Err(err);
-            }
+    let (wait_result, stdout_str, stderr_str, timed_out) = thread::scope(|scope| {
+        // Write stdin and drain stdout/stderr concurrently so pipe buffers never deadlock.
+        if let Some(bytes) = input
+            && let Some(mut pipe) = stdin
+        {
+            scope.spawn(move || {
+                let _ = pipe.write_all(bytes);
+            });
         }
-    };
+        let stdout_reader = scope.spawn(move || drain(stdout));
+        let stderr_reader = scope.spawn(move || drain(stderr));
 
-    // Killing the child closes the pipes, so both readers terminate.
-    let stdout = stdout_reader.join().unwrap_or_default();
-    let stderr = stderr_reader.join().unwrap_or_default();
+        let deadline = Instant::now() + timeout;
+        let mut timed_out = false;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Ok(Some(status)),
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        terminate_child(&mut child);
+                        timed_out = true;
+                        break Ok(None);
+                    }
+                    thread::sleep(POLL_INTERVAL);
+                }
+                Err(err) => {
+                    terminate_child(&mut child);
+                    break Err(err);
+                }
+            }
+        };
 
+        let stdout_str = stdout_reader.join().unwrap_or_default();
+        let stderr_str = stderr_reader.join().unwrap_or_default();
+        (status, stdout_str, stderr_str, timed_out)
+    });
+
+    let status = wait_result?;
     Ok(Output {
         code: status.and_then(|status| status.code()),
-        stdout,
-        stderr,
+        stdout: stdout_str,
+        stderr: stderr_str,
         timed_out,
     })
 }
 
+fn terminate_child(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        let pid = child.id() as libc::pid_t;
+        if pid > 0 {
+            // Send SIGKILL to the whole process group we started via process_group(0).
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 fn drain(pipe: Option<impl Read>) -> String {
-    let Some(mut pipe) = pipe else {
+    let Some(pipe) = pipe else {
         return String::new();
     };
     let mut buffer = Vec::new();
     // A read error here means the child died mid-write; whatever was read so
-    // far is still the most useful thing to report.
-    let _ = pipe.read_to_end(&mut buffer);
-    String::from_utf8_lossy(&buffer).into_owned()
+    // far is still the most useful thing to report. Cap reads to bound memory.
+    let _ = pipe.take((MAX_CAPTURE_BYTES + 1) as u64).read_to_end(&mut buffer);
+    let truncated = buffer.len() > MAX_CAPTURE_BYTES;
+    if truncated {
+        buffer.truncate(MAX_CAPTURE_BYTES);
+    }
+    let mut text = String::from_utf8_lossy(&buffer).into_owned();
+    if truncated {
+        text.push_str("\n...[output truncated at 16 MiB]");
+    }
+    text
 }
 
 #[cfg(test)]

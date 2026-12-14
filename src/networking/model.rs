@@ -797,13 +797,22 @@ impl NetworkConfig {
         if let Err(err) = validate_ifname(&wifi.interface) {
             problems.push(Problem::new("wifi.interface", err));
         }
-        if wifi.ssid.is_empty() || wifi.ssid.len() > 32 {
-            problems.push(Problem::new("wifi.ssid", "SSID must be 1-32 characters"));
+        if wifi.ssid.is_empty()
+            || wifi.ssid.len() > 32
+            || wifi.ssid.chars().any(|c| matches!(c, '\r' | '\n' | '\0'))
+        {
+            problems.push(Problem::new(
+                "wifi.ssid",
+                "SSID must be 1-32 characters without newlines or control characters",
+            ));
         }
-        if wifi.security != "open" && wifi.passphrase.len() < 8 {
+        if wifi.security != "open"
+            && (wifi.passphrase.len() < 8
+                || wifi.passphrase.chars().any(|c| matches!(c, '\r' | '\n' | '\0')))
+        {
             problems.push(Problem::new(
                 "wifi.passphrase",
-                "WPA passphrase must be at least 8 characters",
+                "WPA passphrase must be 8-63 characters without newlines or control characters",
             ));
         }
         if wifi.passphrase.len() > 63 {

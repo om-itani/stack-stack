@@ -212,19 +212,21 @@ body {
 
 /* A panel is a raised plate: one step lighter than the housing, a hairline
    border, and a single top edge highlight as if milled. No glow, no blur. */
-.panel {
-  position: relative;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-card);
-  box-shadow: inset 0 1px 0 0 rgb(255 255 255 / 0.025);
-  transition:
-    border-color 160ms var(--ease),
-    background-color 160ms var(--ease);
-}
+@layer components {
+  .panel {
+    position: relative;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-card);
+    box-shadow: inset 0 1px 0 0 rgb(255 255 255 / 0.025);
+    transition:
+      border-color 160ms var(--ease),
+      background-color 160ms var(--ease);
+  }
 
-.panel:hover {
-  border-color: var(--line-strong);
+  .panel:hover {
+    border-color: var(--line-strong);
+  }
 }
 
 .shadow-float {
@@ -1242,14 +1244,6 @@ select option:checked {
   color: var(--text);
 }
 
-.gate-head-note {
-  font-family: var(--mono-font);
-  font-size: 10px;
-  letter-spacing: 0.08em;
-  color: var(--text-faint);
-  white-space: nowrap;
-}
-
 .gate-body {
   display: flex;
   flex-direction: column;
@@ -1390,14 +1384,6 @@ select option:checked {
     margin-left: 0;
     width: 100%;
     justify-content: flex-start;
-  }
-
-  .collapsible-head {
-    padding: 0.65rem 0.75rem;
-  }
-
-  .collapsible-body {
-    padding: 0.65rem 0.75rem;
   }
 
   .row-line {

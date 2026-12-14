@@ -418,7 +418,12 @@ pub fn read_text(guard: &Guard, raw: &str) -> Result<FileText, ApiError> {
         )));
     }
 
-    let bytes = std::fs::read(&path)
+    use std::io::Read as _;
+    let file = std::fs::File::open(&path)
+        .map_err(|err| ApiError::internal(format!("cannot read {}: {err}", path.display())))?;
+    let mut bytes = Vec::with_capacity(meta.len().min(READ_CAP_BYTES + 1) as usize);
+    file.take(READ_CAP_BYTES + 1)
+        .read_to_end(&mut bytes)
         .map_err(|err| ApiError::internal(format!("cannot read {}: {err}", path.display())))?;
     let truncated = bytes.len() as u64 > READ_CAP_BYTES;
     let slice = &bytes[..bytes.len().min(READ_CAP_BYTES as usize)];

@@ -2306,10 +2306,7 @@ export const secretsApi = {
     return res.secrets;
   },
   set: (name: string, value: string): Promise<{ status: string }> =>
-    request<{ status: string }>("/api/secrets", {
-      method: "POST",
-      body: JSON.stringify({ name, value }),
-    }),
+    jsonRequest<{ status: string }>("/api/secrets", "POST", { name, value }),
   remove: (name: string): Promise<{ status: string }> =>
     request<{ status: string }>(`/api/secrets/${encodeURIComponent(name)}`, {
       method: "DELETE",

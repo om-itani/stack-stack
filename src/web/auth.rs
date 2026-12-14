@@ -33,7 +33,7 @@ pub struct AuthUser {
 fn is_exempt(path: &str) -> bool {
     matches!(
         path,
-        "/api/health" | "/api/auth/setup" | "/api/auth/login" | "/api/auth/session" | "/api/mcp"
+        "/api/health" | "/api/auth/setup" | "/api/auth/login" | "/api/auth/session"
     )
 }
 
@@ -91,9 +91,37 @@ pub async fn gate(State(state): State<AppState>, mut request: Request, next: Nex
                 .into_response();
         }
 
+        if (path == "/api/shell/ws" || path.starts_with("/api/mcp"))
+            && role != crate::auth::Role::Admin
+        {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(ErrorResponse::new(
+                    "Forbidden",
+                    "admin role is required for this endpoint",
+                )),
+            )
+                .into_response();
+        }
+
+        let is_interactive_console = (path.starts_with("/api/containers/")
+            && path.ends_with("/exec/ws"))
+            || (path.starts_with("/api/virt/") && path.ends_with("/console/ws"));
+        if is_interactive_console && role == crate::auth::Role::Viewer {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(ErrorResponse::new(
+                    "Forbidden",
+                    "viewer role cannot open interactive consoles",
+                )),
+            )
+                .into_response();
+        }
+
         if is_mutating
             && role == crate::auth::Role::Operator
             && (path == "/api/backup/system/import"
+                || path == "/api/system/services"
                 || path.contains("/format")
                 || path.starts_with("/api/network")
                 || path == "/api/system/reboot"
@@ -319,7 +347,7 @@ mod tests {
         assert!(is_exempt("/api/auth/setup"));
         assert!(is_exempt("/api/auth/login"));
         assert!(is_exempt("/api/auth/session"));
-        assert!(is_exempt("/api/mcp"));
+        assert!(!is_exempt("/api/mcp"));
         assert!(!is_exempt("/api/auth/logout"));
         assert!(!is_exempt("/api/auth/password"));
         assert!(!is_exempt("/api/containers"));

@@ -42,9 +42,9 @@ pub const MAX_PASSWORD_LEN: usize = 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
-    #[default]
     Admin,
     Operator,
+    #[default]
     Viewer,
 }
 

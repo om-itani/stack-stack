@@ -39,5 +39,5 @@ tower-http = { version = "0.7.1", features = ["compression-gzip"] }
 opt-level = 3
 lto = "thin"
 codegen-units = 16
-panic = "abort"
+panic = "unwind"
 strip = true

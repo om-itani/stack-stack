@@ -76,8 +76,22 @@ struct ValidationError {
 // Samba
 // ---------------------------------------------------------------------------
 
-pub async fn samba_state(State(state): State<AppState>) -> Json<SambaState> {
-    Json(collect_samba(&state))
+async fn collect_samba_async(state: &AppState) -> Result<SambaState, ApiError> {
+    let owned = state.clone();
+    tokio::task::spawn_blocking(move || collect_samba(&owned))
+        .await
+        .map_err(|err| ApiError::internal(format!("samba probe failed: {err}")))
+}
+
+async fn collect_nfs_async(state: &AppState) -> Result<NfsState, ApiError> {
+    let owned = state.clone();
+    tokio::task::spawn_blocking(move || collect_nfs(&owned))
+        .await
+        .map_err(|err| ApiError::internal(format!("nfs probe failed: {err}")))
+}
+
+pub async fn samba_state(State(state): State<AppState>) -> Result<Json<SambaState>, ApiError> {
+    Ok(Json(collect_samba_async(&state).await?))
 }
 
 pub async fn samba_save(
@@ -104,7 +118,7 @@ pub async fn samba_save(
     })
     .await
     .map_err(|err| ApiError::internal(format!("samba task failed: {err}")))??;
-    Ok(Json(collect_samba(&state)).into_response())
+    Ok(Json(collect_samba_async(&state).await?).into_response())
 }
 
 pub async fn samba_apply(
@@ -125,7 +139,7 @@ pub async fn samba_apply(
     let lan_cidr = lan_cidr(&state);
     let steps = samba::apply(&state.samba, &config, lan_cidr).await;
     Ok(Json(SharesReport {
-        state: collect_samba(&state),
+        state: collect_samba_async(&state).await?,
         steps,
     })
     .into_response())
@@ -219,8 +233,8 @@ pub async fn samba_ensure_firewall(
     Ok(Json(OkResult { ok: true }))
 }
 
-pub async fn nfs_state(State(state): State<AppState>) -> Json<NfsState> {
-    Json(collect_nfs(&state))
+pub async fn nfs_state(State(state): State<AppState>) -> Result<Json<NfsState>, ApiError> {
+    Ok(Json(collect_nfs_async(&state).await?))
 }
 
 pub async fn nfs_save(
@@ -236,7 +250,7 @@ pub async fn nfs_save(
     tokio::task::spawn_blocking(move || nfs::save(&path, &for_write))
         .await
         .map_err(|err| ApiError::internal(format!("nfs task failed: {err}")))??;
-    Ok(Json(collect_nfs(&state)).into_response())
+    Ok(Json(collect_nfs_async(&state).await?).into_response())
 }
 
 pub async fn nfs_apply(
@@ -255,7 +269,7 @@ pub async fn nfs_apply(
 
     let steps = nfs::apply(&state.nfs, &config).await;
     Ok(Json(SharesReport {
-        state: collect_nfs(&state),
+        state: collect_nfs_async(&state).await?,
         steps,
     })
     .into_response())

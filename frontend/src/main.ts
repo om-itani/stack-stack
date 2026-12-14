@@ -13,24 +13,8 @@ import "./style.css";
 import { authApi } from "./api";
 import { createActivity } from "./activity";
 import type { Activity } from "./activity";
-import { createAlertsPage } from "./pages/alerts";
-import { createDeveloperPage } from "./pages/developer";
-import { createBackupsPage } from "./pages/backups";
-import { createContainersPage } from "./pages/containers";
-import { createFilesPage } from "./pages/files";
-import { createLogsPage } from "./pages/logs";
-import { createNetworkPage } from "./pages/network";
-import { createServicesPage } from "./pages/services";
-import { createSharesPage } from "./pages/shares";
-import { createSettingsPage } from "./pages/settings";
-import { createStoragePage } from "./pages/storage";
-import { createUsersPage } from "./pages/users";
-import { createVpnPage } from "./pages/vpn";
 import { createSystemPage } from "./pages/system";
-import { createTasksPage } from "./pages/tasks";
 import { clearToasts, showToast } from "./toast";
-import { createTerminalPage } from "./pages/terminal";
-import { createVirtualizationPage } from "./pages/virtualization";
 import { createBell } from "./notifications";
 import type { Bell } from "./notifications";
 import { Telemetry, fetchVersion } from "./telemetry";
@@ -51,7 +35,7 @@ interface PageDef {
   color: string;
   badgeBg: string;
   badgeBorder: string;
-  create: () => PageHandle;
+  create: () => PageHandle | Promise<PageHandle>;
 }
 
 const app = must<HTMLElement>("#app");
@@ -61,6 +45,7 @@ let bell: Bell | null = null;
 let activity: Activity | null = null;
 let clockTimer: number | null = null;
 let shellStarted = false;
+let shellCleanup: (() => void) | null = null;
 
 // ---------------------------------------------------------------------------
 // Login / setup gate
@@ -368,27 +353,29 @@ function startShell(): void {
   // and by hue at the same time.
   const pages: PageDef[] = [
     { id: "system", label: "System", group: "Overview", icon: ICONS.system, color: "text-sky-400", badgeBg: "", badgeBorder: "", create: () => createSystemPage(tl) },
-    { id: "containers", label: "Containers", group: "Compute", icon: ICONS.containers, color: "text-blue-400", badgeBg: "", badgeBorder: "", create: () => createContainersPage() },
-    { id: "virtualization", label: "Virtualization", group: "Compute", icon: ICONS.virtualization, color: "text-violet-400", badgeBg: "", badgeBorder: "", create: () => createVirtualizationPage() },
-    { id: "files", label: "Files", group: "Storage", icon: ICONS.files, color: "text-yellow-400", badgeBg: "", badgeBorder: "", create: () => createFilesPage() },
-    { id: "storage", label: "Storage", group: "Storage", icon: ICONS.storage, color: "text-teal-400", badgeBg: "", badgeBorder: "", create: () => createStoragePage() },
-    { id: "shares", label: "Shares", group: "Storage", icon: ICONS.shares, color: "text-indigo-400", badgeBg: "", badgeBorder: "", create: () => createSharesPage() },
-    { id: "backups", label: "Backups", group: "Storage", icon: ICONS.backups, color: "text-emerald-400", badgeBg: "", badgeBorder: "", create: () => createBackupsPage() },
-    { id: "network", label: "Network", group: "Network", icon: ICONS.network, color: "text-cyan-400", badgeBg: "", badgeBorder: "", create: () => createNetworkPage() },
-    { id: "vpn", label: "VPN", group: "Network", icon: ICONS.vpn, color: "text-rose-400", badgeBg: "", badgeBorder: "", create: () => createVpnPage() },
-    { id: "services", label: "Services", group: "System", icon: ICONS.services, color: "text-amber-400", badgeBg: "", badgeBorder: "", create: () => createServicesPage() },
-    { id: "logs", label: "Logs", group: "System", icon: ICONS.logs, color: "text-slate-400", badgeBg: "", badgeBorder: "", create: () => createLogsPage() },
-    { id: "terminal", label: "Terminal", group: "System", icon: ICONS.terminal, color: "text-emerald-400", badgeBg: "", badgeBorder: "", create: () => createTerminalPage(() => hostEl.textContent ?? "") },
-    { id: "tasks", label: "Tasks", group: "System", icon: ICONS.tasks, color: "text-violet-400", badgeBg: "", badgeBorder: "", create: () => createTasksPage() },
-    { id: "users", label: "Users & RBAC", group: "System", icon: ICONS.users, color: "text-purple-400", badgeBg: "", badgeBorder: "", create: () => createUsersPage() },
-    { id: "alerts", label: "Alerts", group: "System", icon: ICONS.alerts, color: "text-amber-400", badgeBg: "", badgeBorder: "", create: () => createAlertsPage() },
-    { id: "developer", label: "Developer", group: "System", icon: ICONS.developer, color: "text-pink-400", badgeBg: "", badgeBorder: "", create: () => createDeveloperPage() },
-    { id: "settings", label: "Settings", group: "System", icon: ICONS.settings, color: "text-zinc-400", badgeBg: "", badgeBorder: "", create: () => createSettingsPage() },
+    { id: "containers", label: "Containers", group: "Compute", icon: ICONS.containers, color: "text-blue-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/containers").then((m) => m.createContainersPage()) },
+    { id: "virtualization", label: "Virtualization", group: "Compute", icon: ICONS.virtualization, color: "text-violet-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/virtualization").then((m) => m.createVirtualizationPage()) },
+    { id: "files", label: "Files", group: "Storage", icon: ICONS.files, color: "text-yellow-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/files").then((m) => m.createFilesPage()) },
+    { id: "storage", label: "Storage", group: "Storage", icon: ICONS.storage, color: "text-teal-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/storage").then((m) => m.createStoragePage()) },
+    { id: "shares", label: "Shares", group: "Storage", icon: ICONS.shares, color: "text-indigo-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/shares").then((m) => m.createSharesPage()) },
+    { id: "backups", label: "Backups", group: "Storage", icon: ICONS.backups, color: "text-emerald-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/backups").then((m) => m.createBackupsPage()) },
+    { id: "network", label: "Network", group: "Network", icon: ICONS.network, color: "text-cyan-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/network").then((m) => m.createNetworkPage()) },
+    { id: "vpn", label: "VPN", group: "Network", icon: ICONS.vpn, color: "text-rose-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/vpn").then((m) => m.createVpnPage()) },
+    { id: "services", label: "Services", group: "System", icon: ICONS.services, color: "text-amber-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/services").then((m) => m.createServicesPage()) },
+    { id: "logs", label: "Logs", group: "System", icon: ICONS.logs, color: "text-slate-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/logs").then((m) => m.createLogsPage()) },
+    { id: "terminal", label: "Terminal", group: "System", icon: ICONS.terminal, color: "text-emerald-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/terminal").then((m) => m.createTerminalPage(() => hostEl.textContent ?? "")) },
+    { id: "tasks", label: "Tasks", group: "System", icon: ICONS.tasks, color: "text-violet-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/tasks").then((m) => m.createTasksPage()) },
+    { id: "users", label: "Users & RBAC", group: "System", icon: ICONS.users, color: "text-purple-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/users").then((m) => m.createUsersPage()) },
+    { id: "alerts", label: "Alerts", group: "System", icon: ICONS.alerts, color: "text-amber-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/alerts").then((m) => m.createAlertsPage()) },
+    { id: "developer", label: "Developer", group: "System", icon: ICONS.developer, color: "text-pink-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/developer").then((m) => m.createDeveloperPage()) },
+    { id: "settings", label: "Settings", group: "System", icon: ICONS.settings, color: "text-zinc-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/settings").then((m) => m.createSettingsPage()) },
   ];
 
   const built = new Map<string, PageHandle>();
+  const pending = new Map<string, Promise<PageHandle>>();
   const navButtons = new Map<string, HTMLButtonElement>();
   let activeId = "";
+  let showToken = 0;
 
   // Grouped sidebar: a quiet legend per group, separated by a hairline rule.
   // The rules and group names both disappear when the sidebar is collapsed.
@@ -457,18 +444,27 @@ function startShell(): void {
     collapseEl.setAttribute("aria-label", collapseEl.title);
     headEl.classList.toggle("justify-center", iconOnly);
   };
-  window.addEventListener("resize", () => {
+  const onResize = (): void => {
     if (window.innerWidth >= 768 && mobileDrawerOpen) {
       setMobileDrawer(false);
     }
     applyCollapse();
-  });
+  };
+  window.addEventListener("resize", onResize);
   collapseEl.addEventListener("click", () => {
     collapsed = !collapsed;
     localStorage.setItem("stack-stack:sidebar", collapsed ? "collapsed" : "expanded");
     applyCollapse();
   });
   applyCollapse();
+
+  function revealPage(handle: PageHandle): void {
+    handle.root.style.removeProperty("display");
+    handle.root.classList.remove("page-enter");
+    void handle.root.offsetWidth;
+    handle.root.classList.add("page-enter");
+    handle.onShow?.();
+  }
 
   function show(id: string, updateHash = true): void {
     const resolved = pages.some((page) => page.id === id) ? id : pages[0].id;
@@ -479,43 +475,14 @@ function startShell(): void {
       return;
     }
     activeId = resolved;
+    const token = ++showToken;
 
-    // 1. Hide previously visible pages and pause their timers/subscriptions
-    for (const [pageId, handle] of built.entries()) {
-      if (pageId !== resolved && handle.root.style.display !== "none") {
-        handle.onHide?.();
-        handle.root.style.display = "none";
-      }
-    }
-
-    // 2. Lazily build the requested page on first visit, keeping unvisited DOM clean
-    let handle = built.get(resolved);
-    if (!handle) {
-      const def = pages.find((page) => page.id === resolved);
-      if (def) {
-        handle = def.create();
-        viewEl.append(handle.root);
-        built.set(resolved, handle);
-      }
-    }
-
-    // 3. Reveal active page and trigger entrance animation & onShow
-    if (handle) {
-      handle.root.style.removeProperty("display");
-      handle.root.classList.remove("page-enter");
-      void handle.root.offsetWidth;
-      handle.root.classList.add("page-enter");
-      handle.onShow?.();
-    }
-
-    // 4. Update sidebar navigation state
+    // 1. Update sidebar navigation and page title immediately for snappy feedback
     const iconOnly = window.innerWidth >= 768 && collapsed;
     for (const [navId, navButton] of navButtons.entries()) {
       const isActive = navId === resolved;
       navButton.className = `${isActive ? NAV_ACTIVE : NAV_IDLE}${iconOnly ? " justify-center px-0" : ""}`;
     }
-    // The page names itself in its own header; the top bar only carries the
-    // machine identity. Showing the page name in both places read as a bug.
     const activeDef = pages.find((page) => page.id === resolved);
     const hostSuffix = hostName ? ` · ${hostName}` : "";
     document.title = activeDef ? `${activeDef.label}${hostSuffix} · stack-stack` : "stack-stack";
@@ -524,23 +491,83 @@ function startShell(): void {
     if (updateHash && location.hash !== target) {
       location.hash = target;
     }
+
+    // 2. Hide previously visible pages and pause their timers/subscriptions
+    for (const [pageId, handle] of built.entries()) {
+      if (pageId !== resolved && handle.root.style.display !== "none") {
+        handle.onHide?.();
+        handle.root.style.display = "none";
+      }
+    }
+
+    // 3. Reveal cached page synchronously or lazily load & mount its chunk once
+    const existing = built.get(resolved);
+    if (existing) {
+      revealPage(existing);
+      return;
+    }
+
+    if (!activeDef) return;
+    let loadPromise = pending.get(resolved);
+    if (!loadPromise) {
+      loadPromise = Promise.resolve(activeDef.create())
+        .then((handle) => {
+          handle.root.style.display = "none";
+          viewEl.append(handle.root);
+          built.set(resolved, handle);
+          pending.delete(resolved);
+          return handle;
+        })
+        .catch((err) => {
+          pending.delete(resolved);
+          throw err;
+        });
+      pending.set(resolved, loadPromise);
+    }
+
+    void loadPromise
+      .then((handle) => {
+        if (token === showToken && activeId === resolved) {
+          revealPage(handle);
+        }
+      })
+      .catch((err) => {
+        console.error(`[router] failed to load page "${resolved}"`, err);
+        showToast({
+          tone: "error",
+          title: `Failed to load ${activeDef.label}`,
+          message: err instanceof Error ? err.message : "unknown error",
+        });
+      });
   }
 
   function idFromHash(): string {
     return location.hash.replace(/^#\/?/, "") || pages[0].id;
   }
 
-  window.addEventListener("hashchange", () => show(idFromHash(), false));
+  const onHashChange = (): void => show(idFromHash(), false);
+  window.addEventListener("hashchange", onHashChange);
 
   // Suspend polling and streaming when the browser tab is hidden/minimized
-  document.addEventListener("visibilitychange", () => {
+  const onVisibilityChange = (): void => {
     const handle = built.get(activeId);
     if (document.hidden) {
       handle?.onHide?.();
     } else {
       handle?.onShow?.();
     }
-  });
+  };
+  document.addEventListener("visibilitychange", onVisibilityChange);
+
+  shellCleanup?.();
+  shellCleanup = () => {
+    window.removeEventListener("resize", onResize);
+    window.removeEventListener("hashchange", onHashChange);
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+    for (const handle of built.values()) {
+      handle.onHide?.();
+    }
+  };
 
   // Header telemetry
   let hostName = "";
@@ -583,6 +610,8 @@ function startShell(): void {
 
 // A session that dies mid-use drops the shell and returns to the gate.
 window.addEventListener("stack-stack:unauthorized", () => {
+  shellCleanup?.();
+  shellCleanup = null;
   telemetry?.stop();
   bell?.stop();
   bell = null;

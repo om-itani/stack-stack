@@ -105,10 +105,14 @@ impl NfsConfig {
 
         for (index, export) in self.exports.iter().enumerate() {
             let field = format!("exports[{index}]");
-            if export.path.trim().is_empty() || !export.path.trim().starts_with('/') {
+            let trimmed_path = export.path.trim();
+            if trimmed_path.is_empty()
+                || !trimmed_path.starts_with('/')
+                || trimmed_path.chars().any(|c| c.is_control() || c.is_whitespace())
+            {
                 problems.push(Problem {
                     field: format!("{field}.path"),
-                    message: "export path must be an absolute path".to_string(),
+                    message: "export path must be an absolute path without whitespace or control characters".to_string(),
                 });
             }
             if export.clients.is_empty() {

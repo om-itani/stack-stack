@@ -696,8 +696,19 @@ fn paren_percent(line: &str) -> Option<u32> {
     line[open + 1..close].trim().parse::<u32>().ok()
 }
 
-/// Next due time (unix seconds) for a planned test, at or after `from`.
+/// Next due time (unix seconds) for a planned test in the host's local timezone.
 pub fn next_due(plan: &DevicePlan, kind: TestKind, from: u64) -> Option<u64> {
+    let (offset_s, _) = crate::services::backup::local_tz_info();
+    next_due_with_offset(plan, kind, from, i64::from(offset_s))
+}
+
+/// Same schedule computation shifted by a fixed UTC offset in seconds.
+pub fn next_due_with_offset(
+    plan: &DevicePlan,
+    kind: TestKind,
+    from: u64,
+    offset_s: i64,
+) -> Option<u64> {
     const DAY: u64 = 86_400;
     // 1970-01-01 was a Thursday (weekday 4 with Sunday = 0).
     let weekday_of = |days: u64| ((days + 4) % 7) as u8;
@@ -721,12 +732,13 @@ pub fn next_due(plan: &DevicePlan, kind: TestKind, from: u64) -> Option<u64> {
         }
     };
 
-    let mut days = from / DAY;
+    let shifted_from = from.saturating_add_signed(offset_s);
+    let mut days = shifted_from / DAY;
     let mut guard = 0;
     loop {
-        let candidate = days * DAY + time;
-        if candidate > from && constraint(days) {
-            return Some(candidate);
+        let local_candidate = days * DAY + time;
+        if local_candidate > shifted_from && constraint(days) {
+            return Some(local_candidate.saturating_add_signed(-offset_s));
         }
         days += 1;
         guard += 1;
@@ -757,14 +769,7 @@ fn parse_time(value: &str) -> Option<(u32, u64)> {
 }
 
 fn trimmed(text: &str) -> String {
-    let text = text.trim();
-    if text.is_empty() {
-        "no output".to_string()
-    } else if text.len() > 300 {
-        text[..300].to_string()
-    } else {
-        text.to_string()
-    }
+    crate::services::trimmed(text)
 }
 
 fn now_ms() -> u64 {

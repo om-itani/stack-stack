@@ -6,8 +6,8 @@
  * machinery untouched.
  */
 
-import { caApi, containersApi, proxyApi } from "../api";
-import type { CaState, Container, LeafInfo, ProxyRoute, ProxyState, StepResult } from "../api";
+import { caApi, containersApi, networkApi, proxyApi } from "../api";
+import type { CaState, CertInfo, Container, LeafInfo, ProxyRoute, ProxyState, StepResult } from "../api";
 import { showToast } from "../toast";
 import {
   badge,
@@ -56,6 +56,7 @@ export function createProxyTab(): ProxyTabHandle {
 
   let state: ProxyState | null = null;
   let ca: CaState | null = null;
+  let networkCerts: CertInfo[] = [];
   let containers: Container[] = [];
   let busy = false;
   let status = "";
@@ -95,14 +96,16 @@ export function createProxyTab(): ProxyTabHandle {
     setStatus("loading…");
     render();
     try {
-      const [proxyState, caState, ctrList] = await Promise.all([
+      const [proxyState, caState, ctrList, netCertList] = await Promise.all([
         proxyApi.state(),
         caApi.state(),
         containersApi.containers().catch(() => [] as Container[]),
+        networkApi.certificates().catch(() => [] as CertInfo[]),
       ]);
       state = proxyState;
       ca = caState;
       containers = ctrList;
+      networkCerts = netCertList;
       setStatus("");
     } catch (err) {
       setStatus(errorText(err), "error");
@@ -284,6 +287,28 @@ export function createProxyTab(): ProxyTabHandle {
     return state!.certificates.find((leaf) => leaf.hostname.toLowerCase() === hostname.toLowerCase());
   }
 
+  function matchHostPattern(pattern: string, hostname: string): boolean {
+    const p = pattern.trim().toLowerCase();
+    const h = hostname.trim().toLowerCase();
+    if (!p || !h) return false;
+    if (p === h) return true;
+    if (p.startsWith("*.")) {
+      const base = p.slice(2);
+      const firstDot = h.indexOf(".");
+      return firstDot > 0 && h.slice(firstDot + 1) === base;
+    }
+    return false;
+  }
+
+  function networkCertFor(route: ProxyRoute): CertInfo | undefined {
+    if (route.tls !== "cert") return undefined;
+    if (route.tls_cert) {
+      const exact = networkCerts.find((c) => c.name === route.tls_cert);
+      if (exact) return exact;
+    }
+    return networkCerts.find((c) => c.sans.some((s) => matchHostPattern(s, route.hostname)));
+  }
+
   function routesSection(): HTMLElement {
     const routes = state!.config.routes;
     const sec = section("proxy-routes", "Proxy routes", `${routes.length} configured`, true);
@@ -293,23 +318,31 @@ export function createProxyTab(): ProxyTabHandle {
         route.upstream.kind === "container"
           ? `container ${route.upstream.id}${route.upstream.port ? `:${route.upstream.port}` : ""}`
           : route.upstream.url;
-      const leaf = certFor(route.hostname);
+      const leaf = route.tls === "cert" ? undefined : certFor(route.hostname);
+      const netCert = route.tls === "cert" ? networkCertFor(route) : undefined;
+      const netRenew = netCert?.days_remaining !== null && netCert?.days_remaining !== undefined && netCert.days_remaining <= 14;
       const certTone = !route.enabled
         ? "muted"
         : route.tls === "off"
           ? "muted"
-          : leaf
-            ? leaf.needs_renewal
+          : netCert
+            ? netRenew
               ? "warn"
               : "ok"
-            : "err";
+            : leaf
+              ? leaf.needs_renewal
+                ? "warn"
+                : "ok"
+              : "err";
       const certLabel = !route.enabled
         ? "disabled"
         : route.tls === "off"
           ? "HTTP only"
-          : leaf
-            ? `${leaf.ca_signed ? "CA" : "extern"} · ${leaf.days_remaining ?? "?"}d${leaf.needs_renewal ? " (renew)" : ""}`
-            : "cert missing";
+          : netCert
+            ? `${netCert.issuer?.toLowerCase().includes("let's encrypt") ? "LE" : netCert.name} · ${netCert.days_remaining ?? "?"}d${netRenew ? " (renew)" : ""}`
+            : leaf
+              ? `${leaf.ca_signed ? "CA" : "extern"} · ${leaf.days_remaining ?? "?"}d${leaf.needs_renewal ? " (renew)" : ""}`
+              : "cert missing";
 
       const openUrl = `${route.tls === "off" ? "http" : "https"}://${route.hostname}`;
       const openLink = el("a", {

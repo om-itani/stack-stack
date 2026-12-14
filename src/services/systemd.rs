@@ -240,6 +240,18 @@ pub fn create_service(
     let full_name = validate_unit_name(&req.name)?;
     let unit_path = unit_dir.join(&full_name);
 
+    let has_ctrl = |s: &str| s.chars().any(|c| matches!(c, '\r' | '\n' | '\0'));
+    if has_ctrl(&req.description)
+        || has_ctrl(&req.user)
+        || has_ctrl(&req.exec_start)
+        || has_ctrl(&req.restart)
+        || req.working_dir.as_deref().is_some_and(has_ctrl)
+    {
+        return Err(ApiError::bad_request(
+            "service unit fields cannot contain newlines or control characters",
+        ));
+    }
+
     if unit_path.exists() {
         return Err(ApiError::bad_request(format!(
             "service file '{full_name}' already exists"

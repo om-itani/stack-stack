@@ -7,8 +7,6 @@
 
 use std::collections::HashMap;
 use std::fs;
-#[cfg(target_os = "linux")]
-use std::process::Command;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -710,30 +708,49 @@ impl SmartCache {
 
 #[cfg(target_os = "linux")]
 fn scan_smart() -> Vec<Smart> {
-    let Ok(scan) = Command::new("smartctl").arg("--scan-open").output() else {
+    let args = vec!["--scan-open".to_string()];
+    let Ok(scan) = crate::proc::run("smartctl", &args, None, Duration::from_secs(5)) else {
         return Vec::new();
     };
-    if !scan.status.success() && scan.stdout.is_empty() {
+    if scan.timed_out || (!scan.success() && scan.stdout.is_empty()) {
         return Vec::new();
     }
 
-    let listing = String::from_utf8_lossy(&scan.stdout);
-    listing
+    let devs: Vec<&str> = scan
+        .stdout
         .lines()
         .filter_map(|line| line.split_whitespace().next())
         .filter(|dev| dev.starts_with('/'))
-        .filter_map(read_smart)
-        .collect()
+        .collect();
+    if devs.len() <= 1 {
+        return devs.into_iter().filter_map(read_smart).collect();
+    }
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = devs
+            .into_iter()
+            .map(|dev| scope.spawn(move || read_smart(dev)))
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok().flatten())
+            .collect()
+    })
 }
 
 #[cfg(target_os = "linux")]
 fn read_smart(device: &str) -> Option<Smart> {
     // -j gives us JSON, which is far more stable to parse than the text table.
-    let out = Command::new("smartctl")
-        .args(["-j", "-H", "-A", device])
-        .output()
-        .ok()?;
-    let json: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let args = vec![
+        "-j".to_string(),
+        "-H".to_string(),
+        "-A".to_string(),
+        device.to_string(),
+    ];
+    let out = crate::proc::run("smartctl", &args, None, Duration::from_secs(5)).ok()?;
+    if out.timed_out {
+        return None;
+    }
+    let json: serde_json::Value = serde_json::from_str(&out.stdout).ok()?;
 
     Some(Smart {
         device: device.to_string(),

@@ -98,9 +98,50 @@ impl Default for SmbConfig {
     }
 }
 
+fn has_ctrl(value: &str) -> bool {
+    value.chars().any(|c| matches!(c, '\r' | '\n' | '\0'))
+}
+
+fn validate_samba_username(raw: &str) -> Result<String, ApiError> {
+    let username = raw.trim();
+    let valid = !username.is_empty()
+        && username.len() <= 31
+        && !username.starts_with('-')
+        && username
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
+    if !valid {
+        return Err(ApiError::bad_request(
+            "username must match [a-z0-9_-], max 31 chars, and not start with '-'",
+        ));
+    }
+    Ok(username.to_string())
+}
+
 impl SmbConfig {
     pub fn validate(&self) -> Vec<Problem> {
         let mut problems = Vec::new();
+
+        if has_ctrl(&self.server_string) {
+            problems.push(Problem {
+                field: "server_string".to_string(),
+                message: "server name cannot contain newline or control characters".to_string(),
+            });
+        }
+        if self.hosts_allow.as_deref().is_some_and(has_ctrl) {
+            problems.push(Problem {
+                field: "hosts_allow".to_string(),
+                message: "hosts allow cannot contain newline or control characters".to_string(),
+            });
+        }
+        for user in &self.users {
+            if let Err(err) = validate_samba_username(&user.username) {
+                problems.push(Problem {
+                    field: "users".to_string(),
+                    message: format!("{:?}: {err}", user.username),
+                });
+            }
+        }
 
         if self.enabled {
             let workgroup = self.workgroup.trim();
@@ -150,10 +191,38 @@ impl SmbConfig {
             }
             seen_names.push(name.to_string());
 
-            if share.path.trim().is_empty() || !share.path.trim().starts_with('/') {
+            if share.path.trim().is_empty()
+                || !share.path.trim().starts_with('/')
+                || has_ctrl(&share.path)
+            {
                 problems.push(Problem {
                     field: format!("{field}.path"),
-                    message: "share path must be an absolute path".to_string(),
+                    message: "share path must be an absolute path without control characters"
+                        .to_string(),
+                });
+            }
+            if has_ctrl(&share.comment) {
+                problems.push(Problem {
+                    field: format!("{field}.comment"),
+                    message: "comment cannot contain newline or control characters".to_string(),
+                });
+            }
+            if share.hosts_allow.as_deref().is_some_and(has_ctrl) {
+                problems.push(Problem {
+                    field: format!("{field}.hosts_allow"),
+                    message: "hosts allow cannot contain newline or control characters".to_string(),
+                });
+            }
+            if share.force_user.as_deref().is_some_and(has_ctrl) {
+                problems.push(Problem {
+                    field: format!("{field}.force_user"),
+                    message: "force user cannot contain newline or control characters".to_string(),
+                });
+            }
+            if share.valid_users.iter().any(|u| has_ctrl(u)) {
+                problems.push(Problem {
+                    field: format!("{field}.valid_users"),
+                    message: "valid users cannot contain newline or control characters".to_string(),
                 });
             }
             if parse_octal(&share.create_mask).is_none() {
@@ -481,10 +550,7 @@ pub fn ensure_system_user(runner: &dyn Runner, username: &str) -> Result<(), Api
 /// Set (or create) a Samba password. The password is written twice on stdin,
 /// exactly as `smbpasswd -s` expects, and never appears on the command line.
 pub fn set_password(runner: &dyn Runner, username: &str, password: &str) -> Result<(), ApiError> {
-    let username = username.trim();
-    if username.is_empty() {
-        return Err(ApiError::bad_request("a username is required"));
-    }
+    let username = validate_samba_username(username)?;
     if password.len() < 8 {
         return Err(ApiError::bad_request(
             "a Samba password must be at least 8 characters",
@@ -492,7 +558,7 @@ pub fn set_password(runner: &dyn Runner, username: &str, password: &str) -> Resu
     }
 
     // Ensure Unix system user exists so Samba can assign a UID
-    ensure_system_user(runner, username)?;
+    ensure_system_user(runner, &username)?;
 
     let input = format!("{password}\n{password}\n");
     let mut output = runner
@@ -684,48 +750,74 @@ fn apply_sync(
     steps
 }
 
-/// Ensure Samba ports are allowed across nftables, ufw, and iptables.
+/// Ensure Samba ports are allowed across nftables, ufw, and iptables without accumulating duplicates.
 pub fn open_firewall(runner: &dyn Runner) -> Result<String, String> {
     let mut opened = Vec::new();
-    let nft_tcp = runner.run_timeout(
-        "nft",
-        &[
-            "insert".to_string(),
-            "rule".to_string(),
-            "inet".to_string(),
-            "stackstack".to_string(),
-            "input".to_string(),
-            "tcp".to_string(),
-            "dport".to_string(),
-            "{".to_string(),
-            "139,".to_string(),
-            "445".to_string(),
-            "}".to_string(),
-            "accept".to_string(),
-        ],
-        Duration::from_secs(5),
-    );
-    if let Ok(res) = &nft_tcp
-        && res.success()
-    {
-        let _ = runner.run_timeout(
+    let existing_nft = runner
+        .run_timeout(
             "nft",
             &[
-                "insert".to_string(),
-                "rule".to_string(),
+                "list".to_string(),
+                "chain".to_string(),
                 "inet".to_string(),
                 "stackstack".to_string(),
                 "input".to_string(),
-                "udp".to_string(),
-                "dport".to_string(),
-                "{".to_string(),
-                "137,".to_string(),
-                "138".to_string(),
-                "}".to_string(),
-                "accept".to_string(),
             ],
             Duration::from_secs(5),
-        );
+        )
+        .ok()
+        .filter(|r| r.success())
+        .map(|r| r.stdout)
+        .unwrap_or_default();
+
+    let has_nft_tcp = existing_nft.contains("dport { 139, 445 } accept");
+    let has_nft_udp = existing_nft.contains("dport { 137, 138 } accept");
+
+    let nft_ok = if has_nft_tcp {
+        true
+    } else {
+        runner
+            .run_timeout(
+                "nft",
+                &[
+                    "insert".to_string(),
+                    "rule".to_string(),
+                    "inet".to_string(),
+                    "stackstack".to_string(),
+                    "input".to_string(),
+                    "tcp".to_string(),
+                    "dport".to_string(),
+                    "{".to_string(),
+                    "139,".to_string(),
+                    "445".to_string(),
+                    "}".to_string(),
+                    "accept".to_string(),
+                ],
+                Duration::from_secs(5),
+            )
+            .is_ok_and(|res| res.success())
+    };
+    if nft_ok {
+        if !has_nft_udp {
+            let _ = runner.run_timeout(
+                "nft",
+                &[
+                    "insert".to_string(),
+                    "rule".to_string(),
+                    "inet".to_string(),
+                    "stackstack".to_string(),
+                    "input".to_string(),
+                    "udp".to_string(),
+                    "dport".to_string(),
+                    "{".to_string(),
+                    "137,".to_string(),
+                    "138".to_string(),
+                    "}".to_string(),
+                    "accept".to_string(),
+                ],
+                Duration::from_secs(5),
+            );
+        }
         opened.push("nftables");
     }
 
@@ -755,10 +847,10 @@ pub fn open_firewall(runner: &dyn Runner) -> Result<String, String> {
         opened.push("ufw");
     }
 
-    let ipt = runner.run_timeout(
+    let tcp_check = runner.run_timeout(
         "iptables",
         &[
-            "-I".to_string(),
+            "-C".to_string(),
             "INPUT".to_string(),
             "-p".to_string(),
             "tcp".to_string(),
@@ -771,25 +863,62 @@ pub fn open_firewall(runner: &dyn Runner) -> Result<String, String> {
         ],
         Duration::from_secs(5),
     );
-    if let Ok(res) = &ipt
-        && res.success()
-    {
-        let _ = runner.run_timeout(
-            "iptables",
-            &[
-                "-I".to_string(),
-                "INPUT".to_string(),
-                "-p".to_string(),
-                "udp".to_string(),
-                "-m".to_string(),
-                "multiport".to_string(),
-                "--dports".to_string(),
-                "137,138".to_string(),
-                "-j".to_string(),
-                "ACCEPT".to_string(),
-            ],
-            Duration::from_secs(5),
-        );
+    let ipt_added = tcp_check.is_ok_and(|res| res.success())
+        || runner
+            .run_timeout(
+                "iptables",
+                &[
+                    "-I".to_string(),
+                    "INPUT".to_string(),
+                    "-p".to_string(),
+                    "tcp".to_string(),
+                    "-m".to_string(),
+                    "multiport".to_string(),
+                    "--dports".to_string(),
+                    "139,445".to_string(),
+                    "-j".to_string(),
+                    "ACCEPT".to_string(),
+                ],
+                Duration::from_secs(5),
+            )
+            .is_ok_and(|res| res.success());
+    if ipt_added {
+        let udp_present = runner
+            .run_timeout(
+                "iptables",
+                &[
+                    "-C".to_string(),
+                    "INPUT".to_string(),
+                    "-p".to_string(),
+                    "udp".to_string(),
+                    "-m".to_string(),
+                    "multiport".to_string(),
+                    "--dports".to_string(),
+                    "137,138".to_string(),
+                    "-j".to_string(),
+                    "ACCEPT".to_string(),
+                ],
+                Duration::from_secs(5),
+            )
+            .is_ok_and(|res| res.success());
+        if !udp_present {
+            let _ = runner.run_timeout(
+                "iptables",
+                &[
+                    "-I".to_string(),
+                    "INPUT".to_string(),
+                    "-p".to_string(),
+                    "udp".to_string(),
+                    "-m".to_string(),
+                    "multiport".to_string(),
+                    "--dports".to_string(),
+                    "137,138".to_string(),
+                    "-j".to_string(),
+                    "ACCEPT".to_string(),
+                ],
+                Duration::from_secs(5),
+            );
+        }
         opened.push("iptables");
     }
 
@@ -819,12 +948,9 @@ pub fn close_firewall(runner: &dyn Runner) -> Result<String, String> {
     ) && output.success()
     {
         for line in output.stdout.lines() {
-            if (line.contains("139")
-                || line.contains("445")
-                || line.contains("137")
-                || line.contains("138"))
-                && let Some(idx) = line.rfind("handle ")
-            {
+            let is_smb_rule = line.contains("tcp dport { 139, 445 }")
+                || line.contains("udp dport { 137, 138 }");
+            if is_smb_rule && let Some(idx) = line.rfind("handle ") {
                 let handle_str = line[idx + 7..].trim();
                 let handle_digits: String = handle_str
                     .chars()

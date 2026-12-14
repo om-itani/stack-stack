@@ -332,7 +332,7 @@ fn apply_firewall(
     runner: &dyn Runner,
     steps: &mut Vec<StepResult>,
 ) -> Option<String> {
-    let outcome = (|| -> Result<(String, String), String> {
+    let outcome = (|| -> Result<(String, Option<String>), String> {
         let ruleset = nftables::render(config);
         crate::networking::store::write_atomic(&paths.nftables, ruleset.as_bytes())
             .map_err(|err| format!("cannot write {}: {err}", paths.nftables.display()))?;
@@ -346,12 +346,24 @@ fn apply_firewall(
             ));
         }
 
-        // Snapshot the running ruleset so we can undo this apply.
-        let snapshot = runner.call("nft", &["list", "ruleset"])?;
+        // Snapshot only our managed table so we can restore or delete it without
+        // ever flushing unrelated tables (e.g. Docker).
+        let snapshot = runner.call("nft", &["list", "table", "inet", "stackstack"])?;
         let previous = if snapshot.success() {
-            snapshot.stdout
+            Some(snapshot.stdout)
         } else {
-            String::new()
+            let err_text = snapshot.combined().to_ascii_lowercase();
+            if snapshot.stdout.trim().is_empty()
+                && (err_text.contains("no such file")
+                    || err_text.contains("does not exist")
+                    || err_text.trim().is_empty())
+            {
+                // Table did not exist before this apply; rollback removes only `inet stackstack`.
+                Some(String::new())
+            } else {
+                // Unknown snapshot error: refuse to wipe rules on rollback.
+                None
+            }
         };
 
         let applied = runner.call("nft", &["-f", &paths.nftables.to_string_lossy()])?;
@@ -366,13 +378,21 @@ fn apply_firewall(
     })();
 
     match outcome {
-        Ok((detail, previous)) => {
+        Ok((detail, Some(previous))) => {
             steps.push(StepResult {
                 subsystem: "firewall".to_string(),
                 ok: true,
                 detail,
             });
             Some(previous)
+        }
+        Ok((detail, None)) => {
+            steps.push(StepResult {
+                subsystem: "firewall".to_string(),
+                ok: true,
+                detail: format!("{detail} (prior ruleset snapshot unavailable; rollback disabled)"),
+            });
+            None
         }
         Err(detail) => {
             steps.push(StepResult {
@@ -706,27 +726,34 @@ fn trimmed(text: &str) -> String {
     let text = text.trim();
     if text.is_empty() {
         "no output".to_string()
-    } else if text.len() > 400 {
-        text[..400].to_string()
+    } else if text.chars().count() > 400 {
+        text.chars().take(400).collect()
     } else {
         text.to_string()
     }
 }
 
-/// Restore the previous firewall ruleset. An empty snapshot means there were no
-/// rules before the apply, so the equivalent undo is a flush.
+/// Restore only our managed `inet stackstack` table so we never wipe unrelated
+/// host tables (such as Docker's).
 fn restore_firewall(runner: &dyn Runner, paths: &ApplyPaths, previous: &str) -> Result<(), String> {
     if previous.trim().is_empty() {
-        let output = runner.call("nft", &["flush", "ruleset"])?;
+        let output = runner.call("nft", &["delete", "table", "inet", "stackstack"])?;
         if output.success() {
+            return Ok(());
+        }
+        let err_text = output.combined().to_ascii_lowercase();
+        if err_text.contains("no such file") || err_text.contains("does not exist") {
             Ok(())
         } else {
             Err(format!(
-                "nft flush ruleset: {}",
+                "nft delete table inet stackstack: {}",
                 trimmed(&output.combined())
             ))
         }
     } else {
+        // Drop any modified `inet stackstack` table first so reloading the snapshot
+        // cannot fail on existing objects.
+        let _ = runner.call("nft", &["delete", "table", "inet", "stackstack"]);
         crate::networking::store::write_atomic(&paths.rollback, previous.as_bytes())
             .map_err(|err| format!("cannot write {}: {err}", paths.rollback.display()))?;
         let output = runner.call("nft", &["-f", &paths.rollback.to_string_lossy()])?;
@@ -749,6 +776,7 @@ struct Pending {
     generation: u64,
     expires_at: Instant,
     previous_ruleset: String,
+    previous_config: Option<(PathBuf, Option<Vec<u8>>)>,
 }
 
 #[derive(Clone)]
@@ -792,6 +820,16 @@ impl ApplyManager {
         &self,
         config: &NetworkConfig,
     ) -> Result<ApplyReport, crate::error::ApiError> {
+        self.apply_with_config_backup(config, None).await
+    }
+
+    /// Apply every subsystem and attach an optional prior config snapshot to
+    /// restore if the safe-mode confirmation window expires.
+    pub async fn apply_with_config_backup(
+        &self,
+        config: &NetworkConfig,
+        previous_config: Option<(PathBuf, Option<Vec<u8>>)>,
+    ) -> Result<ApplyReport, crate::error::ApiError> {
         let generation = self.generation.fetch_add(1, Ordering::Relaxed);
         let config = config.clone();
         let paths = Arc::clone(&self.paths);
@@ -813,6 +851,7 @@ impl ApplyManager {
                     generation,
                     expires_at,
                     previous_ruleset: previous,
+                    previous_config,
                 });
             }
             self.spawn_expiry(generation);
@@ -899,8 +938,22 @@ impl ApplyManager {
         let paths = Arc::clone(&self.paths);
         let runner = Arc::clone(&self.runner);
         let previous = pending.previous_ruleset;
+        let previous_config = pending.previous_config;
         let result = tokio::task::spawn_blocking(move || {
-            restore_firewall(runner.as_ref(), &paths, &previous)
+            let res = restore_firewall(runner.as_ref(), &paths, &previous);
+            if res.is_ok()
+                && let Some((cfg_path, prior_bytes)) = previous_config
+            {
+                match prior_bytes {
+                    Some(bytes) => {
+                        let _ = crate::networking::store::write_atomic(&cfg_path, &bytes);
+                    }
+                    None => {
+                        let _ = std::fs::remove_file(&cfg_path);
+                    }
+                }
+            }
+            res
         })
         .await;
 
@@ -1119,9 +1172,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn empty_snapshot_rolls_back_to_a_flush() {
+    async fn empty_snapshot_rolls_back_only_stackstack_table() {
         let paths = temp_paths("flush");
-        // No pre-existing ruleset: `nft list ruleset` returns nothing.
+        // No pre-existing managed table: `nft list table inet stackstack` returns nothing.
         let runner = Arc::new(FakeRunner::new().respond("nft", Some(0), "", ""));
         let manager = ApplyManager::new(
             paths,
@@ -1134,9 +1187,13 @@ mod tests {
         manager.expire(pending.generation).await;
 
         assert!(
-            runner.ran_with("nft", &["flush", "ruleset"]),
+            runner.ran_with("nft", &["delete", "table", "inet", "stackstack"]),
             "{:?}",
             runner.calls()
+        );
+        assert!(
+            !runner.ran_with("nft", &["flush", "ruleset"]),
+            "must never flush unrelated tables"
         );
     }
 

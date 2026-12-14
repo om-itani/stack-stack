@@ -364,10 +364,16 @@ impl DdnsContext {
                 "-".to_string(),
             ];
 
-            // 1. Find the record id.
+            // 1. Find the record id (escape every value inside quoted curl config strings).
+            let esc = crate::notify::escape_curl_config;
+            let list_url = format!(
+                "https://api.cloudflare.com/client/v4/zones/{zone}/dns_records?type=A&name={record_name}"
+            );
+            let auth_header = format!("Authorization: Bearer {token_owned}");
             let list_config = format!(
-                "url = \"https://api.cloudflare.com/client/v4/zones/{zone}/dns_records?type=A&name={record_name}\"\n\
-                 header = \"Authorization: Bearer {token_owned}\"\n"
+                "url = \"{}\"\nheader = \"{}\"\n",
+                esc(&list_url),
+                esc(&auth_header)
             );
             let list = runner
                 .run_with_input("curl", &base, Duration::from_secs(30), list_config.as_bytes())
@@ -392,12 +398,15 @@ impl DdnsContext {
                 "proxied": proxied,
             })
             .to_string();
-            let put_config = format!(
-                "url = \"https://api.cloudflare.com/client/v4/zones/{zone}/dns_records/{}\"\n\
-                 header = \"Authorization: Bearer {token_owned}\"\n\
-                 request = \"PUT\"\n\
-                 data = \"{body}\"\n",
+            let put_url = format!(
+                "https://api.cloudflare.com/client/v4/zones/{zone}/dns_records/{}",
                 record.id
+            );
+            let put_config = format!(
+                "url = \"{}\"\nheader = \"{}\"\nrequest = \"PUT\"\ndata = \"{}\"\n",
+                esc(&put_url),
+                esc(&auth_header),
+                esc(&body),
             );
             let put = runner
                 .run_with_input("curl", &base, Duration::from_secs(30), put_config.as_bytes())
@@ -435,14 +444,7 @@ impl DdnsContext {
 }
 
 fn trimmed(text: &str) -> String {
-    let text = text.trim();
-    if text.is_empty() {
-        "no output".to_string()
-    } else if text.len() > 300 {
-        text[..300].to_string()
-    } else {
-        text.to_string()
-    }
+    crate::services::trimmed(text)
 }
 
 fn now_secs() -> u64 {

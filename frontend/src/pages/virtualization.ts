@@ -446,6 +446,8 @@ export function createVirtualizationPage(): PageHandle {
     );
   }
 
+  let lastRenderSig = "";
+
   async function load(): Promise<void> {
     if (busy) {
       return;
@@ -453,7 +455,7 @@ export function createVirtualizationPage(): PageHandle {
     try {
       state = await virtApi.state();
       renderChrome();
-      renderTabs();
+      renderTabs(false);
     } catch (err) {
       setStatus(errorText(err), "error");
     }
@@ -493,7 +495,7 @@ export function createVirtualizationPage(): PageHandle {
       await load();
     } else {
       renderChrome();
-      renderTabs();
+      renderTabs(true);
     }
   }
 
@@ -535,7 +537,14 @@ export function createVirtualizationPage(): PageHandle {
     }
   }
 
-  function renderTabs(): void {
+  function renderTabs(force = true): void {
+    const sig = state
+      ? JSON.stringify([activeTab, state.statuses, state.config, state.catalog, state.host])
+      : activeTab;
+    if (!force && sig === lastRenderSig && tabBody.childElementCount > 0) {
+      return;
+    }
+    lastRenderSig = sig;
     const focused = document.activeElement instanceof HTMLInputElement
       ? { placeholder: document.activeElement.placeholder, start: document.activeElement.selectionStart, end: document.activeElement.selectionEnd }
       : null;
@@ -544,7 +553,7 @@ export function createVirtualizationPage(): PageHandle {
       tabBar.append(
         tabButton(tab.label, tab.id === activeTab, () => {
           activeTab = tab.id;
-          renderTabs();
+          renderTabs(true);
         }),
       );
     }

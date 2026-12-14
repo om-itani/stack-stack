@@ -21,7 +21,7 @@ use tokio::io::AsyncWriteExt;
 use crate::containers::model::{ExecClientMessage, ExecServerMessage};
 use crate::error::ApiError;
 use crate::state::AppState;
-use crate::virtualization::host::{self, HostCapabilities};
+use crate::virtualization::host::HostCapabilities;
 use crate::virtualization::manager::{self, Report, SnapshotAction, VmControl};
 use crate::virtualization::model::{CtConfig, Problem, VirtualizationConfig, VmConfig};
 use crate::virtualization::sources::{self, CachedImage, ImportResult};
@@ -930,7 +930,7 @@ async fn collect(state: &AppState) -> Result<VirtState, ApiError> {
         let (config, config_error) = store::load(&ctx.config_path);
         let problems = config.validate();
         let catalog = images::catalog_with_state(&cfg);
-        let host = host::probe(runner.as_ref());
+        let host = ctx.probe_host();
         let statuses = status::probe_all(&cfg, &config, runner.as_ref());
         VirtState {
             config,
@@ -946,8 +946,8 @@ async fn collect(state: &AppState) -> Result<VirtState, ApiError> {
 }
 
 async fn probe_host(state: &AppState) -> Result<HostCapabilities, ApiError> {
-    let runner = state.virt.runner.clone();
-    tokio::task::spawn_blocking(move || host::probe(runner.as_ref()))
+    let ctx = state.virt.clone();
+    tokio::task::spawn_blocking(move || ctx.probe_host())
         .await
         .map_err(|err| ApiError::internal(format!("host probe failed: {err}")))
 }

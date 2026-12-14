@@ -52,7 +52,10 @@ impl ActionResult {
 }
 
 pub async fn status() -> Json<RemoteAccessOverview> {
-    Json(remote_access::get_overview())
+    let overview = tokio::task::spawn_blocking(remote_access::get_overview)
+        .await
+        .unwrap_or_else(|_| remote_access::get_overview());
+    Json(overview)
 }
 
 pub async fn tailscale_install(State(state): State<AppState>) -> Json<ActionResult> {
@@ -96,29 +99,33 @@ pub async fn netbird_install(State(state): State<AppState>) -> Json<ActionResult
 }
 
 pub async fn tailscale_up(Json(payload): Json<TailscaleUpRequest>) -> impl IntoResponse {
-    match remote_access::tailscale_up(&payload) {
-        Ok(msg) => (StatusCode::OK, Json(ActionResult::ok(msg))),
-        Err(err) => (StatusCode::BAD_REQUEST, Json(ActionResult::err(err))),
+    match tokio::task::spawn_blocking(move || remote_access::tailscale_up(&payload)).await {
+        Ok(Ok(msg)) => (StatusCode::OK, Json(ActionResult::ok(msg))),
+        Ok(Err(err)) => (StatusCode::BAD_REQUEST, Json(ActionResult::err(err))),
+        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, Json(ActionResult::err(err.to_string()))),
     }
 }
 
 pub async fn tailscale_down() -> impl IntoResponse {
-    match remote_access::tailscale_down() {
-        Ok(msg) => (StatusCode::OK, Json(ActionResult::ok(msg))),
-        Err(err) => (StatusCode::BAD_REQUEST, Json(ActionResult::err(err))),
+    match tokio::task::spawn_blocking(remote_access::tailscale_down).await {
+        Ok(Ok(msg)) => (StatusCode::OK, Json(ActionResult::ok(msg))),
+        Ok(Err(err)) => (StatusCode::BAD_REQUEST, Json(ActionResult::err(err))),
+        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, Json(ActionResult::err(err.to_string()))),
     }
 }
 
 pub async fn netbird_up(Json(payload): Json<NetBirdUpRequest>) -> impl IntoResponse {
-    match remote_access::netbird_up(&payload) {
-        Ok(msg) => (StatusCode::OK, Json(ActionResult::ok(msg))),
-        Err(err) => (StatusCode::BAD_REQUEST, Json(ActionResult::err(err))),
+    match tokio::task::spawn_blocking(move || remote_access::netbird_up(&payload)).await {
+        Ok(Ok(msg)) => (StatusCode::OK, Json(ActionResult::ok(msg))),
+        Ok(Err(err)) => (StatusCode::BAD_REQUEST, Json(ActionResult::err(err))),
+        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, Json(ActionResult::err(err.to_string()))),
     }
 }
 
 pub async fn netbird_down() -> impl IntoResponse {
-    match remote_access::netbird_down() {
-        Ok(msg) => (StatusCode::OK, Json(ActionResult::ok(msg))),
-        Err(err) => (StatusCode::BAD_REQUEST, Json(ActionResult::err(err))),
+    match tokio::task::spawn_blocking(remote_access::netbird_down).await {
+        Ok(Ok(msg)) => (StatusCode::OK, Json(ActionResult::ok(msg))),
+        Ok(Err(err)) => (StatusCode::BAD_REQUEST, Json(ActionResult::err(err))),
+        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, Json(ActionResult::err(err.to_string()))),
     }
 }

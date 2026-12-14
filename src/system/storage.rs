@@ -396,8 +396,17 @@ impl StorageContext {
 
     /// Unmount whatever is at `target` (a mount point or a device path).
     pub fn unmount(&self, target: &str) -> Result<String, ApiError> {
-        if target.trim().is_empty() {
+        let target = target.trim();
+        if target.is_empty() {
             return Err(ApiError::bad_request("mount point is required"));
+        }
+        if target.starts_with('-') || target.chars().any(|c| c.is_control()) {
+            return Err(ApiError::bad_request("invalid unmount target"));
+        }
+        if target.starts_with("/dev/") {
+            validate_device_path(target)?;
+        } else {
+            validate_mount_path_with(target, &self.mount_prefixes)?;
         }
         if is_protected_mountpoint(target) {
             return Err(ApiError::bad_request(format!(

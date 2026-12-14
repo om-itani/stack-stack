@@ -590,7 +590,7 @@ pub fn curl_json_config(url: &str, payload: &str) -> Vec<u8> {
 
 /// Escape a value for a quoted curl config string. curl recognises `\\`, `\"`,
 /// `\t`, `\n`, `\r` and `\v` inside a quoted value.
-fn escape_curl_config(value: &str) -> String {
+pub fn escape_curl_config(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for ch in value.chars() {
         match ch {

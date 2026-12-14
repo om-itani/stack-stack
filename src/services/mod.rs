@@ -53,13 +53,13 @@ pub fn parse_octal(input: &str) -> Option<u32> {
     u32::from_str_radix(trimmed, 8).ok()
 }
 
-/// Trim and cap tool output for a step detail.
+/// Trim and cap tool output for a step detail without breaking UTF-8 char boundaries.
 pub fn trimmed(text: &str) -> String {
     let text = text.trim();
     if text.is_empty() {
         "no output".to_string()
-    } else if text.len() > 300 {
-        text[..300].to_string()
+    } else if text.chars().count() > 300 {
+        text.chars().take(300).collect()
     } else {
         text.to_string()
     }

@@ -7,7 +7,6 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -74,18 +73,23 @@ pub fn sanitize_container_id(raw: &str) -> Result<&str, ApiError> {
 // Catalog
 // ---------------------------------------------------------------------------
 
-/// Embedded catalog merged with the override file, sorted for stable output.
-///
-/// A malformed override is logged and ignored; a malformed *embedded* catalog
-/// is a build bug, but we degrade to an empty list rather than panic in prod.
-pub fn catalog(cfg: &Config) -> Vec<App> {
-    let mut apps: Vec<App> = match serde_json::from_str(SEED_CATALOG) {
+fn seed_catalog() -> &'static [App] {
+    static SEED: OnceLock<Vec<App>> = OnceLock::new();
+    SEED.get_or_init(|| match serde_json::from_str(SEED_CATALOG) {
         Ok(apps) => apps,
         Err(err) => {
             tracing::error!(%err, "embedded app catalog is malformed");
             Vec::new()
         }
-    };
+    })
+}
+
+/// Embedded catalog merged with the override file, sorted for stable output.
+///
+/// A malformed override is logged and ignored; a malformed *embedded* catalog
+/// is a build bug, but we degrade to an empty list rather than panic in prod.
+pub fn catalog(cfg: &Config) -> Vec<App> {
+    let mut apps: Vec<App> = seed_catalog().to_vec();
 
     if let Ok(raw) = std::fs::read_to_string(&cfg.catalog_path) {
         match serde_json::from_str::<Vec<App>>(&raw) {
@@ -602,13 +606,9 @@ fn compose_cli() -> &'static ComposeCli {
 }
 
 fn command_succeeds(program: &str, args: &[&str]) -> bool {
-    Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|status| status.success())
+    let owned: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
+    crate::proc::run(program, &owned, None, Duration::from_secs(5))
+        .map(|out| !out.timed_out && out.success())
         .unwrap_or(false)
 }
 

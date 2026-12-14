@@ -287,6 +287,16 @@ pub async fn download(
     Query(query): Query<DownloadQuery>,
 ) -> Result<Response, ApiError> {
     let job = job_or_404(&state, &id)?;
+    let rel_raw = query.path.trim_start_matches('/');
+    let rel = std::path::Path::new(rel_raw);
+    if rel_raw.is_empty()
+        || rel.components().any(|c| {
+            !matches!(c, std::path::Component::Normal(_))
+        })
+    {
+        return Err(ApiError::bad_request("invalid snapshot file path"));
+    }
+
     let temp = std::env::temp_dir().join(format!(
         "ss-restic-{}-{}",
         std::process::id(),
@@ -299,7 +309,7 @@ pub async fn download(
     let include = query.path.clone();
     if let Err(err) = state
         .backup
-        .restore(&job, query.snapshot, target, Some(include.clone()))
+        .restore(&job, query.snapshot, target, Some(include))
         .await
     {
         let _ = std::fs::remove_dir_all(&temp);
@@ -307,15 +317,25 @@ pub async fn download(
     }
 
     // restic restores an absolute path under the target directory.
-    let restored = temp.join(include.trim_start_matches('/'));
-    if !restored.is_file() {
-        let _ = std::fs::remove_dir_all(&temp);
-        return Err(ApiError::not_found(format!(
-            "{} was not found in that snapshot",
-            query.path
-        )));
-    }
-    stream_file(restored, TempTree(temp)).await
+    let restored = temp.join(rel);
+    let canon_temp = match std::fs::canonicalize(&temp) {
+        Ok(p) => p,
+        Err(_) => {
+            let _ = std::fs::remove_dir_all(&temp);
+            return Err(ApiError::internal("temporary restore directory vanished"));
+        }
+    };
+    let canon_restored = match std::fs::canonicalize(&restored) {
+        Ok(p) if p.starts_with(&canon_temp) && p.is_file() => p,
+        _ => {
+            let _ = std::fs::remove_dir_all(&temp);
+            return Err(ApiError::not_found(format!(
+                "{} was not found in that snapshot",
+                query.path
+            )));
+        }
+    };
+    stream_file(canon_restored, TempTree(temp)).await
 }
 
 // ---------------------------------------------------------------------------

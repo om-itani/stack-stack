@@ -87,8 +87,8 @@ struct ValidationError {
 pub async fn state(
     State(state): State<AppState>,
     Query(query): Query<StatusQuery>,
-) -> Json<WgState> {
-    Json(collect(&state, query.live.unwrap_or(true)))
+) -> Result<Json<WgState>, ApiError> {
+    Ok(Json(collect_async(&state, query.live.unwrap_or(true)).await?))
 }
 
 pub async fn save(
@@ -104,7 +104,7 @@ pub async fn save(
     tokio::task::spawn_blocking(move || wireguard::save(&path, &for_write))
         .await
         .map_err(|err| ApiError::internal(format!("wireguard task failed: {err}")))??;
-    Ok(Json(collect(&state, true)).into_response())
+    Ok(Json(collect_async(&state, true).await?).into_response())
 }
 
 pub async fn apply(
@@ -123,7 +123,7 @@ pub async fn apply(
 
     let steps = wireguard::apply(&state.wireguard, &config).await;
     Ok(Json(ApplyReport {
-        state: collect(&state, true),
+        state: collect_async(&state, true).await?,
         steps,
     })
     .into_response())
@@ -211,14 +211,24 @@ pub async fn export_client(
             "generate the server key before exporting clients",
         ));
     }
-    let server_public = state.wireguard.public_key().map_err(ApiError::internal)?;
+    let wg = state.wireguard.clone();
+    let server_public = tokio::task::spawn_blocking(move || wg.public_key())
+        .await
+        .map_err(|err| ApiError::internal(format!("wireguard task failed: {err}")))?
+        .map_err(ApiError::internal)?;
     if server_public.is_empty() {
         return Err(ApiError::internal(
             "the server public key could not be derived",
         ));
     }
 
-    let Some(endpoint) = endpoint(&state) else {
+    let endpoint_opt = tokio::task::spawn_blocking({
+        let s = state.clone();
+        move || endpoint(&s)
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("wireguard task failed: {err}")))?;
+    let Some(endpoint) = endpoint_opt else {
         return Err(ApiError::bad_request(
             "the host's LAN address could not be determined; set the endpoint manually",
         ));
@@ -300,7 +310,7 @@ pub async fn reset_config(State(state): State<AppState>) -> Result<Json<WgState>
         .await
         .map_err(|err| ApiError::internal(format!("wireguard reset failed: {err}")))??;
     state.audit("wireguard.reset", "wg", "interface configuration deleted");
-    Ok(Json(collect(&state, true)))
+    Ok(Json(collect_async(&state, true).await?))
 }
 
 async fn finish(state: &AppState, config: WgConfig) -> Result<Response, ApiError> {
@@ -313,25 +323,31 @@ async fn finish(state: &AppState, config: WgConfig) -> Result<Response, ApiError
     tokio::task::spawn_blocking(move || wireguard::save(&path, &for_write))
         .await
         .map_err(|err| ApiError::internal(format!("wireguard task failed: {err}")))??;
-    Ok(Json(collect(state, true)).into_response())
+    Ok(Json(collect_async(state, true).await?).into_response())
+}
+
+async fn collect_async(state: &AppState, live: bool) -> Result<WgState, ApiError> {
+    let owned = state.clone();
+    tokio::task::spawn_blocking(move || collect(&owned, live))
+        .await
+        .map_err(|err| ApiError::internal(format!("wireguard probe failed: {err}")))
 }
 
 fn collect(state: &AppState, live: bool) -> WgState {
     let path = Path::new(&state.wireguard.config_path);
     let (config, config_error) = wireguard::load(path);
     let problems = config.validate();
+    let secrets = wireguard::load_secrets(&state.wireguard.secrets_path);
+    let has_key = is_wg_key(&secrets.private_key);
     let preview = if config.enabled {
-        let secrets = wireguard::load_secrets(&state.wireguard.secrets_path);
-        if is_wg_key(&secrets.private_key) {
-            config.render(&secrets.private_key)
+        if has_key {
+            config.render("<redacted — stored with mode 0600 on host>")
         } else {
             String::from("# generate a server key to see the rendered configuration\n")
         }
     } else {
         String::from("# wireguard is disabled\n")
     };
-
-    let has_key = is_wg_key(&wireguard::load_secrets(&state.wireguard.secrets_path).private_key);
     let (public_key, public_key_error) = if has_key {
         match state.wireguard.public_key() {
             Ok(key) if !key.is_empty() => (Some(key), None),
