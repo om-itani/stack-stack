@@ -85,7 +85,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     web::updates::spawn_scheduler(app_state.clone());
     web::tasks::spawn_scheduler(app_state.clone());
 
-    // Self-heal Unbound if an earlier blocklist path or stopped daemon left DNS down.
+    // Self-heal Unbound if an earlier blocklist path or stopped daemon left DNS down,
+    // and retry any failed/uncompiled enabled blocklist subscriptions on boot.
     #[cfg(unix)]
     {
         let heal_state = app_state.clone();
@@ -113,6 +114,53 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     match heal_state.network.apply.apply_dns(&net_cfg).await {
                         Ok(step) => tracing::info!(ok = step.ok, detail = %step.detail, "repaired unbound DNS on boot"),
                         Err(err) => tracing::warn!(%err, "failed to repair unbound DNS on boot"),
+                    }
+                }
+
+                let stats_path = heal_state.network.config_path.clone();
+                let retry_blocklists = tokio::task::spawn_blocking(move || {
+                    let stats = networking::blocklists::BlocklistStats::load(&stats_path);
+                    net_cfg.dns.blocklists.iter().any(|src| {
+                        src.enabled
+                            && stats
+                                .sources
+                                .iter()
+                                .find(|s| s.name == src.name && s.url == src.url)
+                                .map(|s| s.status == "failed")
+                                .unwrap_or(true)
+                    })
+                })
+                .await
+                .unwrap_or(false);
+
+                if retry_blocklists {
+                    let update_path = heal_state.network.config_path.clone();
+                    let update_runner = heal_state.network.runner.clone();
+                    let updated = tokio::task::spawn_blocking(move || {
+                        let (mut cfg, _) = networking::store::load(&update_path);
+                        let stats = networking::blocklists::update(
+                            &mut cfg,
+                            &update_path,
+                            update_runner.as_ref(),
+                        )?;
+                        networking::store::save(&update_path, &cfg)?;
+                        Ok::<_, error::ApiError>((stats.total, cfg))
+                    })
+                    .await;
+                    match updated {
+                        Ok(Ok((total, cfg))) => {
+                            match heal_state.network.apply.apply_dns(&cfg).await {
+                                Ok(step) => tracing::info!(
+                                    domains = total,
+                                    ok = step.ok,
+                                    detail = %step.detail,
+                                    "auto-refreshed DNS blocklists on boot"
+                                ),
+                                Err(err) => tracing::warn!(%err, "failed to apply DNS after boot blocklist refresh"),
+                            }
+                        }
+                        Ok(Err(err)) => tracing::warn!(%err, "failed to refresh DNS blocklists on boot"),
+                        Err(err) => tracing::warn!(%err, "boot blocklist refresh task panicked"),
                     }
                 }
             }

@@ -123,27 +123,34 @@ function apiFailure(message: string, problems: Problem[] = []): ApiFailure {
 }
 
 /** POST/PUT with a JSON body, so callers never hand-roll headers. */
-function jsonRequest<T>(path: string, method: "POST" | "PUT", body: unknown): Promise<T> {
+function jsonRequest<T>(
+  path: string,
+  method: "POST" | "PUT",
+  body: unknown,
+  options?: { timeoutMs?: number },
+): Promise<T> {
   return request<T>(path, {
     method,
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
+    timeoutMs: options?.timeoutMs,
   });
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function request<T>(path: string, init?: RequestInit & { timeoutMs?: number }): Promise<T> {
+  const { timeoutMs, ...fetchInit } = init ?? {};
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs ?? REQUEST_TIMEOUT_MS);
   // Fold a caller-supplied signal (used to cancel a superseded search) into the
   // timeout signal, so an external abort and the deadline are distinguishable.
-  const external = init?.signal ?? null;
+  const external = fetchInit.signal ?? null;
   const signal = external ? AbortSignal.any([external, controller.signal]) : controller.signal;
 
   let response: Response;
   try {
     // `same-origin` is the default, but state it explicitly: the session is a
     // cookie and every API call must carry it.
-    response = await fetch(path, { credentials: "same-origin", ...init, signal });
+    response = await fetch(path, { credentials: "same-origin", ...fetchInit, signal });
   } catch (err) {
     // A caller cancellation is reported as an AbortError so callers can ignore
     // it; the internal deadline is a timeout; anything else is a network fault.
@@ -519,7 +526,7 @@ export const networkApi = {
   preview: (config: NetworkConfig) =>
     jsonRequest<PreviewBundle>("/api/network/preview", "POST", config),
   apply: (config: NetworkConfig) =>
-    jsonRequest<ApplyReport>("/api/network/apply", "POST", config),
+    jsonRequest<ApplyReport>("/api/network/apply", "POST", config, { timeoutMs: 180_000 }),
   confirm: () => post<ConfirmResult>("/api/network/confirm"),
   certificates: () => request<CertInfo[]>("/api/network/certificates"),
   importCertificate: (upload: CertUpload) =>
@@ -1977,7 +1984,10 @@ export const blocklistsApi = {
   saveBlockedDomains: (domains: string[]) =>
     jsonRequest<BlocklistState>("/api/network/blocklists/blocked", "POST", { domains }),
   update: () =>
-    request<BlocklistUpdateResult>("/api/network/blocklists/update", { method: "POST" }),
+    request<BlocklistUpdateResult>("/api/network/blocklists/update", {
+      method: "POST",
+      timeoutMs: 180_000,
+    }),
   lookup: (domain: string) =>
     request<BlocklistLookup>(
       `/api/network/blocklists/lookup?domain=${encodeURIComponent(domain)}`,

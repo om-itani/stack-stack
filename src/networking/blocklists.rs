@@ -120,48 +120,67 @@ pub fn update(
 ) -> Result<BlocklistStats, ApiError> {
     let now = now_secs();
     let mut fetched: BTreeSet<String> = BTreeSet::new();
-    let mut sources: Vec<SourceStats> = Vec::new();
 
-    for source in &config.dns.blocklists {
-        let mut stat = SourceStats {
-            name: source.name.clone(),
-            url: source.url.clone(),
-            enabled: source.enabled,
-            builtin: source.builtin,
-            status: "skipped".to_string(),
-            ..Default::default()
-        };
+    // Fetch and parse enabled sources concurrently so large lists (e.g. HaGeZi TIF)
+    // do not stack sequentially and hit request timeouts.
+    let results: Vec<(SourceStats, BTreeSet<String>)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = config
+            .dns
+            .blocklists
+            .iter()
+            .map(|source| {
+                scope.spawn(move || {
+                    let mut stat = SourceStats {
+                        name: source.name.clone(),
+                        url: source.url.clone(),
+                        enabled: source.enabled,
+                        builtin: source.builtin,
+                        status: "skipped".to_string(),
+                        ..Default::default()
+                    };
+                    let mut domains = BTreeSet::new();
 
-        if !source.enabled {
-            sources.push(stat);
-            continue;
-        }
-        if let Err(err) = validate_url(&source.url) {
-            stat.status = "failed".to_string();
-            stat.error = Some(err);
-            sources.push(stat);
-            continue;
-        }
+                    if !source.enabled {
+                        return (stat, domains);
+                    }
+                    if let Err(err) = validate_url(&source.url) {
+                        stat.status = "failed".to_string();
+                        stat.error = Some(err);
+                        return (stat, domains);
+                    }
 
-        match fetch(runner, &source.url) {
-            Ok(body) => {
-                let mut domains = BTreeSet::new();
-                parse_domains(&body, &mut domains);
-                stat.domains = domains.len();
-                if domains.is_empty() {
-                    stat.status = "warning".to_string();
-                    stat.error = Some("0 domains parsed from source".to_string());
-                } else {
-                    stat.status = "ok".to_string();
-                }
-                stat.fetched_at = Some(now);
-                fetched.extend(domains);
-            }
-            Err(err) => {
-                stat.status = "failed".to_string();
-                stat.error = Some(err);
-            }
-        }
+                    match fetch(runner, &source.url) {
+                        Ok(body) => {
+                            parse_domains(&body, &mut domains);
+                            stat.domains = domains.len();
+                            if domains.is_empty() {
+                                stat.status = "warning".to_string();
+                                stat.error = Some("0 domains parsed from source".to_string());
+                            } else {
+                                stat.status = "ok".to_string();
+                            }
+                            stat.fetched_at = Some(now);
+                        }
+                        Err(err) => {
+                            stat.status = "failed".to_string();
+                            stat.error = Some(err);
+                        }
+                    }
+
+                    (stat, domains)
+                })
+            })
+            .collect();
+
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("blocklist fetch thread panicked"))
+            .collect()
+    });
+
+    let mut sources: Vec<SourceStats> = Vec::with_capacity(results.len());
+    for (stat, domains) in results {
+        fetched.extend(domains);
         sources.push(stat);
     }
 

@@ -25,7 +25,7 @@ const API_TIMEOUT: Duration = Duration::from_secs(30);
 /// flight — the worst of both outcomes. Routes that own a long, serial,
 /// side-effecting operation get their own budget.
 fn request_timeout(path: &str) -> Duration {
-    if path.ends_with("/network/apply") {
+    if path.ends_with("/network/apply") || path.ends_with("/network/blocklists/update") {
         Duration::from_secs(180)
     } else {
         API_TIMEOUT
