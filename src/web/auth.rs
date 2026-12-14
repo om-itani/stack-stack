@@ -425,8 +425,7 @@ mod tests {
         assert!(is_exempt("/api/auth/session"));
         assert!(!is_exempt("/api/mcp"));
         assert!(!is_exempt("/api/auth/logout"));
-        assert!(!is_exempt("/api/auth/password"));
-        assert!(!is_exempt("/api/containers"));
+        assert!(!is_exempt("/api/auth/password"));        assert!(!is_exempt("/api/containers"));
     }
 
     #[test]
@@ -485,5 +484,16 @@ mod tests {
         local.insert(HOST, HeaderValue::from_static("192.168.0.3:8553"));
         local.insert(ORIGIN, HeaderValue::from_static("http://192.168.0.3:8553"));
         assert!(origin_matches_host(&local));
+    }
+
+    #[tokio::test]
+    async fn actor_task_local_is_scoped_per_request() {
+        // Outside any request, there is no actor.
+        assert!(current_actor().is_none());
+        // Inside a scoped future, the gate's username is visible.
+        let seen = ACTOR.scope("omar".to_string(), async { current_actor() }).await;
+        assert_eq!(seen.as_deref(), Some("omar"));
+        // And it does not leak back out.
+        assert!(current_actor().is_none());
     }
 }

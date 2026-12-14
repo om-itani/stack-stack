@@ -50,15 +50,26 @@ pub struct FeedQuery {
 pub async fn feed(
     State(state): State<AppState>,
     Query(query): Query<FeedQuery>,
+    caller: Option<axum::Extension<crate::web::auth::AuthUser>>,
 ) -> Json<NotifyState> {
     let limit = query
         .limit
         .map(|value| value.clamp(1, RECENT_CAP as u32) as usize)
         .unwrap_or(RECENT_CAP);
     let (_, config_error) = load_config(state.notify.config_path());
+    let mut config = state.notify.config();
+    // `webhook_url` is the deprecated single-webhook secret; a Viewer does not
+    // need it to render the feed and bell.
+    if matches!(
+        caller.map(|axum::Extension(user)| user.role),
+        Some(crate::auth::Role::Viewer)
+    ) && config.webhook_url.is_some()
+    {
+        config.webhook_url = Some("•••• redacted".to_string());
+    }
     Json(NotifyState {
         items: state.notify.recent(limit),
-        config: state.notify.config(),
+        config,
         config_error,
     })
 }
@@ -205,10 +216,46 @@ mod tests {
             .notify
             .emit(NotificationRequest::info("test", "hi", "there"));
 
-        let Json(feed) = feed(State(state), Query(FeedQuery { limit: None })).await;
+        let Json(feed) = feed(State(state), Query(FeedQuery { limit: None }), None).await;
         assert_eq!(feed.items.len(), 1);
         assert_eq!(feed.items[0].title, "hi");
         assert!(feed.config_error.is_none());
+    }
+
+    #[tokio::test]
+    async fn viewer_feed_redacts_the_webhook_url() {
+        let state = test_state("feed-redact");
+        let mut config = state.notify.config();
+        config.webhook_url = Some("https://hooks.example.test/secret".to_string());
+        state.notify.set_config(config).expect("set config");
+
+        let admin = axum::Extension(crate::web::auth::AuthUser {
+            username: "admin".to_string(),
+            role: crate::auth::Role::Admin,
+        });
+        let Json(admin_feed) = feed(
+            State(state.clone()),
+            Query(FeedQuery { limit: None }),
+            Some(admin),
+        )
+        .await;
+        assert_eq!(
+            admin_feed.config.webhook_url.as_deref(),
+            Some("https://hooks.example.test/secret"),
+            "an admin still sees the real webhook"
+        );
+
+        let viewer = axum::Extension(crate::web::auth::AuthUser {
+            username: "guest".to_string(),
+            role: crate::auth::Role::Viewer,
+        });
+        let Json(viewer_feed) =
+            feed(State(state), Query(FeedQuery { limit: None }), Some(viewer)).await;
+        assert_eq!(
+            viewer_feed.config.webhook_url.as_deref(),
+            Some("•••• redacted"),
+            "a viewer must not receive the webhook secret"
+        );
     }
 
     #[tokio::test]
