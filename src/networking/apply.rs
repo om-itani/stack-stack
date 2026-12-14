@@ -447,6 +447,19 @@ fn apply_dnsmasq(
         // The config is always written, even with DHCP off, so the daemon is
         // left in a defined (inert) state rather than holding stale leases.
         let rendered = dnsmasq::render(config);
+        let unchanged = std::fs::read_to_string(&paths.dnsmasq)
+            .map(|current| current == rendered)
+            .unwrap_or(false);
+        if unchanged {
+            let active = runner.call("systemctl", &["is-active", "dnsmasq"])?;
+            if active.success() {
+                return Ok(if config.dhcp.enabled {
+                    "DHCP active, unchanged".to_string()
+                } else {
+                    "DHCP disabled, unchanged".to_string()
+                });
+            }
+        }
         crate::networking::store::write_atomic(&paths.dnsmasq, rendered.as_bytes())
             .map_err(|err| format!("cannot write {}: {err}", paths.dnsmasq.display()))?;
 
@@ -616,6 +629,25 @@ fn apply_hostapd(
         }
 
         let iface = &config.wifi.interface;
+        let rendered = hostapd::render(config);
+
+        // Skip tearing down and re-scanning the Wi-Fi radio (~12s 5 GHz HT scan)
+        // when hostapd.conf is unchanged and the AP is already up and ENABLED.
+        let unchanged = std::fs::read_to_string(&paths.hostapd)
+            .map(|current| current == rendered)
+            .unwrap_or(false);
+        if unchanged {
+            let active = runner.call("systemctl", &["is-active", "hostapd"])?;
+            if active.success() {
+                let cli = runner.call("hostapd_cli", &["-p", hostapd::CONTROL_DIR, "status"])?;
+                if cli.stdout.contains("state=ENABLED") {
+                    return Ok(format!(
+                        "{} on {} ch{}, unchanged",
+                        config.wifi.ssid, config.wifi.band, config.wifi.channel
+                    ));
+                }
+            }
+        }
 
         // Order matters, and every step exists because of a real failure:
         //
@@ -639,7 +671,6 @@ fn apply_hostapd(
             let _ = runner.call("iw", &["reg", "set", &config.wifi.country]);
         }
 
-        let rendered = hostapd::render(config);
         crate::networking::store::write_atomic(&paths.hostapd, rendered.as_bytes())
             .map_err(|err| format!("cannot write {}: {err}", paths.hostapd.display()))?;
 
@@ -1637,5 +1668,46 @@ mod tests {
             .expect("sqm step");
         assert!(sqm.ok);
         assert_eq!(sqm.detail, "SQM disabled");
+    }
+
+    #[test]
+    fn unchanged_wifi_and_dhcp_do_not_restart() {
+        let paths = temp_paths("wifi-unchanged");
+        let runner = FakeRunner::new()
+            .respond("nft", Some(0), "", "")
+            .respond("hostapd", Some(0), "", "")
+            .respond("ip", Some(0), "", "")
+            .respond("hostapd_cli", Some(0), "state=ENABLED\n", "")
+            .respond("systemctl", Some(0), "active\n", "");
+        let mut config = example_config();
+        config.wifi.enabled = true;
+        config.wifi.interface = "wlan0".to_string();
+        config.wifi.ssid = "Fujitsu".to_string();
+        config.wifi.passphrase = "long enough passphrase".to_string();
+
+        // First apply starts hostapd and dnsmasq.
+        apply_sync(&config, &paths, &runner);
+        let starts_before = runner
+            .calls()
+            .iter()
+            .filter(|(p, a)| {
+                p == "systemctl"
+                    && (a == &["start", "hostapd"] || a == &["restart", "dnsmasq"])
+            })
+            .count();
+
+        // Second apply with identical config skips tearing down Wi-Fi and DHCP.
+        let second = apply_sync(&config, &paths, &runner);
+        let starts_after = runner
+            .calls()
+            .iter()
+            .filter(|(p, a)| {
+                p == "systemctl"
+                    && (a == &["start", "hostapd"] || a == &["restart", "dnsmasq"])
+            })
+            .count();
+        assert_eq!(starts_before, starts_after, "unchanged wifi/dhcp must not restart");
+        let wifi_step = second.steps.iter().find(|s| s.subsystem == "wifi").expect("wifi");
+        assert!(wifi_step.detail.contains("unchanged"), "{wifi_step:?}");
     }
 }
