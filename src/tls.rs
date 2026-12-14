@@ -117,6 +117,10 @@ pub struct TlsRuntime {
     pub resolver: CertResolver,
     pub supervisor: TlsSupervisor,
     proxy_cache: Arc<RwLock<Option<(Option<SystemTime>, ProxyConfig)>>>,
+    /// Short-TTL cache of container upstream addresses. A container-backed
+    /// route otherwise re-scans every container and re-detects the host IP on
+    /// each proxied connection.
+    upstream_cache: Arc<RwLock<HashMap<String, (std::time::Instant, SocketAddr)>>>,
 }
 
 impl TlsRuntime {
@@ -130,6 +134,7 @@ impl TlsRuntime {
             resolver: CertResolver::new(),
             supervisor: TlsSupervisor::default(),
             proxy_cache: Arc::new(RwLock::new(None)),
+            upstream_cache: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 }
@@ -644,6 +649,22 @@ pub async fn resolve_upstream(
                 .ok_or_else(|| format!("{addr} did not resolve to an address"))
         }
         Upstream::Container { id, port } => {
+            // Cache the resolved address for a few seconds: a proxied page
+            // issues dozens of requests, and each one would otherwise re-list
+            // every container and re-detect the host IP.
+            const UPSTREAM_TTL: Duration = Duration::from_secs(5);
+            let key = format!("{id}:{}", port.map(|p| p.to_string()).unwrap_or_default());
+            if let Some((_, addr)) = state
+                .tls
+                .upstream_cache
+                .read()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .get(&key)
+                .filter(|(at, _)| at.elapsed() < UPSTREAM_TTL)
+            {
+                return Ok(*addr);
+            }
+
             let containers = state
                 .docker
                 .list("", &[], &[])
@@ -657,8 +678,16 @@ pub async fn resolve_upstream(
                 .ok_or_else(|| format!("container {id:?} has no published port to forward to"))?;
             let ip = crate::containers::host::detect().ip;
             let addr = format!("{ip}:{public}");
-            addr.parse::<SocketAddr>()
-                .map_err(|err| format!("{addr} is not a usable upstream address: {err}"))
+            let resolved = addr
+                .parse::<SocketAddr>()
+                .map_err(|err| format!("{addr} is not a usable upstream address: {err}"))?;
+            state
+                .tls
+                .upstream_cache
+                .write()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .insert(key, (std::time::Instant::now(), resolved));
+            Ok(resolved)
         }
     }
 }

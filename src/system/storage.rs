@@ -689,6 +689,13 @@ pub fn validate_mount_path_with(path: &str, prefixes: &[String]) -> Result<(), A
     if path.contains("..") {
         return Err(ApiError::bad_request("mount point must not contain '..'"));
     }
+    // A whitespace character would split the fstab line this path is written
+    // into; fstab has its own escaping that we do not attempt.
+    if path.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(ApiError::bad_request(
+            "mount point must not contain spaces or control characters",
+        ));
+    }
     let allowed = prefixes.iter().any(|prefix| path.starts_with(prefix));
     if !allowed {
         return Err(ApiError::bad_request(format!(

@@ -515,6 +515,9 @@ type UnitsCache = Arc<Mutex<Option<(std::time::Instant, Vec<UnitInfo>)>>>;
 pub struct LogsContext {
     pub runner: Arc<dyn Runner>,
     units_cache: UnitsCache,
+    /// `journalctl --version` probe, cached so a frequently polled log view does
+    /// not fork a process on every request.
+    available_cache: Arc<Mutex<Option<(std::time::Instant, bool)>>>,
 }
 
 impl LogsContext {
@@ -522,12 +525,25 @@ impl LogsContext {
         Self {
             runner,
             units_cache: Arc::new(Mutex::new(None)),
+            available_cache: Arc::new(Mutex::new(None)),
         }
     }
 
-    /// True when both `journalctl` and `systemctl` answer.
+    /// True when both `journalctl` and `systemctl` answer. The probe forks a
+    /// process, so the result is cached for a minute.
     pub fn available(&self) -> bool {
-        self.runner.available("journalctl", &["--version"])
+        let now = std::time::Instant::now();
+        {
+            let guard = self.available_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((at, value)) = *guard
+                && now.duration_since(at) < Duration::from_secs(60)
+            {
+                return value;
+            }
+        }
+        let value = self.runner.available("journalctl", &["--version"]);
+        *self.available_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((now, value));
+        value
     }
 
     /// Units from `systemctl list-units --type=service`, cached for 60s so
