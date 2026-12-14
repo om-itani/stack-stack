@@ -8,9 +8,260 @@
 
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+#[cfg(unix)]
+use std::sync::Arc;
+#[cfg(unix)]
+use std::time::Duration;
 
 use crate::error::ApiError;
 use crate::runner::Runner;
+
+const SCHEDULE_FILE: &str = "power-schedule.json";
+const QUIET_RAPL_PL1_UW: u64 = 15_000_000; // 15 W sustained
+const QUIET_RAPL_PL2_UW: u64 = 18_000_000; // 18 W burst
+const QUIET_MAX_PERF_PCT: &str = "45";
+
+static DEFAULT_RAPL: OnceLock<(Option<u64>, Option<u64>)> = OnceLock::new();
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PowerScheduleConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Local hour (0-23) when Quiet mode activates (default 22 = 10 PM).
+    #[serde(default = "default_start_hour")]
+    pub start_hour: u8,
+    /// Local hour (0-23) when Balanced mode resumes (default 11 = 11 AM).
+    #[serde(default = "default_end_hour")]
+    pub end_hour: u8,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_start_hour() -> u8 {
+    22
+}
+
+fn default_end_hour() -> u8 {
+    11
+}
+
+impl Default for PowerScheduleConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            start_hour: 22,
+            end_hour: 11,
+        }
+    }
+}
+
+pub fn schedule_path(config_path: &Path) -> PathBuf {
+    config_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("/etc/stack-stack"))
+        .join(SCHEDULE_FILE)
+}
+
+pub fn load_schedule(config_path: &Path) -> PowerScheduleConfig {
+    fs::read_to_string(schedule_path(config_path))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<PowerScheduleConfig>(&raw).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_schedule(config_path: &Path, schedule: &PowerScheduleConfig) -> Result<(), ApiError> {
+    if schedule.start_hour >= 24 || schedule.end_hour >= 24 {
+        return Err(ApiError::bad_request(
+            "hours must be between 0 and 23",
+        ));
+    }
+    if schedule.start_hour == schedule.end_hour {
+        return Err(ApiError::bad_request(
+            "start_hour and end_hour must differ",
+        ));
+    }
+    let path = schedule_path(config_path);
+    let mut body = serde_json::to_vec_pretty(schedule)
+        .map_err(|err| ApiError::internal(format!("cannot serialise power schedule: {err}")))?;
+    body.push(b'\n');
+    crate::networking::store::write_atomic(&path, &body)
+        .map_err(|err| ApiError::internal(format!("cannot write {}: {err}", path.display())))
+}
+
+/// True when `local_hour` falls inside `[start_hour, end_hour)` (supporting overnight spans like 22..11).
+pub fn in_quiet_window(local_hour: u8, start_hour: u8, end_hour: u8) -> bool {
+    if start_hour < end_hour {
+        local_hour >= start_hour && local_hour < end_hour
+    } else if start_hour > end_hour {
+        local_hour >= start_hour || local_hour < end_hour
+    } else {
+        false
+    }
+}
+
+fn read_u64_sysfs(path: &str) -> Option<u64> {
+    fs::read_to_string(path).ok()?.trim().parse::<u64>().ok()
+}
+
+fn factory_rapl_limits() -> (Option<u64>, Option<u64>) {
+    *DEFAULT_RAPL.get_or_init(|| {
+        let pl1 = read_u64_sysfs(
+            "/sys/class/powercap/intel-rapl/intel-rapl:0/constraint_0_power_limit_uw",
+        );
+        let pl2 = read_u64_sysfs(
+            "/sys/class/powercap/intel-rapl/intel-rapl:0/constraint_1_power_limit_uw",
+        );
+        (pl1, pl2)
+    })
+}
+
+fn apply_thermal_tunables(profile: PowerProfile) -> Vec<&'static str> {
+    let mut notes = Vec::new();
+    let (base_pl1, base_pl2) = factory_rapl_limits();
+
+    match profile {
+        PowerProfile::Quiet => {
+            if fs::write("/sys/devices/system/cpu/intel_pstate/no_turbo", b"1").is_ok() {
+                notes.push("turbo off");
+            }
+            if fs::write(
+                "/sys/devices/system/cpu/intel_pstate/max_perf_pct",
+                QUIET_MAX_PERF_PCT.as_bytes(),
+            )
+            .is_ok()
+            {
+                notes.push("max 45%");
+            }
+            let _ = fs::write("/sys/devices/system/cpu/cpufreq/boost", b"0");
+            if fs::write("/sys/module/pcie_aspm/parameters/policy", b"powersupersave").is_ok() {
+                notes.push("ASPM powersupersave");
+            }
+            if let Some(orig_pl1) = base_pl1 {
+                let target = orig_pl1.min(QUIET_RAPL_PL1_UW);
+                if fs::write(
+                    "/sys/class/powercap/intel-rapl/intel-rapl:0/constraint_0_power_limit_uw",
+                    target.to_string().as_bytes(),
+                )
+                .is_ok()
+                {
+                    notes.push("RAPL 15W");
+                }
+            }
+            if let Some(orig_pl2) = base_pl2 {
+                let target = orig_pl2.min(QUIET_RAPL_PL2_UW);
+                let _ = fs::write(
+                    "/sys/class/powercap/intel-rapl/intel-rapl:0/constraint_1_power_limit_uw",
+                    target.to_string().as_bytes(),
+                );
+            }
+        }
+        PowerProfile::Balanced => {
+            let _ = fs::write("/sys/devices/system/cpu/intel_pstate/no_turbo", b"0");
+            let _ = fs::write("/sys/devices/system/cpu/intel_pstate/max_perf_pct", b"100");
+            let _ = fs::write("/sys/devices/system/cpu/cpufreq/boost", b"1");
+            let _ = fs::write("/sys/module/pcie_aspm/parameters/policy", b"powersave");
+            if let Some(orig_pl1) = base_pl1 {
+                let _ = fs::write(
+                    "/sys/class/powercap/intel-rapl/intel-rapl:0/constraint_0_power_limit_uw",
+                    orig_pl1.to_string().as_bytes(),
+                );
+            }
+            if let Some(orig_pl2) = base_pl2 {
+                let _ = fs::write(
+                    "/sys/class/powercap/intel-rapl/intel-rapl:0/constraint_1_power_limit_uw",
+                    orig_pl2.to_string().as_bytes(),
+                );
+            }
+        }
+        PowerProfile::Performance => {
+            let _ = fs::write("/sys/devices/system/cpu/intel_pstate/no_turbo", b"0");
+            let _ = fs::write("/sys/devices/system/cpu/intel_pstate/max_perf_pct", b"100");
+            let _ = fs::write("/sys/devices/system/cpu/cpufreq/boost", b"1");
+            let _ = fs::write("/sys/module/pcie_aspm/parameters/policy", b"default");
+            if let Some(orig_pl1) = base_pl1 {
+                let _ = fs::write(
+                    "/sys/class/powercap/intel-rapl/intel-rapl:0/constraint_0_power_limit_uw",
+                    orig_pl1.to_string().as_bytes(),
+                );
+            }
+            if let Some(orig_pl2) = base_pl2 {
+                let _ = fs::write(
+                    "/sys/class/powercap/intel-rapl/intel-rapl:0/constraint_1_power_limit_uw",
+                    orig_pl2.to_string().as_bytes(),
+                );
+            }
+        }
+    }
+    notes
+}
+
+/// Apply the appropriate profile for the current local hour according to `schedule`.
+pub fn apply_schedule_now(config_path: &Path, runner: &dyn Runner) -> Option<(bool, String)> {
+    let schedule = load_schedule(config_path);
+    if !schedule.enabled {
+        return None;
+    }
+    let hour = crate::networking::blocklists::local_hour().clamp(0, 23) as u8;
+    let quiet = in_quiet_window(hour, schedule.start_hour, schedule.end_hour);
+    let target = if quiet {
+        PowerProfile::Quiet
+    } else {
+        PowerProfile::Balanced
+    };
+    let msg = set_power_profile(runner, target).ok()?;
+    Some((quiet, msg))
+}
+
+#[cfg(unix)]
+pub fn spawn_power_scheduler(config_path: PathBuf, runner: Arc<dyn Runner>) {
+    tokio::spawn(async move {
+        let mut last_quiet: Option<bool> = None;
+        let mut ticker = tokio::time::interval(Duration::from_secs(60));
+        loop {
+            ticker.tick().await;
+            let cfg_path = config_path.clone();
+            let r = Arc::clone(&runner);
+            let outcome = tokio::task::spawn_blocking(move || {
+                let schedule = load_schedule(&cfg_path);
+                if !schedule.enabled {
+                    return Ok::<_, ()>(None);
+                }
+                let hour = crate::networking::blocklists::local_hour().clamp(0, 23) as u8;
+                let quiet = in_quiet_window(hour, schedule.start_hour, schedule.end_hour);
+                Ok(Some((quiet, cfg_path, r)))
+            })
+            .await;
+
+            if let Ok(Ok(Some((quiet, cfg_path, r)))) = outcome
+                && last_quiet != Some(quiet)
+            {
+                let target = if quiet {
+                    PowerProfile::Quiet
+                } else {
+                    PowerProfile::Balanced
+                };
+                let applied = tokio::task::spawn_blocking(move || {
+                    let res = set_power_profile(r.as_ref(), target);
+                    let _ = cfg_path;
+                    res
+                })
+                .await;
+                if let Ok(Ok(msg)) = applied {
+                    tracing::info!(quiet, detail = %msg, "applied scheduled power profile");
+                    last_quiet = Some(quiet);
+                }
+            } else if let Ok(Ok(None)) = outcome {
+                last_quiet = None;
+            }
+        }
+    });
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -257,14 +508,21 @@ pub fn set_power_profile(runner: &dyn Runner, profile: PowerProfile) -> Result<S
         let _ = runner.call("cpupower", &["frequency-set", "-g", target_gov]);
     }
 
+    let thermal_notes = apply_thermal_tunables(profile);
+
     let vendor = cpu_vendor();
     let driver = cpufreq_driver();
     let epp_str = target_epp
         .map(|e| format!(", epp: {e}"))
         .unwrap_or_default();
+    let extra = if thermal_notes.is_empty() {
+        String::new()
+    } else {
+        format!(", {}", thermal_notes.join(", "))
+    };
     Ok(format!(
-        "CPU power profile set to {:?} [{vendor} / {driver}] (governor: {}{})",
-        profile, target_gov, epp_str
+        "CPU power profile set to {:?} [{vendor} / {driver}] (governor: {}{}{})",
+        profile, target_gov, epp_str, extra
     ))
 }
 
@@ -333,4 +591,27 @@ fs.file-max = 2097152
     let _ = fs::write("/proc/self/oom_score_adj", b"-1000");
 
     Ok("System hardening applied: memory & network sysctls optimized, fstrim enabled, OOM shield active.".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quiet_window_handles_overnight_and_daytime_ranges() {
+        // 22:00 -> 11:00 overnight quiet span
+        assert!(in_quiet_window(22, 22, 11));
+        assert!(in_quiet_window(23, 22, 11));
+        assert!(in_quiet_window(0, 22, 11));
+        assert!(in_quiet_window(10, 22, 11));
+        assert!(!in_quiet_window(11, 22, 11));
+        assert!(!in_quiet_window(15, 22, 11));
+        assert!(!in_quiet_window(21, 22, 11));
+
+        // Same-day window 01:00 -> 06:00
+        assert!(in_quiet_window(1, 1, 6));
+        assert!(in_quiet_window(5, 1, 6));
+        assert!(!in_quiet_window(6, 1, 6));
+        assert!(!in_quiet_window(23, 1, 6));
+    }
 }

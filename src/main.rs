@@ -101,6 +101,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(unix)]
     services::ssh_guard::spawn_ssh_guard();
 
+    #[cfg(unix)]
+    system::power::spawn_power_scheduler(
+        app_state.network.config_path.clone(),
+        app_state.samba.runner.clone(),
+    );
+
     // Adopt the compiled blocklist and, when the built-in filter is configured,
     // bring it up on `:53`. This is the steady-state resume path: the data file
     // already exists, so the filter is serving within one boot with no fetch.

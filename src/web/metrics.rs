@@ -94,6 +94,39 @@ pub async fn set_power_profile(
     }))
 }
 
+pub async fn get_power_schedule(
+    State(state): State<AppState>,
+) -> Result<Json<crate::system::power::PowerScheduleConfig>, ApiError> {
+    let path = state.network.config_path.clone();
+    let sched = tokio::task::spawn_blocking(move || crate::system::power::load_schedule(&path))
+        .await
+        .map_err(|err| ApiError::internal(format!("power schedule read failed: {err}")))?;
+    Ok(Json(sched))
+}
+
+pub async fn set_power_schedule(
+    State(state): State<AppState>,
+    Json(schedule): Json<crate::system::power::PowerScheduleConfig>,
+) -> Result<Json<crate::system::power::PowerScheduleConfig>, ApiError> {
+    let path = state.network.config_path.clone();
+    let runner = state.samba.runner.clone();
+    let saved = tokio::task::spawn_blocking(move || {
+        crate::system::power::save_schedule(&path, &schedule)?;
+        if schedule.enabled {
+            let _ = crate::system::power::apply_schedule_now(&path, runner.as_ref());
+        }
+        Ok::<_, ApiError>(schedule)
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("power schedule save failed: {err}")))??;
+    state.audit(
+        "system.power_schedule",
+        if saved.enabled { "enabled" } else { "disabled" },
+        &format!("{:02}:00-{:02}:00", saved.start_hour, saved.end_hour),
+    );
+    Ok(Json(saved))
+}
+
 pub async fn get_hardening_status(
     State(state): State<AppState>,
 ) -> Result<Json<crate::system::power::HardeningStatus>, ApiError> {

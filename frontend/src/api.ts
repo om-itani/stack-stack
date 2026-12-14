@@ -1932,10 +1932,19 @@ export interface HardeningStatus {
   oom_shield_active: boolean;
 }
 
+export interface PowerScheduleConfig {
+  enabled: boolean;
+  start_hour: number;
+  end_hour: number;
+}
+
 export const systemPowerApi = {
   getProfile: () => request<PowerProfileStatus>("/api/system/power-profile"),
   setProfile: (profile: "quiet" | "balanced" | "performance") =>
     jsonRequest<StorageResult>("/api/system/power-profile", "POST", { profile }),
+  getSchedule: () => request<PowerScheduleConfig>("/api/system/power-schedule"),
+  setSchedule: (schedule: PowerScheduleConfig) =>
+    jsonRequest<PowerScheduleConfig>("/api/system/power-schedule", "POST", schedule),
   getHardening: () => request<HardeningStatus>("/api/system/hardening"),
   applyHardening: () => jsonRequest<StorageResult>("/api/system/hardening", "POST", {}),
 };

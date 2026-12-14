@@ -313,6 +313,10 @@ pub fn router(state: AppState) -> Router {
             get(metrics::get_power_profile).post(metrics::set_power_profile),
         )
         .route(
+            "/api/system/power-schedule",
+            get(metrics::get_power_schedule).post(metrics::set_power_schedule),
+        )
+        .route(
             "/api/system/hardening",
             get(metrics::get_hardening_status).post(metrics::apply_hardening),
         )

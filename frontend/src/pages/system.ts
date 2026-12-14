@@ -11,7 +11,7 @@
  */
 
 import { containersApi, metricsApi, proxyApi, systemPowerApi } from "../api";
-import type { Container, HistoryRange, HistoryPoint, PowerProfileStatus, ProxyRoute } from "../api";
+import type { Container, HistoryRange, HistoryPoint, PowerProfileStatus, PowerScheduleConfig, ProxyRoute } from "../api";
 import { Sparkline } from "../spark";
 import type { Telemetry } from "../telemetry";
 import type { Disk, Network, Smart, Snapshot } from "../telemetry";
@@ -308,6 +308,65 @@ export function createSystemPage(telemetry: Telemetry): PageHandle {
 
   let currentPowerProfile: PowerProfile = "balanced";
   let lastPowerStatus: PowerProfileStatus | undefined;
+  let powerSchedule: PowerScheduleConfig = { enabled: true, start_hour: 22, end_hour: 11 };
+
+  function openPowerScheduleModal(host: HTMLElement): void {
+    const modal = openModal("Night quiet schedule", "max-w-sm");
+    let enabled = powerSchedule.enabled;
+    let startHour = powerSchedule.start_hour;
+    let endHour = powerSchedule.end_hour;
+
+    const enabledBox = document.createElement("input");
+    enabledBox.type = "checkbox";
+    enabledBox.checked = enabled;
+    enabledBox.className = "size-3.5 accent-sky-400";
+    enabledBox.addEventListener("change", () => { enabled = enabledBox.checked; });
+
+    const hourOptions: [string, string][] = Array.from({ length: 24 }, (_, h) => [
+      String(h),
+      `${String(h).padStart(2, "0")}:00`,
+    ]);
+    const errorEl = el("div", { class: "text-xs text-rose-400 min-h-4" });
+
+    modal.body.append(
+      el("p", {
+        class: "text-xs text-neutral-400 leading-relaxed",
+        text: "Automatically caps Turbo Boost, max CPU frequency, Intel RAPL watts, and PCIe ASPM overnight so fans stay quiet while services stay online.",
+      }),
+      el("label", { class: "flex items-center gap-2 text-xs text-neutral-200 cursor-pointer" }, [
+        enabledBox,
+        el("span", { text: "Enable automatic night quiet hours" }),
+      ]),
+      el("div", { class: "grid grid-cols-2 gap-3" }, [
+        field("Quiet from", select(String(startHour), hourOptions, (v) => { startHour = Number(v); })),
+        field("Resume at", select(String(endHour), hourOptions, (v) => { endHour = Number(v); })),
+      ]),
+      errorEl,
+      el("div", { class: "flex justify-end gap-2 pt-2 border-t border-[var(--line)]" }, [
+        btn("Cancel", () => modal.close()),
+        btn("Save schedule", async () => {
+          errorEl.textContent = "";
+          if (startHour === endHour) {
+            errorEl.textContent = "Start and end hours must differ.";
+            return;
+          }
+          try {
+            powerSchedule = await systemPowerApi.setSchedule({
+              enabled,
+              start_hour: startHour,
+              end_hour: endHour,
+            });
+            const status = await systemPowerApi.getProfile().catch(() => undefined);
+            if (status) currentPowerProfile = status.current_profile;
+            powerProfileControl(host, status);
+            modal.close();
+          } catch (err) {
+            errorEl.textContent = err instanceof Error ? err.message : String(err);
+          }
+        }, "primary"),
+      ]),
+    );
+  }
 
   function powerProfileControl(host: HTMLElement, status?: PowerProfileStatus): void {
     if (status) {
@@ -323,13 +382,13 @@ export function createSystemPage(telemetry: Telemetry): PageHandle {
     }
     for (const p of POWER_PROFILES) {
       const active = p.id === currentPowerProfile;
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.textContent = p.label;
-      btn.className = active
+      const btnEl = document.createElement("button");
+      btnEl.type = "button";
+      btnEl.textContent = p.label;
+      btnEl.className = active
         ? "rounded border border-sky-500/50 bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-400 font-medium"
         : "rounded border border-white/10 px-1.5 py-0.5 text-[10px] text-neutral-500 transition-colors duration-200 hover:text-neutral-200";
-      btn.addEventListener("click", async () => {
+      btnEl.addEventListener("click", async () => {
         if (p.id !== currentPowerProfile) {
           currentPowerProfile = p.id;
           powerProfileControl(host);
@@ -340,8 +399,19 @@ export function createSystemPage(telemetry: Telemetry): PageHandle {
           }
         }
       });
-      host.append(btn);
+      host.append(btnEl);
     }
+    const schedBtn = document.createElement("button");
+    schedBtn.type = "button";
+    const h0 = String(powerSchedule.start_hour).padStart(2, "0");
+    const h1 = String(powerSchedule.end_hour).padStart(2, "0");
+    schedBtn.textContent = powerSchedule.enabled ? `night ${h0}-${h1}` : "night off";
+    schedBtn.title = "Configure automatic night quiet schedule";
+    schedBtn.className = powerSchedule.enabled
+      ? "rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-300 font-mono transition-colors hover:border-emerald-400/60"
+      : "rounded border border-white/10 px-1.5 py-0.5 text-[10px] text-neutral-500 font-mono transition-colors hover:text-neutral-200";
+    schedBtn.addEventListener("click", () => openPowerScheduleModal(host));
+    host.append(schedBtn);
   }
 
   const netHistoryRx = new Sparkline(1440, { color: EMERALD });
@@ -746,13 +816,18 @@ export function createSystemPage(telemetry: Telemetry): PageHandle {
 
   const cpuPowerEl = ref<HTMLElement>("cpu-power");
   powerProfileControl(cpuPowerEl);
-  void systemPowerApi
-    .getProfile()
-    .then((status) => {
+  void Promise.all([
+    systemPowerApi.getProfile().catch(() => undefined),
+    systemPowerApi.getSchedule().catch(() => undefined),
+  ]).then(([status, sched]) => {
+    if (sched) {
+      powerSchedule = sched;
+    }
+    if (status) {
       currentPowerProfile = status.current_profile;
-      powerProfileControl(cpuPowerEl, status);
-    })
-    .catch(() => {});
+    }
+    powerProfileControl(cpuPowerEl, status);
+  });
 
   telemetry.onSnapshot(render);
   void telemetry.currentSnapshot().then((snapshot) => {
