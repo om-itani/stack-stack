@@ -75,18 +75,31 @@ export function createTerminalPage(hostname: () => string): PageHandle {
     ),
   ]);
 
+  const sizeBtn = btn("13px", () => {
+    const t = activeTab();
+    if (!t?.handle) return;
+    t.fontSize = 13;
+    t.handle.setFontSize(13);
+    renderTabs();
+  }, "ghost", true);
+  sizeBtn.title = "Reset font size (13px)";
+  sizeBtn.classList.add("font-mono", "tabular");
+
   const rightTools = el("div", { class: "flex items-center gap-1 shrink-0" }, [
     btn("A-", () => {
       const t = activeTab();
       if (!t?.handle) return;
       t.fontSize = Math.max(10, t.fontSize - 1);
       t.handle.setFontSize(t.fontSize);
+      renderTabs();
     }, "ghost", true),
+    sizeBtn,
     btn("A+", () => {
       const t = activeTab();
       if (!t?.handle) return;
-      t.fontSize = Math.min(20, t.fontSize + 1);
+      t.fontSize = Math.min(24, t.fontSize + 1);
       t.handle.setFontSize(t.fontSize);
+      renderTabs();
     }, "ghost", true),
     btn("Clear", () => activeTab()?.handle?.clear(), "ghost", true),
     btn("Reconnect", () => activeTab()?.handle?.reconnect(), "ghost", true),
@@ -154,6 +167,7 @@ export function createTerminalPage(hostname: () => string): PageHandle {
 
     const cur = activeTab();
     if (cur) {
+      sizeBtn.textContent = `${cur.fontSize}px`;
       const tone =
         cur.status === "connected"
           ? "ok"

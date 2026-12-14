@@ -16,6 +16,15 @@ import { openFloatingWindow } from "./windows";
 export type TerminalMode = "exec" | "logs";
 export type SessionState = "connecting" | "connected" | "closed" | "error";
 
+const DEFAULT_FONT_SIZE = 13;
+const MIN_FONT_SIZE = 10;
+const MAX_FONT_SIZE = 24;
+// OffscreenCanvas `ctx.font` (used by xterm CharSizeService to measure row height
+// and cell width) rejects CSS `var(--...)` custom properties and falls back to
+// 10px sans-serif while DOM rows render IBM Plex Mono at fontSize — causing
+// overlapped/clipped lines when zoomed. Keep this concrete and synced with `--mono-font`.
+const TERMINAL_FONT_FAMILY = '"IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+
 const THEME = {
   background: "#12151a",
   foreground: "#eaecef",
@@ -44,11 +53,17 @@ export function mountTerminalSession(
   mount: HTMLElement,
   opts: MountTerminalOptions,
 ): TerminalSessionHandle {
+  const fontInitiallyLoaded =
+    typeof document !== "undefined" && document.fonts
+      ? document.fonts.check(`${opts.fontSize ?? DEFAULT_FONT_SIZE}px "IBM Plex Mono"`)
+      : true;
+
   const term = new Terminal({
     convertEol: true,
     cursorBlink: opts.mode === "exec",
-    fontSize: opts.fontSize ?? 13,
-    fontFamily: "var(--mono-font), ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+    fontSize: opts.fontSize ?? DEFAULT_FONT_SIZE,
+    lineHeight: 1.2,
+    fontFamily: TERMINAL_FONT_FAMILY,
     theme: THEME,
     scrollback: 8000,
   });
@@ -142,6 +157,16 @@ export function mountTerminalSession(
   connect();
   scheduleFit();
 
+  if (!fontInitiallyLoaded && document.fonts?.ready) {
+    void document.fonts.ready.then(() => {
+      if (disposed) return;
+      const cur = term.options.fontSize ?? DEFAULT_FONT_SIZE;
+      term.options.fontSize = cur === DEFAULT_FONT_SIZE ? DEFAULT_FONT_SIZE + 1 : DEFAULT_FONT_SIZE;
+      term.options.fontSize = cur;
+      scheduleFit();
+    });
+  }
+
   return {
     fit: doFit,
     focus: () => term.focus(),
@@ -151,8 +176,10 @@ export function mountTerminalSession(
       connect();
     },
     setFontSize: (size: number) => {
-      term.options.fontSize = Math.max(10, Math.min(20, size));
+      const next = Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, Math.round(size)));
+      term.options.fontSize = next;
       doFit();
+      term.refresh(0, Math.max(0, term.rows - 1));
     },
     sendCommand: (cmd: string) => {
       if (opts.mode === "exec") {
@@ -200,16 +227,27 @@ function openFloatingSession(
   clearBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
   clearBtn.addEventListener("click", () => session?.clear());
 
+  const resetSizeBtn = document.createElement("button");
+  resetSizeBtn.type = "button";
+  resetSizeBtn.className = "btn btn-ghost btn-sm font-mono text-[11px] tabular";
+  resetSizeBtn.textContent = `${fontSize}px`;
+  resetSizeBtn.title = "Reset font size (13px)";
+  resetSizeBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+
+  const applyFont = (next: number): void => {
+    fontSize = Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, next));
+    resetSizeBtn.textContent = `${fontSize}px`;
+    session?.setFontSize(fontSize);
+  };
+  resetSizeBtn.addEventListener("click", () => applyFont(DEFAULT_FONT_SIZE));
+
   const smallerBtn = document.createElement("button");
   smallerBtn.type = "button";
   smallerBtn.className = "btn btn-ghost btn-sm";
   smallerBtn.textContent = "A-";
   smallerBtn.title = "Smaller font";
   smallerBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
-  smallerBtn.addEventListener("click", () => {
-    fontSize = Math.max(10, fontSize - 1);
-    session?.setFontSize(fontSize);
-  });
+  smallerBtn.addEventListener("click", () => applyFont(fontSize - 1));
 
   const largerBtn = document.createElement("button");
   largerBtn.type = "button";
@@ -217,10 +255,7 @@ function openFloatingSession(
   largerBtn.textContent = "A+";
   largerBtn.title = "Larger font";
   largerBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
-  largerBtn.addEventListener("click", () => {
-    fontSize = Math.min(20, fontSize + 1);
-    session?.setFontSize(fontSize);
-  });
+  largerBtn.addEventListener("click", () => applyFont(fontSize + 1));
 
   const reconnectBtn = document.createElement("button");
   reconnectBtn.type = "button";
@@ -234,7 +269,7 @@ function openFloatingSession(
     subtitle,
     width: 820,
     height: 500,
-    headerActions: [statusPill, clearBtn, smallerBtn, largerBtn, reconnectBtn],
+    headerActions: [statusPill, clearBtn, smallerBtn, resetSizeBtn, largerBtn, reconnectBtn],
     onResize: () => session?.fit(),
     onClose: () => {
       session?.dispose();
