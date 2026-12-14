@@ -226,38 +226,37 @@ pub fn spawn_power_scheduler(config_path: PathBuf, runner: Arc<dyn Runner>) {
         loop {
             ticker.tick().await;
             let cfg_path = config_path.clone();
-            let r = Arc::clone(&runner);
             let outcome = tokio::task::spawn_blocking(move || {
                 let schedule = load_schedule(&cfg_path);
                 if !schedule.enabled {
-                    return Ok::<_, ()>(None);
+                    return None;
                 }
                 let hour = crate::networking::blocklists::local_hour().clamp(0, 23) as u8;
-                let quiet = in_quiet_window(hour, schedule.start_hour, schedule.end_hour);
-                Ok(Some((quiet, cfg_path, r)))
+                Some(in_quiet_window(hour, schedule.start_hour, schedule.end_hour))
             })
             .await;
 
-            if let Ok(Ok(Some((quiet, cfg_path, r)))) = outcome
-                && last_quiet != Some(quiet)
-            {
-                let target = if quiet {
-                    PowerProfile::Quiet
-                } else {
-                    PowerProfile::Balanced
-                };
-                let applied = tokio::task::spawn_blocking(move || {
-                    let res = set_power_profile(r.as_ref(), target);
-                    let _ = cfg_path;
-                    res
-                })
-                .await;
-                if let Ok(Ok(msg)) = applied {
-                    tracing::info!(quiet, detail = %msg, "applied scheduled power profile");
-                    last_quiet = Some(quiet);
+            match outcome {
+                Ok(Some(quiet)) if last_quiet != Some(quiet) => {
+                    let target = if quiet {
+                        PowerProfile::Quiet
+                    } else {
+                        PowerProfile::Balanced
+                    };
+                    let r = Arc::clone(&runner);
+                    let applied = tokio::task::spawn_blocking(move || {
+                        set_power_profile(r.as_ref(), target)
+                    })
+                    .await;
+                    if let Ok(Ok(msg)) = applied {
+                        tracing::info!(quiet, detail = %msg, "applied scheduled power profile");
+                        last_quiet = Some(quiet);
+                    }
                 }
-            } else if let Ok(Ok(None)) = outcome {
-                last_quiet = None;
+                Ok(None) => {
+                    last_quiet = None;
+                }
+                _ => {}
             }
         }
     });
