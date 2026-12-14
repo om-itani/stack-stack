@@ -517,13 +517,12 @@ fn apply_unbound(
                 effective.dns.blocklist_file = None;
             } else if paths.unbound.starts_with("/etc/unbound") {
                 // Debian's AppArmor profile (usr.sbin.unbound) only permits reads
-                // under /etc/unbound/**, so mirror the compiled include there.
+                // under /etc/unbound/**, so stream-mirror the compiled include there.
                 let mirror = std::path::Path::new("/etc/unbound/stack-stack-blocklist.inc");
-                let bytes = std::fs::read(src_path)
-                    .map_err(|err| format!("cannot read {src}: {err}"))?;
-                crate::networking::store::write_atomic_mode(mirror, &bytes, Some(0o644))
+                crate::networking::store::copy_atomic_mode(src_path, mirror, Some(0o644))
                     .map_err(|err| format!("cannot write {}: {err}", mirror.display()))?;
                 effective.dns.blocklist_file = Some(mirror.to_string_lossy().into_owned());
+                crate::networking::blocklists::trim_heap();
             }
         }
 

@@ -70,6 +70,24 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// from the moment it exists. Use this for a private key so there is never a
 /// window where it is world-readable.
 pub fn write_atomic_mode(path: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::Result<()> {
+    write_atomic_with(path, mode, |writer| writer.write_all(bytes))
+}
+
+/// Stream from `src` to `dst` via a buffered atomic temp-file write so large
+/// generated includes never need to be loaded whole into RAM.
+pub fn copy_atomic_mode(src: &Path, dst: &Path, mode: Option<u32>) -> std::io::Result<()> {
+    let mut reader = std::io::BufReader::with_capacity(64 * 1024, std::fs::File::open(src)?);
+    write_atomic_with(dst, mode, |writer| {
+        std::io::copy(&mut reader, writer)?;
+        Ok(())
+    })
+}
+
+/// Atomically create and populate a target file through a buffered writer.
+pub fn write_atomic_with<F>(path: &Path, mode: Option<u32>, write_fn: F) -> std::io::Result<()>
+where
+    F: FnOnce(&mut std::io::BufWriter<std::fs::File>) -> std::io::Result<()>,
+{
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -103,8 +121,12 @@ pub fn write_atomic_mode(path: &Path, bytes: &[u8], mode: Option<u32>) -> std::i
         }
         #[cfg(not(unix))]
         let _ = mode;
-        let mut file = options.open(&tmp)?;
-        file.write_all(bytes)?;
+        let file = options.open(&tmp)?;
+        let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
+        write_fn(&mut writer)?;
+        let file = writer
+            .into_inner()
+            .map_err(std::io::IntoInnerError::into_error)?;
         file.sync_all()
     })();
     if let Err(err) = result {

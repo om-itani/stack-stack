@@ -14,7 +14,9 @@
 //! `/etc/stack-stack` writable; `render` pulls it in with `include:`.
 
 use std::collections::BTreeSet;
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -109,6 +111,20 @@ impl BlocklistStats {
     }
 }
 
+/// Cap parallel downloads to 4 worker threads so network I/O overlaps without
+/// pinning a dozen per-thread glibc arenas or peak download buffers in RAM.
+const FETCH_WORKERS: usize = 4;
+
+/// Return freed per-thread glibc arena pages back to the OS after heavy
+/// batch allocations (no-op on non-glibc targets).
+pub(crate) fn trim_heap() {
+    #[cfg(all(unix, target_env = "gnu"))]
+    // SAFETY: `libc::malloc_trim(0)` is safe to invoke on Linux/glibc at any time.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 /// Fetch every enabled subscription, compile the result and reload unbound.
 ///
 /// `config` is mutated so `dns.blocklist_file` points at the generated include;
@@ -119,81 +135,92 @@ pub fn update(
     runner: &dyn Runner,
 ) -> Result<BlocklistStats, ApiError> {
     let now = now_secs();
+    let total_sources = config.dns.blocklists.len();
     let mut fetched: BTreeSet<String> = BTreeSet::new();
+    let mut stats_slots: Vec<Option<SourceStats>> = vec![None; total_sources];
 
-    // Fetch and parse enabled sources concurrently so large lists (e.g. HaGeZi TIF)
-    // do not stack sequentially and hit request timeouts.
-    let results: Vec<(SourceStats, BTreeSet<String>)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = config
-            .dns
-            .blocklists
-            .iter()
-            .map(|source| {
+    if total_sources > 0 {
+        let next_idx = AtomicUsize::new(0);
+        let worker_count = total_sources.min(FETCH_WORKERS);
+        let (tx, rx) = std::sync::mpsc::channel::<(usize, SourceStats, BTreeSet<String>)>();
+
+        std::thread::scope(|scope| {
+            for _ in 0..worker_count {
+                let tx = tx.clone();
+                let next_idx = &next_idx;
+                let blocklists = &config.dns.blocklists;
                 scope.spawn(move || {
-                    let mut stat = SourceStats {
-                        name: source.name.clone(),
-                        url: source.url.clone(),
-                        enabled: source.enabled,
-                        builtin: source.builtin,
-                        status: "skipped".to_string(),
-                        ..Default::default()
-                    };
-                    let mut domains = BTreeSet::new();
+                    loop {
+                        let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                        if idx >= blocklists.len() {
+                            break;
+                        }
+                        let source = &blocklists[idx];
+                        let mut stat = SourceStats {
+                            name: source.name.clone(),
+                            url: source.url.clone(),
+                            enabled: source.enabled,
+                            builtin: source.builtin,
+                            status: "skipped".to_string(),
+                            ..Default::default()
+                        };
+                        let mut domains = BTreeSet::new();
 
-                    if !source.enabled {
-                        return (stat, domains);
-                    }
-                    if let Err(err) = validate_url(&source.url) {
-                        stat.status = "failed".to_string();
-                        stat.error = Some(err);
-                        return (stat, domains);
-                    }
-
-                    match fetch(runner, &source.url) {
-                        Ok(body) => {
-                            parse_domains(&body, &mut domains);
-                            stat.domains = domains.len();
-                            if domains.is_empty() {
-                                stat.status = "warning".to_string();
-                                stat.error = Some("0 domains parsed from source".to_string());
+                        if source.enabled {
+                            if let Err(err) = validate_url(&source.url) {
+                                stat.status = "failed".to_string();
+                                stat.error = Some(err);
                             } else {
-                                stat.status = "ok".to_string();
+                                match fetch(runner, &source.url) {
+                                    Ok(body) => {
+                                        parse_domains(&body, &mut domains);
+                                        drop(body);
+                                        stat.domains = domains.len();
+                                        if domains.is_empty() {
+                                            stat.status = "warning".to_string();
+                                            stat.error =
+                                                Some("0 domains parsed from source".to_string());
+                                        } else {
+                                            stat.status = "ok".to_string();
+                                        }
+                                        stat.fetched_at = Some(now);
+                                    }
+                                    Err(err) => {
+                                        stat.status = "failed".to_string();
+                                        stat.error = Some(err);
+                                    }
+                                }
                             }
-                            stat.fetched_at = Some(now);
                         }
-                        Err(err) => {
-                            stat.status = "failed".to_string();
-                            stat.error = Some(err);
+
+                        if tx.send((idx, stat, domains)).is_err() {
+                            break;
                         }
                     }
+                });
+            }
+            drop(tx);
 
-                    (stat, domains)
-                })
-            })
-            .collect();
-
-        handles
-            .into_iter()
-            .map(|handle| handle.join().expect("blocklist fetch thread panicked"))
-            .collect()
-    });
-
-    let mut sources: Vec<SourceStats> = Vec::with_capacity(results.len());
-    for (stat, domains) in results {
-        fetched.extend(domains);
-        sources.push(stat);
+            // Fold each source's BTreeSet into `fetched` immediately as it arrives
+            // so we never keep all raw source trees alive simultaneously.
+            for (idx, stat, domains) in rx {
+                fetched.extend(domains);
+                stats_slots[idx] = Some(stat);
+            }
+        });
     }
 
-    let compiled = compile(&config.dns.allowlist, &config.dns.blocked_domains, &fetched);
+    let sources: Vec<SourceStats> = stats_slots.into_iter().flatten().collect();
+    let compiled = compile_owned(&config.dns.allowlist, &config.dns.blocked_domains, fetched);
+    let compiled_len = compiled.len();
 
-    // Write the include even when empty: an empty (header-only) file is what
-    // makes the previous blocklist disappear on the reload.
+    // Stream directly to the temp file instead of allocating one giant ~71 MiB String.
     let include = compiled_path(config_path);
-    let rendered = render_local_zones(&compiled);
-    store::write_atomic(&include, rendered.as_bytes())
+    store::write_atomic_with(&include, None, |writer| write_local_zones(&compiled, writer))
         .map_err(|err| ApiError::internal(format!("cannot write {}: {err}", include.display())))?;
+    drop(compiled);
 
-    config.dns.blocklist_file = if compiled.is_empty() {
+    config.dns.blocklist_file = if compiled_len == 0 {
         None
     } else {
         Some(include.to_string_lossy().into_owned())
@@ -201,7 +228,7 @@ pub fn update(
 
     let stats = BlocklistStats {
         updated_at: Some(now),
-        total: compiled.len(),
+        total: compiled_len,
         sources,
     };
     stats.save(config_path)?;
@@ -212,6 +239,7 @@ pub fn update(
     {
         tracing::warn!(%err, "blocklist written but unbound did not reload");
     }
+    trim_heap();
     Ok(stats)
 }
 
@@ -264,40 +292,72 @@ fn fetch(runner: &dyn Runner, url: &str) -> Result<String, String> {
 /// Domains that should end up in the compiled set: everything fetched, plus the
 /// hand-managed entries, minus the allowlist.
 pub fn compile(allowlist: &[String], manual: &[String], fetched: &BTreeSet<String>) -> Vec<String> {
-    let mut all: BTreeSet<String> = fetched.clone();
+    compile_owned(allowlist, manual, fetched.clone())
+}
+
+/// Owned variant of [`compile`] so batch callers avoid duplicating 1M+ strings.
+pub fn compile_owned(
+    allowlist: &[String],
+    manual: &[String],
+    mut all: BTreeSet<String>,
+) -> Vec<String> {
     for entry in manual {
         if let Some(domain) = normalize_domain(entry) {
             all.insert(domain);
         }
     }
+    let normalized_allow = normalize_allowlist(allowlist);
     all.into_iter()
-        .filter(|domain| !is_allowed(domain, allowlist))
+        .filter(|domain| !matches_allowlist(domain, &normalized_allow))
         .take(MAX_DOMAINS)
         .collect()
 }
 
+fn normalize_allowlist(allowlist: &[String]) -> Vec<(String, String)> {
+    allowlist
+        .iter()
+        .filter_map(|entry| {
+            let allowed = entry.trim().trim_end_matches('.').to_ascii_lowercase();
+            if allowed.is_empty() {
+                None
+            } else {
+                let suffix = format!(".{allowed}");
+                Some((allowed, suffix))
+            }
+        })
+        .collect()
+}
+
+fn matches_allowlist(domain: &str, allowlist: &[(String, String)]) -> bool {
+    allowlist
+        .iter()
+        .any(|(allowed, suffix)| domain == allowed || domain.ends_with(suffix))
+}
+
 /// True when `domain` is on the allowlist, directly or via a parent entry.
 pub fn is_allowed(domain: &str, allowlist: &[String]) -> bool {
-    allowlist.iter().any(|entry| {
-        let allowed = entry.trim().trim_end_matches('.').to_ascii_lowercase();
-        if allowed.is_empty() {
-            return false;
-        }
-        domain == allowed || domain.ends_with(&format!(".{allowed}"))
-    })
+    let normalized = normalize_allowlist(allowlist);
+    matches_allowlist(domain, &normalized)
+}
+
+/// Stream the unbound `always_nxdomain` local-zone file to `writer`.
+pub fn write_local_zones<W: Write>(domains: &[String], writer: &mut W) -> std::io::Result<()> {
+    writer.write_all(b"# Generated by stack-stack from the configured blocklists.\n")?;
+    writer.write_all(b"# Manual edits are overwritten on the next refresh.\n")?;
+    for domain in domains {
+        writer.write_all(b"local-zone: \"")?;
+        writer.write_all(domain.as_bytes())?;
+        writer.write_all(b".\" always_nxdomain\n")?;
+    }
+    Ok(())
 }
 
 /// The unbound include: one `always_nxdomain` local zone per domain.
 pub fn render_local_zones(domains: &[String]) -> String {
-    let mut out = String::with_capacity(domains.len() * 48 + 128);
-    out.push_str("# Generated by stack-stack from the configured blocklists.\n");
-    out.push_str("# Manual edits are overwritten on the next refresh.\n");
-    for domain in domains {
-        out.push_str("local-zone: \"");
-        out.push_str(domain);
-        out.push_str(".\" always_nxdomain\n");
-    }
-    out
+    let mut out = Vec::with_capacity(domains.len() * 48 + 128);
+    let _ = write_local_zones(domains, &mut out);
+    // SAFETY: `domains` only contain validated ASCII host labels plus constant ASCII framing.
+    String::from_utf8(out).unwrap_or_default()
 }
 
 /// `true` when `domain` is in the compiled include.
@@ -309,9 +369,22 @@ pub fn is_blocked(config_path: &Path, allowlist: &[String], domain: &str) -> boo
         return false;
     }
     let needle = format!("\"{domain}.\"");
-    std::fs::read_to_string(compiled_path(config_path))
-        .map(|body| body.lines().any(|line| line.contains(&needle)))
-        .unwrap_or(false)
+    let Ok(file) = std::fs::File::open(compiled_path(config_path)) else {
+        return false;
+    };
+    let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
+    let mut line = String::with_capacity(128);
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => return false,
+            Ok(_) => {
+                if line.contains(&needle) {
+                    return true;
+                }
+            }
+        }
+    }
 }
 
 /// Pull blocking domains out of a hosts file, a plain domain list, or Adblock syntax.
@@ -348,20 +421,17 @@ pub fn parse_domains(text: &str, out: &mut BTreeSet<String>) {
         };
 
         // Hosts format is `<address> <name> [name…]`; a plain list is just the
-        // name on its own line.
-        let candidates: Vec<&str> = if looks_like_address(first) {
-            fields.collect()
+        // name on its own line. Iterate without allocating per-line Vecs.
+        if looks_like_address(first) {
+            for candidate in fields {
+                let candidate = candidate.trim_end_matches('^').trim_end_matches('/');
+                if let Some(domain) = normalize_domain(candidate) {
+                    out.insert(domain);
+                }
+            }
         } else {
             let token = first.split('$').next().unwrap_or(first);
-            let token = token
-                .split('^')
-                .next()
-                .unwrap_or(token)
-                .trim_end_matches('/');
-            vec![token]
-        };
-        for candidate in candidates {
-            let candidate = candidate.trim_end_matches('^').trim_end_matches('/');
+            let candidate = token.split('^').next().unwrap_or(token).trim_end_matches('/');
             if let Some(domain) = normalize_domain(candidate) {
                 out.insert(domain);
             }
@@ -375,11 +445,19 @@ fn looks_like_address(token: &str) -> bool {
     if token.contains(':') {
         return true;
     }
-    let parts: Vec<&str> = token.split('.').collect();
-    parts.len() == 4
-        && parts.iter().all(|part| {
-            !part.is_empty() && part.len() <= 3 && part.chars().all(|c| c.is_ascii_digit())
-        })
+    let mut parts = token.split('.');
+    let mut count = 0usize;
+    for part in &mut parts {
+        count += 1;
+        if count > 4
+            || part.is_empty()
+            || part.len() > 3
+            || !part.bytes().all(|b| b.is_ascii_digit())
+        {
+            return false;
+        }
+    }
+    count == 4
 }
 
 /// Parse one custom DNS block rule line (`domain`, `0.0.0.0 domain`, `||domain^`,
