@@ -129,52 +129,59 @@ pub struct PingReport {
 pub async fn ping(State(state): State<AppState>, headers: HeaderMap) -> Json<PingReport> {
     let cookie = headers.get(header::COOKIE).cloned();
     let router = crate::web::router(state.clone());
-    let mut results = Vec::with_capacity(GET_ROUTES.len());
 
-    for path in GET_ROUTES {
-        let started = Instant::now();
-        let mut builder = Request::builder().method("GET").uri(*path);
-        if let Some(cookie) = &cookie {
-            builder = builder.header(header::COOKIE, cookie);
-        }
-        let request = match builder.body(Body::empty()) {
-            Ok(request) => request,
-            Err(err) => {
-                results.push(PingResult {
+    // Probe every route concurrently. Serially, 30 routes at an 8 s deadline can
+    // outlast the 30 s request budget and the endpoint would 504 itself; run in
+    // parallel, the whole sweep is bounded by one timeout.
+    let probes = GET_ROUTES.iter().map(|path| {
+        let router = router.clone();
+        let cookie = cookie.clone();
+        async move {
+            let path = *path;
+            let started = Instant::now();
+            let mut builder = Request::builder().method("GET").uri(path);
+            if let Some(cookie) = &cookie {
+                builder = builder.header(header::COOKIE, cookie);
+            }
+            let request = match builder.body(Body::empty()) {
+                Ok(request) => request,
+                Err(err) => {
+                    return PingResult {
+                        method: "GET",
+                        path,
+                        status: 0,
+                        ok: false,
+                        ms: 0,
+                        error: Some(err.to_string()),
+                    };
+                }
+            };
+
+            match tokio::time::timeout(PING_TIMEOUT, router.oneshot(request)).await {
+                Ok(Ok(response)) => {
+                    let status = response.status();
+                    PingResult {
+                        method: "GET",
+                        path,
+                        status: status.as_u16(),
+                        ok: status.is_success(),
+                        ms: started.elapsed().as_millis() as u64,
+                        error: None,
+                    }
+                }
+                Ok(Err(err)) => match err {},
+                Err(_) => PingResult {
                     method: "GET",
                     path,
                     status: 0,
                     ok: false,
-                    ms: 0,
-                    error: Some(err.to_string()),
-                });
-                continue;
-            }
-        };
-
-        match tokio::time::timeout(PING_TIMEOUT, router.clone().oneshot(request)).await {
-            Ok(Ok(response)) => {
-                let status = response.status();
-                results.push(PingResult {
-                    method: "GET",
-                    path,
-                    status: status.as_u16(),
-                    ok: status.is_success(),
                     ms: started.elapsed().as_millis() as u64,
-                    error: None,
-                });
+                    error: Some("timed out".to_string()),
+                },
             }
-            Ok(Err(err)) => match err {},
-            Err(_) => results.push(PingResult {
-                method: "GET",
-                path,
-                status: 0,
-                ok: false,
-                ms: started.elapsed().as_millis() as u64,
-                error: Some("timed out".to_string()),
-            }),
         }
-    }
+    });
+    let results: Vec<PingResult> = futures_util::future::join_all(probes).await;
 
     let ok_count = results.iter().filter(|result| result.ok).count();
     let fail_count = results.len() - ok_count;
