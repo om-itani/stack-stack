@@ -39,9 +39,15 @@ pub async fn export(State(state): State<AppState>) -> Result<Response, ApiError>
     .await
     .map_err(|err| ApiError::internal(format!("backup task panicked: {err}")))??;
 
-    let bytes = fs::read(&temp_archive)
-        .map_err(|err| ApiError::internal(format!("failed to read backup archive: {err}")))?;
-    let _ = fs::remove_file(&temp_archive);
+    let archive_for_read = temp_archive.clone();
+    let bytes = tokio::task::spawn_blocking(move || {
+        let read = fs::read(&archive_for_read);
+        let _ = fs::remove_file(&archive_for_read);
+        read
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("backup read task failed: {err}")))?
+    .map_err(|err| ApiError::internal(format!("failed to read backup archive: {err}")))?;
 
     state.audit("system.backup", "export", &filename);
 
@@ -73,11 +79,18 @@ pub async fn import(
         return Err(ApiError::bad_request("uploaded backup file is empty"));
     }
 
-    let temp_archive =
-        std::env::temp_dir().join(format!("ss-import-{}.tar.gz", std::process::id()));
-    fs::write(&temp_archive, &body).map_err(|err| {
-        ApiError::internal(format!("failed to write temporary upload file: {err}"))
-    })?;
+    let temp_archive = std::env::temp_dir().join(format!(
+        "ss-import-{}-{}.tar.gz",
+        std::process::id(),
+        crate::rand::random_hex(6)
+    ));
+    let archive_for_write = temp_archive.clone();
+    tokio::task::spawn_blocking(move || fs::write(&archive_for_write, &body))
+        .await
+        .map_err(|err| ApiError::internal(format!("backup write task failed: {err}")))?
+        .map_err(|err| {
+            ApiError::internal(format!("failed to write temporary upload file: {err}"))
+        })?;
 
     let config_path = PathBuf::from(&state.config.auth_path);
     let config_dir = config_path

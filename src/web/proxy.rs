@@ -180,10 +180,10 @@ pub async fn enable(
         }
         tls::ensure_admin_cert(&state)?;
         tls::refresh(&state)?;
-        persist_enabled(&state, true)?;
+        persist_enabled(&state, true).await?;
         state.tls.supervisor.start(state.clone()).await?;
     } else {
-        persist_enabled(&state, false)?;
+        persist_enabled(&state, false).await?;
         state.tls.supervisor.stop().await;
     }
     Ok(Json(collect(&state).await?).into_response())
@@ -505,23 +505,29 @@ fn front_door_address(network: &crate::networking::model::NetworkConfig) -> Stri
 }
 
 /// Write `tls_enabled` back to the config file so the choice survives a restart.
-fn persist_enabled(state: &AppState, enabled: bool) -> Result<(), ApiError> {
+async fn persist_enabled(state: &AppState, enabled: bool) -> Result<(), ApiError> {
     let path = std::env::var("STACK_STACK_CONFIG")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(crate::config::DEFAULT_CONFIG_PATH));
-    let mut config = match std::fs::read_to_string(&path) {
-        Ok(raw) => serde_json::from_str::<crate::config::Config>(&raw).unwrap_or_default(),
-        Err(_) => crate::config::Config::default(),
-    };
-    config.tls_enabled = enabled;
-    let mut body = serde_json::to_vec_pretty(&config)
-        .map_err(|err| ApiError::internal(format!("cannot serialise config: {err}")))?;
-    body.push(b'\n');
-    store::write_atomic(&path, &body)
-        .map_err(|err| ApiError::internal(format!("cannot write {}: {err}", path.display())))?;
-    tracing::info!(enabled, path = %path.display(), "front door toggled");
+    // One small file, but it is still blocking I/O — keep it off the runtime.
+    let written = tokio::task::spawn_blocking(move || -> Result<(), ApiError> {
+        let mut config = match std::fs::read_to_string(&path) {
+            Ok(raw) => serde_json::from_str::<crate::config::Config>(&raw).unwrap_or_default(),
+            Err(_) => crate::config::Config::default(),
+        };
+        config.tls_enabled = enabled;
+        let mut body = serde_json::to_vec_pretty(&config)
+            .map_err(|err| ApiError::internal(format!("cannot serialise config: {err}")))?;
+        body.push(b'\n');
+        store::write_atomic(&path, &body)
+            .map_err(|err| ApiError::internal(format!("cannot write {}: {err}", path.display())))?;
+        tracing::info!(enabled, path = %path.display(), "front door toggled");
+        Ok(())
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("config write task failed: {err}")))??;
     let _ = state;
-    Ok(())
+    Ok(written)
 }
 
 fn ok_step(subsystem: &str, detail: impl Into<String>) -> StepResult {

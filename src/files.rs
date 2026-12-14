@@ -932,7 +932,7 @@ pub fn finish_upload(dest_dir: &Path, name: &str, part_path: &Path) -> Result<St
                 final_path.display()
             )))
         }
-        Err(err) => {
+        Err(_) => {
             // Cross-device link or an unsupported filesystem: fall back to a
             // rename, which is atomic but replaces. The `.part` lives in the
             // same directory, so cross-device should not happen in practice.
@@ -947,7 +947,6 @@ pub fn finish_upload(dest_dir: &Path, name: &str, part_path: &Path) -> Result<St
                 let _ = std::fs::remove_file(part_path);
                 ApiError::internal(format!("cannot finish upload: {err}"))
             })?;
-            let _ = err;
             Ok(final_path.to_string_lossy().to_string())
         }
     }
