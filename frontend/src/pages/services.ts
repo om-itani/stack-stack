@@ -182,7 +182,7 @@ export function createServicesPage(): PageHandle {
               detail: { unit: unit.name },
             }),
           );
-          location.hash = "#logs";
+          location.hash = "#/logs";
         }, "ghost", true),
       );
 
@@ -282,8 +282,6 @@ export function createServicesPage(): PageHandle {
       tableContainer.replaceChildren(emptyNote(errorText(err)));
     }
   }
-
-  void load();
 
   return { root, onShow: () => void load() };
 }

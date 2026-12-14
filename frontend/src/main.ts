@@ -35,7 +35,7 @@ import { createBell } from "./notifications";
 import type { Bell } from "./notifications";
 import { Telemetry, fetchVersion } from "./telemetry";
 import type { LinkState, Snapshot } from "./telemetry";
-import { button, el, field, must, textInput, uptime } from "./ui";
+import { brandMark, button, el, field, must, textInput, uptime } from "./ui";
 
 interface PageHandle {
   root: HTMLElement;
@@ -59,6 +59,7 @@ const app = must<HTMLElement>("#app");
 let telemetry: Telemetry | null = null;
 let bell: Bell | null = null;
 let activity: Activity | null = null;
+let clockTimer: number | null = null;
 let shellStarted = false;
 
 // ---------------------------------------------------------------------------
@@ -106,6 +107,7 @@ function gateCard(title: string, subtitle: string): {
   const rail = el("div", { class: "gate-rail" });
   const head = el("div", { class: "gate-head" }, [
     el("div", { class: "gate-mark" }, [
+      el("span", { class: "flex items-center justify-center", html: brandMark(20) }),
       el("span", { class: "gate-wordmark", text: "stack-stack" }),
     ]),
   ]);
@@ -254,7 +256,7 @@ function startShell(): void {
 <div class="flex h-screen bg-neutral-950">
   <aside data-ref="sidebar" class="flex w-56 shrink-0 flex-col border-r border-neutral-800 bg-neutral-900 transition-[width] duration-200 ease-out">
     <div data-ref="sidehead" class="flex h-[42px] items-center gap-2 border-b border-neutral-800 px-3">
-      <span data-ref="brand" class="min-w-0 flex-1 truncate text-[11px] font-semibold uppercase tracking-[0.18em] text-neutral-100">stack<span class="text-emerald-400">·</span>stack</span>
+      <span data-ref="brand" class="flex min-w-0 flex-1 items-center gap-2 truncate text-[11px] font-semibold uppercase tracking-[0.18em] text-neutral-100">${brandMark(17)}<span class="truncate">stack<span class="text-emerald-400">·</span>stack</span></span>
       <button data-ref="collapse" type="button" class="side-toggle" title="Collapse sidebar" aria-label="Collapse sidebar">
         <svg data-ref="collapse-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="size-4"><path d="m15 18-6-6 6-6"/></svg>
       </button>
@@ -311,7 +313,10 @@ function startShell(): void {
     });
   };
   tickClock();
-  window.setInterval(tickClock, 1000);
+  if (clockTimer !== null) {
+    window.clearInterval(clockTimer);
+  }
+  clockTimer = window.setInterval(tickClock, 1000);
 
   activity = createActivity();
   actionsEl.insertBefore(activity.root, logoutEl);
@@ -474,12 +479,13 @@ function startShell(): void {
     // 4. Update sidebar navigation state
     for (const [navId, navButton] of navButtons.entries()) {
       const isActive = navId === resolved;
-      navButton.className = `${isActive ? NAV_ACTIVE : NAV_IDLE}${collapsed ? "justify-center px-0" : ""}`;
+      navButton.className = `${isActive ? NAV_ACTIVE : NAV_IDLE}${collapsed ? " justify-center px-0" : ""}`;
     }
     // The page names itself in its own header; the top bar only carries the
     // machine identity. Showing the page name in both places read as a bug.
     const activeDef = pages.find((page) => page.id === resolved);
-    document.title = activeDef ? `${activeDef.label} · stack-stack` : "stack-stack";
+    const hostSuffix = hostName ? ` · ${hostName}` : "";
+    document.title = activeDef ? `${activeDef.label}${hostSuffix} · stack-stack` : "stack-stack";
 
     const target = `#/${resolved}`;
     if (updateHash && location.hash !== target) {
@@ -504,8 +510,13 @@ function startShell(): void {
   });
 
   // Header telemetry
+  let hostName = "";
   function renderHeader(snapshot: Snapshot): void {
-    document.title = `${snapshot.hostname} · stack-stack`;
+    hostName = snapshot.hostname;
+    const activeDef = pages.find((page) => page.id === activeId);
+    document.title = activeDef
+      ? `${activeDef.label} · ${snapshot.hostname} · stack-stack`
+      : `${snapshot.hostname} · stack-stack`;
     hostEl.textContent = snapshot.hostname;
     uptimeEl.textContent = `up ${uptime(snapshot.uptime_s)}`;
   }
@@ -544,6 +555,10 @@ window.addEventListener("stack-stack:unauthorized", () => {
   bell = null;
   activity?.stop();
   activity = null;
+  if (clockTimer !== null) {
+    window.clearInterval(clockTimer);
+    clockTimer = null;
+  }
   clearToasts();
   shellStarted = false;
   void boot();

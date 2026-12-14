@@ -13,10 +13,8 @@ import {
   badge,
   btn,
   confirmDialog,
-  button,
   checkbox,
   collapsible,
-  dataTable,
   el,
   emptyNote,
   field,
@@ -26,6 +24,7 @@ import {
   sectionList,
   tab as tabButton,
   tabBar,
+  tabHint,
   textInput,
   wizard,
 } from "../ui";
@@ -64,6 +63,7 @@ export function createSharesPage(): PageHandle {
   let draft: SmbConfig | null = null;
   let steps: StepResult[] | null = null;
   let busy = false;
+  let dirty = false;
   let status = "";
   let loaded = false;
 
@@ -73,16 +73,19 @@ export function createSharesPage(): PageHandle {
 
   const head = pageHead("Shares", "");
   const statusLine = head.sub;
+  const dirtyBadge = badge("unsaved draft", "warn");
+  dirtyBadge.style.display = "none";
 
-  const refreshButton = btn("refresh", () => void load());
-  const saveButton = btn("save draft", () => void saveDraft());
-  const applyButton = btn("apply", () => void (activeTab === "samba" ? applyDraft() : applyNfs()), "primary");
-  head.actions.append(saveButton, refreshButton, applyButton);
+  const refreshButton = btn("Refresh", () => void load(true));
+  const saveButton = btn("Save draft", () => void saveDraft());
+  const applyButton = btn("Apply", () => void (activeTab === "samba" ? applyDraft() : applyNfs()), "primary");
+  head.actions.append(dirtyBadge, saveButton, refreshButton, applyButton);
 
   const tabs = tabBar();
+  const hintEl = tabHint("");
   const body = el("div", { class: "flex min-h-0 flex-1 flex-col gap-2" });
 
-  root.append(head.root, tabs, body);
+  root.append(head.root, tabs, hintEl, body);
 
   function section(id: string, title: string, meta: string, startOpen = false) {
     const open = openSections.has(id) ? Boolean(openSections.get(id)) : startOpen;
@@ -118,8 +121,8 @@ export function createSharesPage(): PageHandle {
     }
   }
 
-  async function load(): Promise<void> {
-    if (busy) return;
+  async function load(force = false): Promise<void> {
+    if (busy || (dirty && !force)) return;
     busy = true;
     status = "loading…";
     render();
@@ -128,6 +131,7 @@ export function createSharesPage(): PageHandle {
       nfs = await nfsApi.state();
       draft = structuredClone(samba.config);
       syncDraftUsers();
+      dirty = false;
       status = "";
     } catch (err) {
       status = errorText(err);
@@ -148,7 +152,9 @@ export function createSharesPage(): PageHandle {
       samba = await sambaApi.save(draft);
       draft = structuredClone(samba.config);
       syncDraftUsers();
+      dirty = false;
       status = "saved";
+      showToast({ tone: "ok", title: "Draft saved", message: "Samba configuration saved to disk." });
     } catch (err) {
       status = errorText(err);
     } finally {
@@ -168,6 +174,7 @@ export function createSharesPage(): PageHandle {
       samba = report.state;
       draft = structuredClone(samba.config);
       syncDraftUsers();
+      dirty = false;
       steps = report.steps;
       status = report.steps.every((step) => step.ok) ? "applied" : "applied with problems";
     } catch (err) {
@@ -191,6 +198,7 @@ export function createSharesPage(): PageHandle {
     try {
       const report = await nfsApi.apply(nfs.config);
       nfs = report.state;
+      dirty = false;
       steps = report.steps;
       status = report.steps.every((step) => step.ok) ? "applied" : "applied with problems";
     } catch (err) {
@@ -208,7 +216,8 @@ export function createSharesPage(): PageHandle {
 
   function render(): void {
     statusLine.textContent = status;
-    saveButton.disabled = busy || activeTab !== "samba";
+    dirtyBadge.style.display = dirty ? "" : "none";
+    saveButton.disabled = busy || activeTab !== "samba" || !dirty;
     applyButton.disabled = busy;
 
     tabs.replaceChildren();
@@ -221,7 +230,11 @@ export function createSharesPage(): PageHandle {
         }),
       );
     }
-    applyButton.textContent = activeTab === "samba" ? "apply samba" : "apply nfs";
+    hintEl.textContent =
+      activeTab === "samba"
+        ? "Share folders with Windows, macOS, and Linux clients over SMB and manage Samba user accounts."
+        : "Export directories to trusted Linux/Unix hosts and hypervisors over NFS.";
+    applyButton.textContent = activeTab === "samba" ? "Apply Samba" : "Apply NFS";
 
     body.replaceChildren();
     if (!loaded) {
@@ -304,56 +317,86 @@ export function createSharesPage(): PageHandle {
     return box;
   }
 
+  function openSambaSettingsWizard(): void {
+    if (!draft) return;
+    const copy = structuredClone(draft);
+    if (!copy.interfaces) copy.interfaces = [];
+
+    wizard(
+      "Edit Samba service",
+      [
+        {
+          title: "Identity",
+          description: "Enable SMB file sharing and set the workgroup and server name shown on the network.",
+          render: (host) => {
+            host.append(
+              checkbox(copy.enabled, (value) => { copy.enabled = value; }, "Run Samba service (smbd)"),
+              field("Workgroup", textInput(copy.workgroup, (value) => { copy.workgroup = value; })),
+              field("Server string", textInput(copy.server_string, (value) => { copy.server_string = value; })),
+            );
+          },
+        },
+        {
+          title: "Network binding",
+          description: "Restrict which client subnets and local adapters Samba listens on.",
+          render: (host) => {
+            const hostsInput = textInput(copy.hosts_allow || "", (v) => {
+              copy.hosts_allow = v.trim() ? v.trim() : null;
+            }, { placeholder: "e.g. 192.168.0.0/16 10.0.0.0/8 (blank = all private subnets)" });
+
+            const ifacePills = el("div", { class: "flex flex-wrap gap-2 pt-1" });
+            if (samba?.available_interfaces && samba.available_interfaces.length > 0) {
+              for (const iface of samba.available_interfaces) {
+                ifacePills.append(
+                  checkbox(copy.interfaces!.includes(iface), (checked) => {
+                    if (checked) {
+                      if (!copy.interfaces!.includes(iface)) copy.interfaces!.push(iface);
+                    } else {
+                      copy.interfaces = copy.interfaces!.filter((i) => i !== iface);
+                    }
+                  }, iface),
+                );
+              }
+            } else {
+              ifacePills.append(el("span", { class: "text-xs text-neutral-500 italic", text: "All network interfaces (default)" }));
+            }
+
+            host.append(
+              field(
+                "Allowed client networks",
+                hostsInput,
+                samba?.lan_cidr
+                  ? `Active auto-detected networks: ${samba.lan_cidr}`
+                  : "Leave blank to allow all private LAN/VPN clients.",
+              ),
+              el("div", { class: "flex flex-col gap-1.5 rounded-lg border border-[var(--line)] bg-[var(--bg)] p-3" }, [
+                el("span", { class: "text-xs font-semibold text-neutral-300", text: "Network adapters (optional)" }),
+                el("span", { class: "text-[11px] text-neutral-500", text: "If none selected, Samba listens on all adapters." }),
+                ifacePills,
+              ]),
+            );
+          },
+        },
+      ],
+      () => {
+        Object.assign(draft!, copy);
+        dirty = true;
+        render();
+      },
+      { finishLabel: "Save changes" },
+    );
+  }
+
   function sambaSettingsBody(): HTMLElement {
-    const cardBody = el("div", { class: "flex flex-col gap-3" });
-
-    if (!draft) return cardBody;
-    if (!draft.interfaces) draft.interfaces = [];
-
-    const topRow = el("div", { class: "flex flex-wrap items-end gap-3" }, [
-      field("enabled", checkbox(draft.enabled, (value) => (draft!.enabled = value), "run samba")),
-      field("workgroup", textInput(draft.workgroup, (value) => (draft!.workgroup = value))),
-      field("server string", textInput(draft.server_string, (value) => (draft!.server_string = value))),
-    ]);
-
-    const hostsInput = textInput(draft.hosts_allow || "", (v) => {
-      draft!.hosts_allow = v.trim() ? v.trim() : null;
-    }, { placeholder: "e.g. 192.168.0.0/16 10.0.0.0/8 (Leave empty for all home LAN subnets)" });
-
-    const hostsSection = field(
-      "Allowed client networks",
-      hostsInput,
-      samba?.lan_cidr
-        ? `Active auto-detected networks: ${samba.lan_cidr}`
-        : "Restricts SMB access to specific client subnets or IPs. Leave empty to allow all private LAN/VPN clients.",
-    );
-
-    const ifaceSection = el("div", { class: "flex flex-col gap-1.5 p-3 bg-white/[0.02] border border-white/5 rounded-lg" });
-    ifaceSection.append(
-      el("span", { class: "text-xs font-semibold text-neutral-300", text: "Network adapters" }),
-      el("span", { class: "text-[11px] text-neutral-400", text: "Select which network adapters Samba binds to. If none selected, Samba listens on all adapters." }),
-    );
-
-    const ifacePills = el("div", { class: "flex flex-wrap gap-2 pt-1" });
-    if (samba?.available_interfaces && samba.available_interfaces.length > 0) {
-      for (const iface of samba.available_interfaces) {
-        const isChecked = draft.interfaces.includes(iface);
-        const pill = checkbox(isChecked, (checked) => {
-          if (checked) {
-            if (!draft!.interfaces!.includes(iface)) draft!.interfaces!.push(iface);
-          } else {
-            draft!.interfaces = draft!.interfaces!.filter((i) => i !== iface);
-          }
-        }, iface);
-        ifacePills.append(pill);
-      }
-    } else {
-      ifacePills.append(el("span", { class: "text-xs text-neutral-500 italic", text: "All network interfaces (default)" }));
-    }
-    ifaceSection.append(ifacePills);
-
-    cardBody.append(topRow, hostsSection, ifaceSection);
-    return cardBody;
+    if (!draft) return el("div");
+    const ifaceSummary = draft.interfaces?.length ? draft.interfaces.join(", ") : "all adapters";
+    const hostsSummary = draft.hosts_allow ? `allow ${draft.hosts_allow}` : "all private subnets";
+    return rowLine({
+      name: draft.enabled ? `${draft.server_string || "Samba server"} (${draft.workgroup})` : "Samba service is disabled",
+      sub: `${ifaceSummary} · ${hostsSummary}`,
+      tags: [badge(draft.enabled ? "on" : "off", draft.enabled ? "ok" : "muted")],
+      actions: [btn("Edit", () => openSambaSettingsWizard(), "ghost", true)],
+    });
   }
 
   function openFolderPicker(title: string, onSelect: (path: string) => void): void {
@@ -361,28 +404,29 @@ export function createSharesPage(): PageHandle {
     modal.body.className = "flex flex-col gap-2 p-1";
     let currentDir = "";
     const dirTitle = el("div", {
-      class: "font-mono text-xs text-emerald-400 break-all p-1.5 bg-black/40 rounded border border-white/5",
+      class: "font-mono text-xs text-emerald-400 break-all p-1.5 bg-[var(--bg)] rounded border border-[var(--line)]",
       text: "/srv",
     });
     const dirList = el("div", {
-      class: "flex max-h-60 min-h-36 flex-col gap-0.5 overflow-y-auto border border-white/5 p-1 rounded bg-[#0e1118]",
+      class: "flex max-h-60 min-h-36 flex-col gap-0.5 overflow-y-auto border border-[var(--line)] p-1 rounded bg-[var(--bg)]",
     });
 
-    const selectBtn = button(
-      "Select This Directory",
-      "border-emerald-600 bg-emerald-500/20 text-emerald-300 font-semibold px-3 py-1 text-xs",
+    const selectBtn = btn(
+      "Select this directory",
       () => {
         if (currentDir) {
           onSelect(currentDir);
           modal.close();
         }
       },
+      "primary",
+      true,
     );
 
     modal.body.append(
       dirTitle,
       dirList,
-      el("div", { class: "flex justify-end gap-2 pt-2 border-t border-white/10" }, [selectBtn]),
+      el("div", { class: "flex justify-end gap-2 pt-2 border-t border-[var(--line)]" }, [selectBtn]),
     );
 
     async function navigateTo(target: string): Promise<void> {
@@ -394,9 +438,10 @@ export function createSharesPage(): PageHandle {
         dirList.replaceChildren();
 
         if (fileState.listing.parent) {
-          const parentBtn = button(".. (parent directory)", "w-full justify-start text-left text-neutral-400 hover:text-white text-xs py-1 px-1.5", () => {
+          const parentBtn = btn(".. (parent directory)", () => {
             void navigateTo(fileState.listing.parent!);
-          });
+          }, "ghost", true);
+          parentBtn.classList.add("w-full", "justify-start");
           dirList.append(parentBtn);
         }
 
@@ -405,10 +450,11 @@ export function createSharesPage(): PageHandle {
           dirList.append(el("span", { class: "p-2 italic text-neutral-500 text-xs", text: "no subdirectories" }));
         } else {
           for (const d of dirs) {
-            const btn = button(` ${d.name}/`, "w-full justify-start text-left text-emerald-400 hover:underline text-xs py-1 px-1.5", () => {
+            const itemBtn = btn(`${d.name}/`, () => {
               void navigateTo(d.path);
-            });
-            dirList.append(btn);
+            }, "ghost", true);
+            itemBtn.classList.add("w-full", "justify-start", "text-emerald-400");
+            dirList.append(itemBtn);
           }
         }
       } catch (err) {
@@ -440,7 +486,7 @@ export function createSharesPage(): PageHandle {
       errorEl,
     );
 
-    const submitBtn = button("Create Account", "border-emerald-600 bg-emerald-500/20 text-emerald-300 font-semibold hover:bg-emerald-500/30 px-4 py-1.5 text-xs shadow-sm", async () => {
+    const submitBtn = btn("Create account", async () => {
       errorEl.textContent = "";
       if (!username.trim()) {
         errorEl.textContent = "Username is required.";
@@ -456,24 +502,24 @@ export function createSharesPage(): PageHandle {
       }
 
       submitBtn.disabled = true;
-      submitBtn.textContent = "Creating Account…";
+      submitBtn.textContent = "Creating account…";
       try {
         await sambaApi.setUser(username.trim(), password, true);
         if (draft && !draft.users.some((u) => u.username === username.trim())) {
           draft.users.push({ username: username.trim(), enabled: true });
         }
-        showToast({ tone: "ok", title: "Samba Account Created", message: `Account '${username.trim()}' is active.` });
+        showToast({ tone: "ok", title: "Samba account created", message: `Account '${username.trim()}' is active.` });
         modal.close();
-        await load();
+        await load(true);
       } catch (err) {
         submitBtn.disabled = false;
-        submitBtn.textContent = "Create Account";
+        submitBtn.textContent = "Create account";
         errorEl.textContent = errorText(err);
       }
-    });
+    }, "primary");
 
-    const footer = el("div", { class: "flex items-center justify-end gap-2 pt-2 border-t border-white/10" }, [
-      button("Cancel", "text-neutral-400 hover:text-white text-xs", () => modal.close()),
+    const footer = el("div", { class: "flex items-center justify-end gap-2 pt-2 border-t border-[var(--line)]" }, [
+      btn("Cancel", () => modal.close()),
       submitBtn,
     ]);
     modal.body.append(footer);
@@ -496,7 +542,7 @@ export function createSharesPage(): PageHandle {
       errorEl,
     );
 
-    const submitBtn = button("Update Password", "border-emerald-600 bg-emerald-500/20 text-emerald-300 font-semibold hover:bg-emerald-500/30 px-4 py-1.5 text-xs shadow-sm", async () => {
+    const submitBtn = btn("Update password", async () => {
       errorEl.textContent = "";
       if (password.length < 8) {
         errorEl.textContent = "Password must be at least 8 characters long.";
@@ -511,18 +557,18 @@ export function createSharesPage(): PageHandle {
       submitBtn.textContent = "Updating…";
       try {
         await sambaApi.setUser(username, password, true);
-        showToast({ tone: "ok", title: "Password Updated", message: `Password for '${username}' has been updated.` });
+        showToast({ tone: "ok", title: "Password updated", message: `Password for '${username}' has been updated.` });
         modal.close();
-        await load();
+        await load(true);
       } catch (err) {
         submitBtn.disabled = false;
-        submitBtn.textContent = "Update Password";
+        submitBtn.textContent = "Update password";
         errorEl.textContent = errorText(err);
       }
-    });
+    }, "primary");
 
-    const footer = el("div", { class: "flex items-center justify-end gap-2 pt-2 border-t border-white/10" }, [
-      button("Cancel", "text-neutral-400 hover:text-white text-xs", () => modal.close()),
+    const footer = el("div", { class: "flex items-center justify-end gap-2 pt-2 border-t border-[var(--line)]" }, [
+      btn("Cancel", () => modal.close()),
       submitBtn,
     ]);
     modal.body.append(footer);
@@ -551,12 +597,12 @@ export function createSharesPage(): PageHandle {
           description: "The directory on this machine that the share exposes.",
           render: (host) => {
             const pathInput = textInput(s.path, (v) => { s.path = v; }, { placeholder: "/srv/media or /home/omar/share" });
-            const browseBtn = button("Browse…", "border-white/10 hover:border-white/30 text-xs px-2.5", () => {
+            const browseBtn = btn("Browse…", () => {
               openFolderPicker("Choose Share Directory", (chosen) => {
                 s.path = chosen;
                 pathInput.value = chosen;
               });
-            });
+            }, "default", true);
             host.append(
               field("Host folder", el("div", { class: "flex items-center gap-1.5" }, [pathInput, browseBtn]),
                 "Directory on the physical host filesystem to share."),
@@ -621,6 +667,7 @@ export function createSharesPage(): PageHandle {
           draft.shares.push(s);
         }
         syncDraftUsers();
+        dirty = true;
         render();
       },
       "max-w-xl",
@@ -643,12 +690,12 @@ export function createSharesPage(): PageHandle {
           description: "The folder to export over NFS, and the clients allowed to mount it.",
           render: (host) => {
             const pathInput = textInput(path, (v) => { path = v; }, { placeholder: "/srv/nfs/share" });
-            const browseBtn = button("Browse…", "border-white/10 hover:border-white/30 text-xs px-2.5", () => {
+            const browseBtn = btn("Browse…", () => {
               openFolderPicker("Choose NFS Export Directory", (chosen) => {
                 path = chosen;
                 pathInput.value = chosen;
               });
-            });
+            }, "default", true);
             host.append(
               field("Export folder", el("div", { class: "flex items-center gap-1.5" }, [pathInput, browseBtn]),
                 "Directory on host to export over NFS."),
@@ -694,6 +741,7 @@ export function createSharesPage(): PageHandle {
         } else if (nfs) {
           nfs.config.exports.push(entry);
         }
+        dirty = true;
         render();
       },
       "max-w-lg",
@@ -701,80 +749,38 @@ export function createSharesPage(): PageHandle {
   }
 
   function sharesEditorBody(): HTMLElement {
-    const wrap = el("div", { class: "flex flex-col gap-3" });
+    const rows = (draft?.shares ?? []).map((share, idx) => {
+      const tags: (Node | string)[] = [
+        badge(share.browsable ? "browsable" : "hidden", share.browsable ? "ok" : "muted"),
+        badge(share.read_only ? "read-only" : "read/write", share.read_only ? "warn" : "ok"),
+      ];
+      if (share.guest_ok) tags.push(badge("guest ok", "info"));
+      if (share.hosts_allow) tags.push(badge(share.hosts_allow, "muted"));
 
-    if (!draft?.shares || draft.shares.length === 0) {
-      wrap.append(emptyNote("No Samba network shares configured yet."));
-      wrap.append(el("div", { class: "pt-2" }, [btn("+ add share", () => openShareWizard())]));
-      return wrap;
-    }
-
-    const table = dataTable();
-    table.append(
-      el("thead", {}, [
-        el("tr", {}, [
-          el("th", { text: "Share" }),
-          el("th", { text: "Folder" }),
-          el("th", { text: "Access" }),
-          el("th", { text: "Users" }),
-          el("th", { class: "text-right", text: "Actions" }),
-        ]),
-      ]),
-    );
-
-    const tbody = document.createElement("tbody");
-    draft.shares.forEach((share, idx) => {
-      const nameTd = el("td", {});
-      nameTd.append(
-        el("span", { class: "font-semibold text-neutral-100", text: share.name }),
-        share.comment
-          ? el("span", { class: "block text-[10px] text-neutral-500", text: share.comment })
-          : el("span"),
-      );
-
-      const pathTd = el("td", { class: "text-emerald-400 font-mono text-[11px]", text: share.path });
-
-      const accessTd = el("td", {});
-      const tags = el("div", { class: "flex flex-wrap items-center gap-1.5" });
-      tags.append(
-        badge(share.browsable ? "Browsable" : "Hidden", share.browsable ? "ok" : "muted"),
-        badge(share.read_only ? "Read-only" : "Read/write", share.read_only ? "warn" : "ok"),
-        badge(share.guest_ok ? "Guest allowed" : "Auth required", share.guest_ok ? "muted" : "muted"),
-      );
-      if (share.hosts_allow) {
-        tags.append(badge(`IP: ${share.hosts_allow}`, "muted"));
-      }
-      accessTd.append(tags);
-
-      const usersTd = el("td", {
-        class: "text-[11px] text-neutral-300",
-        text: share.valid_users.length > 0 ? share.valid_users.join(", ") : "All authenticated users",
+      return rowLine({
+        name: share.name,
+        sub: `${share.path} · ${share.valid_users.length > 0 ? share.valid_users.join(", ") : "all users"}${share.comment ? ` · ${share.comment}` : ""}`,
+        tags,
+        actions: [
+          btn("Edit", () => openShareWizard(share, idx), "ghost", true),
+          btn("Remove", () => {
+            void confirmDialog({
+              title: "Remove share",
+              message: `“${share.name}” is removed from the draft. Nothing changes on disk until you apply.`,
+              confirmLabel: "Remove share",
+              danger: true,
+            }).then((confirmed) => {
+              if (!confirmed) return;
+              draft?.shares.splice(idx, 1);
+              dirty = true;
+              render();
+            });
+          }, "ghost", true),
+        ],
       });
-
-      const actionsTd = el("td", { class: "text-right" }, [
-        btn("edit", () => openShareWizard(share, idx), "ghost", true),
-        btn("remove", () => {
-          void confirmDialog({
-            title: "Remove share",
-            message:
-              `“${share.name}” is removed from the draft. Nothing changes on disk until you apply.`,
-            confirmLabel: "Remove share",
-            danger: true,
-          }).then((confirmed) => {
-            if (!confirmed) return;
-            draft?.shares.splice(idx, 1);
-            render();
-          });
-        }, "ghost", true),
-      ]);
-
-      tbody.append(el("tr", {}, [nameTd, pathTd, accessTd, usersTd, actionsTd]));
     });
-    table.append(tbody);
 
-    wrap.append(el("div", { class: "min-w-0 overflow-x-auto" }, [table]));
-    wrap.append(el("div", { class: "pt-2" }, [btn("+ add share", () => openShareWizard())]));
-    return wrap;
+    return sectionList(rows, "Add share", () => openShareWizard(), "No Samba network shares configured yet.");
   }
 
   function accountsBody(): HTMLElement {
@@ -820,11 +826,34 @@ export function createSharesPage(): PageHandle {
     return wrap;
   }
 
+  function openNfsSettingsModal(): void {
+    if (!nfs) return;
+    let enabled = nfs.config.enabled;
+    let v4 = nfs.config.v4;
+    const modal = openModal("Edit NFS service", "max-w-sm");
+    modal.body.append(
+      checkbox(enabled, (v) => { enabled = v; }, "Run NFS server (nfs-server)"),
+      checkbox(v4, (v) => { v4 = v; }, "NFSv4 only"),
+      el("div", { class: "flex justify-end gap-2 pt-2 border-t border-[var(--line)]" }, [
+        btn("Cancel", () => modal.close()),
+        btn("Save changes", () => {
+          nfs!.config.enabled = enabled;
+          nfs!.config.v4 = v4;
+          dirty = true;
+          modal.close();
+          render();
+        }, "primary"),
+      ]),
+    );
+  }
+
   function nfsSettingsBody(): HTMLElement {
-    return el("div", { class: "flex flex-wrap items-end gap-3" }, [
-      field("enabled", checkbox(nfs!.config.enabled, (value) => (nfs!.config.enabled = value), "run nfs-server")),
-      field("v4 only", checkbox(nfs!.config.v4, (value) => (nfs!.config.v4 = value), "NFSv4")),
-    ]);
+    return rowLine({
+      name: nfs!.config.enabled ? "NFS server enabled" : "NFS server disabled",
+      sub: nfs!.config.v4 ? "NFSv4 only" : "NFSv3 + NFSv4",
+      tags: [badge(nfs!.config.enabled ? "on" : "off", nfs!.config.enabled ? "ok" : "muted")],
+      actions: [btn("Edit", () => openNfsSettingsModal(), "ghost", true)],
+    });
   }
 
   function exportsEditorBody(): HTMLElement {
@@ -906,6 +935,5 @@ export function createSharesPage(): PageHandle {
     }
   }
 
-  void load();
-  return { root };
+  return { root, onShow: () => void load(false) };
 }

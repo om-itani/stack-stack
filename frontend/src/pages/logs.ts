@@ -64,7 +64,7 @@ function matchesUnit(entryUnit: string, selectedUnit: string): boolean {
 }
 
 export function createLogsPage(): PageHandle {
-  const root = el("div", { class: "flex min-h-0 flex-1 flex-col gap-2 p-3 font-mono text-xs" });
+  const root = el("div", { class: "flex min-h-0 flex-1 flex-col gap-3 p-3" });
 
   let state: LogsState | null = null;
   let entries: LogEntry[] = [];
@@ -168,7 +168,7 @@ export function createLogsPage(): PageHandle {
   head.actions.append(followButton, autoScrollBtn, clearBtn, copyBtn, refreshButton);
 
   const filters = el("div", {
-    class: "flex flex-wrap items-end gap-3 border-b border-white/10 px-1 pb-2",
+    class: "flex flex-wrap items-end gap-3 border-b border-[var(--line)] px-1 pb-2.5",
   }, [
     field("Unit", unitHost, "Which service's journal to read."),
     field("Severity", priorityHost, "Show messages at this level or more urgent."),
@@ -228,7 +228,7 @@ export function createLogsPage(): PageHandle {
   }
 
   const tableHost = el("div", {
-    class: "min-h-0 flex-1 overflow-auto rounded border border-white/5 bg-[#0a0d14] font-mono",
+    class: "min-h-0 flex-1 overflow-auto rounded-lg border border-[var(--line)] bg-[var(--surface)] font-mono",
   });
   const tableBody = el("tbody");
   // Deliberately not dataTable(): this table streams rows in from a WebSocket
@@ -239,7 +239,7 @@ export function createLogsPage(): PageHandle {
   table.append(
     el("thead", {
       class:
-        "sticky top-0 z-10 border-b border-white/10 bg-[#0d121c] text-[10px] uppercase tracking-wider text-neutral-500",
+        "sticky top-0 z-10 border-b border-[var(--line)] bg-[var(--surface-2)] text-[10px] uppercase tracking-wider text-neutral-400",
     }, [
       el("tr", {}, [
         el("th", { class: "w-24 px-2 py-1.5 font-semibold", text: "Time" }),
@@ -330,7 +330,7 @@ export function createLogsPage(): PageHandle {
   }
 
   function renderLogRow(entry: LogEntry): HTMLElement {
-    const tr = el("tr", { class: "hover:bg-white/[0.03] border-b border-white/[0.02] transition-colors leading-relaxed" });
+    const tr = el("tr", { class: "hover:bg-white/[0.03] border-b border-[var(--line)]/50 transition-colors leading-relaxed" });
 
     const timeTd = el("td", { class: "px-2 py-0.5 whitespace-nowrap text-neutral-500 tabular" });
     timeTd.textContent = formatTime(entry.ts_ms);
@@ -342,7 +342,7 @@ export function createLogsPage(): PageHandle {
     });
     levelTd.append(levelTag);
 
-    const unitTd = el("td", { class: "px-2 py-0.5 whitespace-nowrap text-cyan-400/80 truncate max-w-48 font-medium" });
+    const unitTd = el("td", { class: "px-2 py-0.5 whitespace-nowrap text-sky-400 truncate max-w-48 font-medium" });
     unitTd.textContent = entry.unit;
     unitTd.title = entry.unit;
 
@@ -506,6 +506,14 @@ export function createLogsPage(): PageHandle {
       // ignore parse faults
     }
   }
+
+  const onUnitJump = (event: Event): void => {
+    const detail = (event as CustomEvent<{ unit?: string }>).detail;
+    if (detail?.unit) {
+      switchUnit(detail.unit);
+    }
+  };
+  window.addEventListener("stack-stack:logs-unit", onUnitJump);
 
   return {
     root,

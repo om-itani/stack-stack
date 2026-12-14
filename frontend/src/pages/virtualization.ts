@@ -30,8 +30,11 @@ import type {
 // bundle.
 const loadTerminal = () => import("../terminal");
 import {
+  badge,
+  btn,
   button,
   bytes,
+  collapsible,
   confirmDialog,
   checkbox,
   el,
@@ -40,7 +43,12 @@ import {
   listInput,
   numberInput,
   openModal,
+  pageHead,
+  rowLine,
   select,
+  tab as tabButton,
+  tabBar as createTabBar,
+  tabHint,
   textInput,
 } from "../ui";
 
@@ -87,7 +95,7 @@ function addressHint(): string {
 }
 
 
-type Tab = { id: string; label: string; build: () => HTMLElement };
+type Tab = { id: string; label: string; hint: string; build: () => HTMLElement };
 
 const REFRESH_MS = 5000;
 
@@ -104,46 +112,60 @@ const STATE_STYLES: Record<string, string> = {
 };
 
 export function createVirtualizationPage(): PageHandle {
-  const root = el("div", { class: "flex min-h-0 flex-col gap-3 p-3" });
+  const root = el("div", { class: "flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4" });
 
   let state: VirtState | null = null;
   let activeTab = "guests";
   let busy = false;
 
-  const heading = el("span", { class: "text-neutral-300", text: "virtualization" });
-  const statusLine = el("span", { class: "tabular truncate text-[11px] text-neutral-500" });
-  const badges = el("span", { class: "tabular text-[10px] text-neutral-500" });
-  const reload = button("refresh");
-  const header = el("div", { class: "flex flex-wrap items-center gap-3" }, [
-    heading,
-    reload,
-    el("span", { class: "ml-auto" }, [badges]),
-    statusLine,
-  ]);
+  const head = pageHead("Virtualization", "");
+  const statusLine = head.sub;
+  const badges = el("span", { class: "flex flex-wrap items-center gap-1.5" });
+  const statusText = el("span", { class: "tabular truncate" });
+  statusLine.replaceChildren(badges, statusText);
 
-  const noticeBox = el("div", { class: "flex flex-col gap-1" });
-  const tabBar = el("div", { class: "flex flex-wrap gap-1.5 border-b border-white/10 pb-2" });
+  const reload = btn("Refresh", () => void load());
+  const createCtHeadBtn = btn("+ Create LXC", () => openCtWizard());
+  const createVmHeadBtn = btn("+ Create VM", () => openVmWizard(), "primary");
+  head.actions.append(reload, createCtHeadBtn, createVmHeadBtn);
+
+  const noticeBox = el("div", { class: "flex flex-col gap-1.5" });
+  const tabBar = createTabBar();
+  const hintSlot = el("div", {});
   const tabBody = el("div", { class: "min-h-0 flex-1" });
-  root.append(header, noticeBox, tabBar, tabBody);
+  root.append(head.root, noticeBox, tabBar, hintSlot, tabBody);
 
   const tabs: Tab[] = [
-    { id: "guests", label: "guests", build: buildGuests },
-    // Named in caps and kept near the front: this is where custom OS images and
-    // the download cache live, and it is easy to miss in a long tab strip.
-    { id: "images", label: "Images", build: buildImages },
-    { id: "host", label: "host", build: buildHost },
+    {
+      id: "guests",
+      label: "Guests",
+      hint: "Start, stop, open consoles, or remove QEMU/KVM virtual machines and LXC containers.",
+      build: buildGuests,
+    },
+    {
+      id: "images",
+      label: "Images",
+      hint: "Manage cached cloud images and ISO installers used to provision new virtual machines.",
+      build: buildImages,
+    },
+    {
+      id: "host",
+      label: "Host",
+      hint: "Inspect hardware virtualization support (KVM, QEMU, LXC, CPU extensions, and bridges).",
+      build: buildHost,
+    },
   ];
 
   // --- data --------------------------------------------------------------
 
   function setStatus(text: string, tone: "muted" | "error" | "ok"): void {
-    statusLine.textContent = text;
-    statusLine.className =
+    statusText.textContent = text;
+    statusText.className =
       tone === "error"
-        ? "tabular truncate text-[11px] text-rose-400"
+        ? "tabular truncate text-rose-400"
         : tone === "ok"
-          ? "tabular truncate text-[11px] text-emerald-400"
-          : "tabular truncate text-[11px] text-neutral-500";
+          ? "tabular truncate text-emerald-400"
+          : "tabular truncate text-neutral-500";
   }
 
   function errorText(err: unknown): string {
@@ -153,9 +175,9 @@ export function createVirtualizationPage(): PageHandle {
   // --- images tab: custom sources and the download cache ------------------
 
   function buildImages(): HTMLElement {
-    const layout = el("div", { class: "flex flex-col gap-3" });
+    const layout = el("div", { class: "relative flex flex-col gap-3" });
     const host = el("div", {
-      class: "flex flex-col divide-y divide-white/10 border border-white/10 bg-[#141414]",
+      class: "panel flex flex-col divide-y divide-[var(--line)] overflow-hidden",
     });
 
     const intro = el("section", { class: "panel flex flex-col gap-1 px-3 py-2.5" });
@@ -216,7 +238,7 @@ export function createVirtualizationPage(): PageHandle {
     // uploads, which is what people try first.
     const drop = el("div", {
       class:
-        "pointer-events-none fixed inset-0 z-40 hidden items-center justify-center bg-black/70 text-sm font-medium text-neutral-200",
+        "pointer-events-none absolute inset-0 z-30 hidden items-center justify-center rounded-lg border-2 border-dashed border-emerald-500/50 bg-[var(--bg)]/90 text-sm font-medium text-neutral-200",
       text: "Drop the image to upload it",
     });
     let dragDepth = 0;
@@ -225,26 +247,25 @@ export function createVirtualizationPage(): PageHandle {
       drop.classList.toggle("flex", on);
     };
     for (const event of ["dragenter", "dragover"] as const) {
-      host.addEventListener(event, (ev) => {
+      layout.addEventListener(event, (ev) => {
         ev.preventDefault();
         if (event === "dragenter") dragDepth += 1;
         showDrop(true);
       });
     }
-    host.addEventListener("dragleave", () => {
+    layout.addEventListener("dragleave", () => {
       dragDepth = Math.max(0, dragDepth - 1);
       if (dragDepth === 0) showDrop(false);
     });
-    host.addEventListener("drop", (ev) => {
+    layout.addEventListener("drop", (ev) => {
       ev.preventDefault();
       dragDepth = 0;
       showDrop(false);
       const file = ev.dataTransfer?.files?.[0];
       if (file) void uploadImage(file, host);
     });
-    document.body.append(drop);
 
-    layout.append(intro, actions, host);
+    layout.append(intro, actions, host, drop);
     void refreshImages(host);
     return layout;
   }
@@ -456,16 +477,17 @@ export function createVirtualizationPage(): PageHandle {
   // --- chrome ------------------------------------------------------------
 
   function renderChrome(): void {
-    badges.textContent = "";
+    badges.replaceChildren();
     if (state) {
       const host = state.host;
-      badges.textContent = [
-        host.kvm ? "kvm" : "no-kvm",
-        host.qemu ? "qemu" : "no-qemu",
-        host.lxc ? "lxc" : "no-lxc",
-        // Spelled out rather than `hp:0`, which reads like an error code.
-        host.hugepages_2m_free > 0 ? `${host.hugepages_2m_free} hugepages` : "no hugepages",
-      ].join(" · ");
+      badges.append(
+        badge(host.kvm ? "KVM ready" : "No KVM", host.kvm ? "ok" : "warn"),
+        badge(host.qemu ? "QEMU" : "No QEMU", host.qemu ? "ok" : "muted"),
+        badge(host.lxc ? "LXC" : "No LXC", host.lxc ? "ok" : "muted"),
+      );
+      if (host.hugepages_2m_free > 0) {
+        badges.append(badge(`${host.hugepages_2m_free} hugepages`, "info"));
+      }
     }
 
     noticeBox.replaceChildren();
@@ -496,18 +518,15 @@ export function createVirtualizationPage(): PageHandle {
       : null;
     tabBar.replaceChildren();
     for (const tab of tabs) {
-      const active = tab.id === activeTab;
-      const style = active
-        ? "border-emerald-500 bg-emerald-500/15 font-semibold text-emerald-300"
-        : "text-neutral-400";
       tabBar.append(
-        button(tab.label, style, () => {
+        tabButton(tab.label, tab.id === activeTab, () => {
           activeTab = tab.id;
           renderTabs();
         }),
       );
     }
     const tab = tabs.find((entry) => entry.id === activeTab) ?? tabs[0];
+    hintSlot.replaceChildren(tabHint(tab.hint));
     tabBody.replaceChildren(tab.build());
     if (focused && focused.placeholder) {
       const replacement = [...tabBody.querySelectorAll("input")].find((input) => input.placeholder === focused.placeholder);
@@ -630,7 +649,7 @@ export function createVirtualizationPage(): PageHandle {
         const hostInfo = el("div", { class: "flex items-center gap-2 text-xs text-neutral-400 bg-white/[0.02] p-2.5 rounded border border-white/5" });
         hostInfo.append(
           el("span", { class: "text-neutral-500", text: "Target Node:" }),
-          el("span", { class: "font-semibold text-emerald-400 font-mono", text: "host (fujitsu)" }),
+          el("span", { class: "font-semibold text-emerald-400 font-mono", text: location.hostname || "this host" }),
           el("span", { class: "ml-auto text-[11px] text-neutral-500", text: state?.host.kvm ? "KVM Acceleration: Available" : "KVM: Not detected" }),
         );
 
@@ -716,7 +735,7 @@ export function createVirtualizationPage(): PageHandle {
             const cardHeader = el("div", { class: "flex w-full items-center justify-between" });
             const titleGroup = el("div", { class: "flex items-center gap-2" });
             titleGroup.append(
- el("span", { class: "text-base", text: img.icon || "" }),
+              badge(img.category, "muted"),
               el("span", { class: "font-semibold text-neutral-100 text-xs", text: img.name }),
             );
             cardHeader.append(titleGroup);
@@ -978,7 +997,7 @@ export function createVirtualizationPage(): PageHandle {
         const tbody = el("tbody", { class: "divide-y divide-white/5" });
 
         const rows: [string, string][] = [
-          ["Target Node", "host (fujitsu)"],
+          ["Target Node", location.hostname || "this host"],
           ["VM ID & Name", `${vm.id} (${vm.cloud_init.hostname || "vm"})`],
           ["Operating System", selectedImageObj?.name || vm.image || "Empty / Custom Disk"],
           ["Architecture & Firmware", `${vm.arch} · ${vm.machine} · ${vm.firmware.toUpperCase()}`],
@@ -1372,38 +1391,9 @@ export function createVirtualizationPage(): PageHandle {
       return layout;
     }
 
-    const guestToolbar = el("div", {
-      class: "flex flex-wrap items-center justify-between gap-3 rounded-lg border border-white/10 bg-white/[0.02] p-2.5",
-    });
-    const actionsGroup = el("div", { class: "flex items-center gap-2" });
-    const createVmBtn = button(
-      "+ Create Virtual Machine",
-      "border-emerald-600 bg-emerald-500/20 font-semibold text-emerald-300 hover:border-emerald-500 hover:bg-emerald-500/30 px-3 py-1.5 shadow-sm text-xs",
-      () => openVmWizard(),
-    );
-    const createCtBtn = button(
-      "+ Create LXC Container",
-      "border-sky-600 bg-sky-500/20 font-semibold text-sky-300 hover:border-sky-500 hover:bg-sky-500/30 px-3 py-1.5 shadow-sm text-xs",
-      () => openCtWizard(),
-    );
-    actionsGroup.append(createVmBtn, createCtBtn);
-
-    const statsInfo = el("div", { class: "flex items-center gap-3 text-xs text-neutral-400" });
-    const vmCount = state.statuses.filter((s) => s.kind === "vm").length;
-    const ctCount = state.statuses.filter((s) => s.kind === "ct").length;
-    const runningCount = state.statuses.filter((s) => s.state === "running").length;
-    statsInfo.append(
-      el("span", { text: `${vmCount} VM(s) · ${ctCount} CT(s)` }),
-      el("span", { class: "text-neutral-600", text: "·" }),
-      el("span", { class: "text-emerald-400 font-medium", text: `${runningCount} running` }),
-    );
-
-    guestToolbar.append(actionsGroup, statsInfo);
-    layout.append(guestToolbar);
-
     if (state.statuses.length === 0) {
       layout.append(
-        emptyNote("No virtual machines or containers yet. Click '+ Create Virtual Machine' or '+ Create LXC Container' above to get started."),
+        emptyNote("No virtual machines or containers yet. Click '+ Create VM' or '+ Create LXC' above to get started."),
       );
       return layout;
     }
@@ -1536,55 +1526,52 @@ export function createVirtualizationPage(): PageHandle {
   // --- tab: host ---------------------------------------------------------
 
   function buildHost(): HTMLElement {
-    const layout = el("div", { class: "grid gap-4 xl:grid-cols-2" });
+    const layout = el("div", { class: "flex flex-col gap-2" });
     if (!state) {
-      layout.append(el("div", { class: "text-neutral-600", text: "loading…" }));
+      layout.append(emptyNote("loading…"));
       return layout;
     }
     const host: HostCapabilities = state.host;
 
-    const virt = el("section", { class: "panel" });
-    virt.append(sectionTitle("virtualization capabilities"));
-    const virtBody = el("div", { class: "flex flex-col gap-1 px-3 py-2 text-[11px]" });
-    virtBody.append(
-      row("architecture", host.arch),
+    const virt = collapsible("Virtualization capabilities", true);
+    virt.meta.textContent = host.kvm ? "KVM available" : "software";
+    virt.body.append(
+      row("Architecture", host.arch),
       row("KVM (/dev/kvm)", host.kvm ? "available" : "not available", host.kvm),
-      row("nested virtualisation", host.nested ? "enabled" : "disabled", host.nested),
+      row("Nested virtualization", host.nested ? "enabled" : "disabled", host.nested),
       row("QEMU", host.qemu ? host.qemu.version : "not installed", !!host.qemu),
-      row("accelerators", host.accelerators.join(", ") || "none"),
+      row("Accelerators", host.accelerators.join(", ") || "none"),
       row("UEFI firmware", host.uefi ? "installed" : "not found", host.uefi),
       row("LXC", host.lxc ? host.lxc.version : "not installed", !!host.lxc),
-      row("unprivileged ids (/etc/subuid)", host.subuid_mapped ? "mapped" : "not mapped", host.subuid_mapped),
+      row("Unprivileged IDs (/etc/subuid)", host.subuid_mapped ? "mapped" : "not mapped", host.subuid_mapped),
     );
-    virt.append(virtBody);
-    layout.append(virt);
+    layout.append(virt.root);
 
-    const hw = el("section", { class: "panel" });
-    hw.append(sectionTitle("hardware"));
-    const hwBody = el("div", { class: "flex flex-col gap-1 px-3 py-2 text-[11px]" });
-    hwBody.append(
+    const hw = collapsible("Hardware", true);
+    hw.meta.textContent = `${host.cpu.logical_cpus} threads · ${host.memory_mb} MiB`;
+    hw.body.append(
       row("CPU", host.cpu.model ?? host.cpu.vendor ?? "unknown"),
-      row("logical CPUs", String(host.cpu.logical_cpus)),
-      row("virtualisation flag", host.cpu.virtualization_flag ?? "none"),
+      row("Logical CPUs", String(host.cpu.logical_cpus)),
+      row("Virtualization flag", host.cpu.virtualization_flag ?? "none"),
       row("AES-NI / AVX2", `${host.cpu.has_aes ? "aes" : "no-aes"} / ${host.cpu.has_avx2 ? "avx2" : "no-avx2"}`),
-      row("memory", `${host.memory_mb} MiB`),
+      row("Memory", `${host.memory_mb} MiB`),
       row("2 MiB hugepages", `${host.hugepages_2m_free} free / ${host.hugepages_2m_total} total`),
-      row("bridges", host.bridges.join(", ") || "none"),
+      row("Bridges", host.bridges.join(", ") || "none"),
     );
-    hw.append(hwBody);
-    layout.append(hw);
+    layout.append(hw.root);
 
     return layout;
   }
 
   function row(label: string, value: string, ok?: boolean): HTMLElement {
-    return el("div", { class: "flex justify-between gap-3" }, [
-      el("span", { class: "text-neutral-500", text: label }),
-      el("span", {
-        class: ok === undefined ? "text-neutral-300" : ok ? "text-emerald-400" : "text-neutral-600",
-        text: value,
-      }),
-    ]);
+    return rowLine({
+      name: label,
+      tags: [
+        ok === undefined
+          ? el("span", { class: "tabular text-[11px] text-neutral-300", text: value })
+          : badge(value, ok ? "ok" : "muted"),
+      ],
+    });
   }
 
   // --- helpers -----------------------------------------------------------
@@ -1631,14 +1618,6 @@ export function createVirtualizationPage(): PageHandle {
 
 type CloudInitIpMode = VmConfig["cloud_init"]["ip_mode"];
 
-function sectionTitle(text: string): HTMLElement {
-  return el("div", {
-    class: "panel-title border-b border-white/5 px-3 py-1.5 text-[10px]",
-    text,
-  });
-}
-
-/** Deep copies so the request body can never alias the live draft. */
 function cloneVm(vm: VmConfig): VmConfig {
   return JSON.parse(JSON.stringify(vm)) as VmConfig;
 }

@@ -53,18 +53,23 @@ export function createActivity(): Activity {
     "button",
     {
       type: "button",
-      class:
-        "relative border border-white/5 px-2 py-0.5 text-neutral-400 hover:border-neutral-500 hover:text-neutral-200",
+      class: "icon-btn",
       title: "Background activity",
+      "aria-label": "Background activity",
     },
-    [],
+    [badge],
   );
-  trigger.textContent = "activity";
-  trigger.append(badge);
+  trigger.insertAdjacentHTML(
+    "afterbegin",
+    `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+      stroke-linecap="round" stroke-linejoin="round" class="size-4" aria-hidden="true">
+      <path d="M22 12h-4l-3 9L9 3l-3 9H2"/>
+    </svg>`,
+  );
 
   const panel = el("div", {
     class:
-      "shadow-float absolute right-0 z-40 mt-1 hidden max-h-96 w-96 overflow-y-auto rounded-[10px] border border-white/10 bg-[#141414]",
+      "shadow-float absolute right-0 z-40 mt-1 hidden max-h-96 w-96 overflow-y-auto rounded-[10px] border border-[var(--line-strong)] bg-[var(--surface)]",
   });
 
   root.append(trigger, panel);

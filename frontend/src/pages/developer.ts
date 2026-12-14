@@ -10,7 +10,7 @@
 import { debugApi, mcpApi } from "../api";
 import type { ConfigRef, PingReport } from "../api";
 import { showToast } from "../toast";
-import { badge, btn, dropdown, el, field, pageHead, panel, textInput } from "../ui";
+import { badge, btn, collapsible, dropdown, el, field, pageHead, textInput } from "../ui";
 
 export interface PageHandle {
   root: HTMLElement;
@@ -43,18 +43,19 @@ export function createDeveloperPage(): PageHandle {
   const mcpHost = el("div", { class: "flex flex-col gap-2" });
 
   async function loadMcp(): Promise<void> {
-    const card = panel("AI Integration & Model Context Protocol (MCP)");
-    card.body.className = "flex flex-col gap-3 p-3";
+    const card = collapsible("AI integration & Model Context Protocol (MCP)", true);
+    card.meta.textContent = "active";
+    card.body.className = "acc-body flex flex-col gap-3";
 
     const host = window.location.host;
     const endpointUrl = `${window.location.protocol}//${host}/api/mcp`;
 
-    const statusRow = el("div", { class: "flex flex-wrap items-center justify-between gap-2 border-b border-white/5 pb-2" }, [
+    const statusRow = el("div", { class: "flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] pb-2" }, [
       el("div", { class: "flex items-center gap-2" }, [
         el("span", { class: "text-xs font-semibold text-neutral-200", text: "MCP Server Endpoint" }),
         badge("Active (2024-11-05)", "ok"),
       ]),
-      el("code", { class: "font-mono text-xs text-emerald-400 bg-black/40 px-2 py-0.5 rounded border border-white/5", text: endpointUrl }),
+      el("code", { class: "font-mono text-xs text-emerald-400 bg-[var(--bg)] px-2 py-0.5 rounded border border-[var(--line)]", text: endpointUrl }),
     ]);
 
     const infoText = el("p", {
@@ -70,14 +71,14 @@ export function createDeveloperPage(): PageHandle {
       },
     }, null, 2);
 
-    const configBox = el("details", { class: "flex flex-col gap-1 text-xs text-neutral-300 bg-black/30 p-2 rounded border border-white/5" }, [
-      el("summary", { class: "cursor-pointer font-semibold text-neutral-400 hover:text-white", text: "AI Client Configuration (Claude Desktop / Cursor)" }),
-      el("pre", { class: "font-mono text-[11px] text-emerald-300 p-2 bg-[#090d16] rounded overflow-x-auto mt-2", text: claudeConfig }),
+    const configBox = el("details", { class: "flex flex-col gap-1 text-xs text-neutral-300 bg-[var(--bg)] p-2.5 rounded border border-[var(--line)]" }, [
+      el("summary", { class: "cursor-pointer font-semibold text-neutral-400 hover:text-white", text: "AI client configuration (Claude Desktop / Cursor)" }),
+      el("pre", { class: "font-mono text-[11px] text-emerald-300 p-2 bg-black/30 rounded overflow-x-auto mt-2", text: claudeConfig }),
     ]);
 
     // Live AI Self-Test Runner
     const testOutput = el("pre", {
-      class: "font-mono text-[11px] text-neutral-300 p-3 bg-[#090d16] rounded border border-white/5 overflow-x-auto min-h-16 whitespace-pre-wrap",
+      class: "font-mono text-[11px] text-neutral-300 p-3 bg-[var(--bg)] rounded border border-[var(--line)] overflow-x-auto min-h-16 whitespace-pre-wrap",
       text: "Run the AI diagnostic self-test to check homeserver health, Samba (port 445), Docker, and system resources via MCP.",
     });
 
@@ -168,8 +169,9 @@ export function createDeveloperPage(): PageHandle {
   }
 
   function renderPing(report: PingReport): void {
-    const card = panel("endpoint ping");
-    card.body.className = "flex flex-col gap-1 px-3 py-2";
+    const card = collapsible("Endpoint ping", true);
+    card.meta.textContent = `${report.ok_count} ok · ${report.fail_count} failed`;
+    card.body.className = "acc-body flex flex-col gap-1";
     for (const result of report.results) {
       const row = el("div", { class: "flex items-center gap-3 text-[11px]" });
       row.append(
@@ -207,8 +209,9 @@ export function createDeveloperPage(): PageHandle {
   }
 
   function renderConfig(): void {
-    const card = panel("raw config");
-    card.body.className = "flex flex-col gap-2 px-3 py-2";
+    const card = collapsible("Raw config documents", false);
+    card.meta.textContent = `${configs.length} files`;
+    card.body.className = "acc-body flex flex-col gap-2";
 
     // Never say "missing": a document that has not been written yet is still
     // shown, because the endpoint returns the effective (defaults-merged) JSON.
@@ -230,7 +233,7 @@ export function createDeveloperPage(): PageHandle {
 
     const pre = el("pre", {
       class:
-        "max-h-80 overflow-auto rounded-md border border-white/10 bg-[#0d0d0d] p-2 text-[11px] text-neutral-300",
+        "max-h-80 overflow-auto rounded-md border border-[var(--line)] bg-[var(--bg)] p-2.5 text-[11px] text-neutral-300",
       text: "select a document",
     });
     card.body.append(pre);
@@ -262,14 +265,15 @@ export function createDeveloperPage(): PageHandle {
   // -------------------------------------------------------------------------
 
   async function loadSystemLog(): Promise<void> {
-    const card = panel("system log");
-    card.body.className = "flex flex-col gap-2 px-3 py-2";
-    const refresh = btn("refresh", () => void loadSystemLog(), "default", true);
+    const card = collapsible("System log", false);
+    card.meta.textContent = "last 50 lines";
+    card.body.className = "acc-body flex flex-col gap-2";
+    const refresh = btn("Refresh", () => void loadSystemLog(), "default", true);
     card.body.append(
       el("div", { class: "flex flex-wrap items-center gap-2" }, [
         el("span", {
           class: "text-[11px] text-neutral-500",
-          text: "last 50 lines of the stack-stack service",
+          text: "Last 50 lines of the stack-stack service",
         }),
         el("span", { class: "ml-auto" }),
         refresh,
@@ -277,7 +281,7 @@ export function createDeveloperPage(): PageHandle {
     );
     const logBox = el("pre", {
       class:
-        "max-h-80 overflow-auto rounded-md border border-white/10 bg-[#0d0d0d] p-2 text-[11px] text-neutral-300",
+        "max-h-80 overflow-auto rounded-md border border-[var(--line)] bg-[var(--bg)] p-2.5 text-[11px] text-neutral-300",
       text: "loading…",
     });
     card.body.append(logBox);

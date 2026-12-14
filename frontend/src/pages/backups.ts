@@ -15,7 +15,6 @@ import {
   badge,
   btn,
   confirmDialog,
-  button,
   bytes,
   checkbox,
   collapsible,
@@ -81,8 +80,8 @@ export function createBackupsPage(): PageHandle {
   const head = pageHead("Backups", "");
   const statusLine = head.sub;
 
-  const refreshButton = btn("refresh", () => void load());
-  const addButton = btn("+ Create Backup Job", () => openJobWizard(freshJob(), true), "primary");
+  const refreshButton = btn("Refresh", () => void load());
+  const addButton = btn("+ Create backup job", () => openJobWizard(freshJob(), true), "primary");
   head.actions.append(refreshButton, addButton);
 
   const body = el("div", { class: "flex flex-col" });
@@ -240,22 +239,23 @@ export function createBackupsPage(): PageHandle {
     modal.body.className = "flex flex-col gap-2 p-1";
     let currentDir = "";
     const dirTitle = el("div", {
-      class: "font-mono text-xs text-emerald-400 break-all p-1.5 bg-black/40 rounded border border-white/5",
+      class: "font-mono text-xs text-emerald-400 break-all p-1.5 bg-[var(--bg)] rounded border border-[var(--line)]",
       text: "/srv",
     });
     const dirList = el("div", {
-      class: "flex max-h-60 min-h-36 flex-col gap-0.5 overflow-y-auto border border-white/5 p-1 rounded bg-[#0e1118]",
+      class: "flex max-h-60 min-h-36 flex-col gap-0.5 overflow-y-auto border border-[var(--line)] p-1 rounded bg-[var(--bg)]",
     });
 
-    const selectBtn = button(
-      "Select This Directory",
-      "border-emerald-600 bg-emerald-500/20 text-emerald-300 font-semibold px-3 py-1 text-xs",
+    const selectBtn = btn(
+      "Select directory",
       () => {
         if (currentDir) {
           onSelect(currentDir);
           modal.close();
         }
       },
+      "primary",
+      true,
     );
 
     modal.body.append(
@@ -273,13 +273,14 @@ export function createBackupsPage(): PageHandle {
         dirList.replaceChildren();
 
         if (fileState.listing.parent) {
-          const parentBtn = button(
-            ".. (parent directory)",
-            "w-full justify-start text-left text-neutral-400 hover:text-white text-xs py-1 px-1.5",
-            () => {
+          const parentBtn = el("button", {
+            type: "button",
+            class: "w-full text-left text-neutral-400 hover:text-white text-xs py-1 px-1.5 rounded hover:bg-white/[0.04]",
+            text: ".. (parent directory)",
+            onclick: () => {
               void navigateTo(fileState.listing.parent!);
             },
-          );
+          });
           dirList.append(parentBtn);
         }
 
@@ -288,14 +289,15 @@ export function createBackupsPage(): PageHandle {
           dirList.append(el("span", { class: "p-2 italic text-neutral-500 text-xs", text: "no subdirectories" }));
         } else {
           for (const d of dirs) {
-            const btn = button(
-              ` ${d.name}/`,
-              "w-full justify-start text-left text-emerald-400 hover:underline text-xs py-1 px-1.5",
-              () => {
+            const dirBtn = el("button", {
+              type: "button",
+              class: "w-full text-left text-emerald-400 hover:underline text-xs py-1 px-1.5 rounded hover:bg-white/[0.04]",
+              text: `${d.name}/`,
+              onclick: () => {
                 void navigateTo(d.path);
               },
-            );
-            dirList.append(btn);
+            });
+            dirList.append(dirBtn);
           }
         }
       } catch (err) {
@@ -363,9 +365,8 @@ export function createBackupsPage(): PageHandle {
 
     modal.body.append(errorEl);
 
-    const saveBtn = button(
-      "Store Credentials",
-      "border-emerald-600 bg-emerald-500/20 text-emerald-300 font-semibold hover:bg-emerald-500/30 px-4 py-1.5 text-xs shadow-sm",
+    const saveBtn = btn(
+      "Store credentials",
       async () => {
         errorEl.textContent = "";
         if (!password.trim() && !hasSecret(job)) {
@@ -393,14 +394,15 @@ export function createBackupsPage(): PageHandle {
         } catch (err) {
           errorEl.textContent = errorText(err);
           saveBtn.disabled = false;
-          saveBtn.textContent = "Store Credentials";
+          saveBtn.textContent = "Store credentials";
         }
       },
+      "primary",
     );
 
     modal.body.append(
       el("div", { class: "flex justify-end gap-2 pt-2 border-t border-white/10" }, [
-        button("Cancel", "text-neutral-400 hover:text-white text-xs px-3 py-1", () => modal.close()),
+        btn("Cancel", () => modal.close()),
         saveBtn,
       ]),
     );
@@ -510,28 +512,29 @@ export function createBackupsPage(): PageHandle {
               el("span", { class: "text-neutral-400", text: "Browsing:" }),
               el("span", { class: "font-mono text-emerald-400", text: `${dirPath} (snapshot ${snapId})` }),
             ]),
-            button("✕ Close Tree", "text-neutral-400 hover:text-white text-xs px-2 py-0.5", () => {
+            btn("Close tree", () => {
               treeContainer.classList.add("hidden");
               treeContainer.replaceChildren();
-            }),
+            }, "ghost", true),
           );
           treeContainer.append(bar);
 
           if (dirPath !== "/") {
             const parent = dirPath.replace(/\/[^/]*$/, "") || "/";
-            const upBtn = button(
-              ".. (parent directory)",
-              "text-left text-neutral-400 hover:text-white text-xs py-1 px-2",
-              () => {
+            const upBtn = el("button", {
+              type: "button",
+              class: "text-left text-neutral-400 hover:text-white text-xs py-1 px-2",
+              text: ".. (parent directory)",
+              onclick: () => {
                 void openBrowseView(snapId, parent);
               },
-            );
+            });
             treeContainer.append(upBtn);
           }
 
           const entriesList = el("div", {
             class:
-              "flex flex-col max-h-64 overflow-y-auto divide-y divide-white/5 border border-white/5 rounded bg-[#0a0d14] p-1 font-mono text-xs",
+              "flex flex-col max-h-64 overflow-y-auto divide-y divide-[var(--line)] border border-[var(--line)] rounded bg-[var(--bg)] p-1 font-mono text-xs",
           });
           if (!entries || entries.length === 0) {
             entriesList.append(el("span", { class: "p-2 italic text-neutral-500", text: "Directory is empty" }));
@@ -539,13 +542,14 @@ export function createBackupsPage(): PageHandle {
             for (const item of entries) {
               const row = el("div", { class: "flex items-center justify-between py-1 px-2 hover:bg-white/[0.03]" });
               if (item.kind === "dir") {
-                const openDirBtn = button(
-                  ` ${item.name}/`,
-                  "text-sky-300 hover:underline text-xs p-0 text-left",
-                  () => {
+                const openDirBtn = el("button", {
+                  type: "button",
+                  class: "text-sky-300 hover:underline text-xs p-0 text-left",
+                  text: `${item.name}/`,
+                  onclick: () => {
                     void openBrowseView(snapId, item.path);
                   },
-                );
+                });
                 row.append(openDirBtn, el("span", { class: "text-neutral-500 text-[10px]", text: "folder" }));
               } else {
                 const downloadLink = el("a", {
@@ -678,9 +682,14 @@ export function createBackupsPage(): PageHandle {
           const path = job.sources.custom[i];
           const badgeEl = el("div", { class: "flex items-center gap-1.5 px-2 py-1 rounded bg-sky-950/40 border border-sky-800/50 text-sky-300 text-xs" }, [
             el("span", { text: ` ${path}` }),
-            button("✕", "text-sky-400 hover:text-white text-[10px] p-0 font-bold ml-1", () => {
-              job.sources.custom.splice(i, 1);
-              renderCustomPaths();
+            el("button", {
+              type: "button",
+              class: "text-sky-400 hover:text-white text-[10px] p-0 font-bold ml-1",
+              text: "✕",
+              onclick: () => {
+                job.sources.custom.splice(i, 1);
+                renderCustomPaths();
+              },
             }),
           ]);
           customPathsList.append(badgeEl);
@@ -688,9 +697,8 @@ export function createBackupsPage(): PageHandle {
       }
       renderCustomPaths();
 
-      const addFolderBtn = button(
-        "+ Add Directory",
-        "border-sky-600 bg-sky-500/20 text-sky-300 font-semibold px-3 py-1 text-xs hover:bg-sky-500/30",
+      const addFolderBtn = btn(
+        "+ Add directory",
         () => {
           openFolderPicker("Choose custom folder to back up", (dirPath) => {
             if (!job.sources.custom.includes(dirPath)) {
@@ -699,6 +707,8 @@ export function createBackupsPage(): PageHandle {
             }
           });
         },
+        "ghost",
+        true,
       );
 
       customPathsContainer.append(
@@ -736,9 +746,8 @@ export function createBackupsPage(): PageHandle {
             if (job.backend.kind === "local") job.backend.path = v;
           }, { placeholder: "/srv/backups or /mnt/storage/backups" });
 
-          const browseBtn = button(
+          const browseBtn = btn(
             "Browse…",
-            "border-neutral-600 bg-white/5 text-neutral-300 hover:text-white text-xs px-3 py-1",
             () => {
               openFolderPicker("Choose destination folder for repository", (dir) => {
                 if (job.backend.kind === "local") {
@@ -747,6 +756,8 @@ export function createBackupsPage(): PageHandle {
                 }
               });
             },
+            "ghost",
+            true,
           );
 
           backendDetails.append(
@@ -941,7 +952,7 @@ export function createBackupsPage(): PageHandle {
           throw err;
         }
       },
-      "max-w-2xl",
+      { width: "max-w-2xl", finishLabel: isNewJob ? "Create job" : "Save changes" },
     );
   }
 
@@ -984,6 +995,5 @@ export function createBackupsPage(): PageHandle {
     return section;
   }
 
-  void load();
-  return { root };
+  return { root, onShow: () => void load() };
 }

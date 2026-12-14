@@ -101,12 +101,13 @@ const MARKUP = `
       </div>
       <div class="flex items-center gap-2">
         <input data-ref="services-filter" type="search" placeholder="filter…" class="h-5 w-24 rounded border border-white/10 bg-[#141722] px-1.5 text-[10px] text-neutral-200 placeholder-neutral-500 focus:w-36 focus:border-emerald-500/50 focus:outline-none transition-all duration-150"/>
+        <button data-ref="show-hidden-btn" type="button" class="btn btn-ghost btn-sm hidden">show hidden</button>
         <button data-ref="add-bookmark-btn" type="button" class="btn btn-sm">+ bookmark</button>
       </div>
     </div>
     <div data-ref="services-grid" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-6 gap-2 p-2.5"></div>
     <div data-ref="services-empty" class="hidden p-6 text-center text-xs text-neutral-500">
-      No active web services or bookmarks found. Deploy apps from the <a href="#/apps" class="text-emerald-400 hover:underline">App Store</a> or click <span class="text-neutral-400 font-medium">+ bookmark</span>.
+      No active web services or bookmarks found. Deploy apps from <a href="#/containers" class="text-emerald-400 hover:underline">Containers</a> or click <span class="text-neutral-400 font-medium">+ bookmark</span>.
     </div>
   </section>
 
@@ -127,7 +128,7 @@ const MARKUP = `
     </div>
   </section>
 
-  <section class="panel flex h-[140px] flex-col overflow-hidden">
+  <section class="panel flex min-h-[140px] flex-col">
     <div class="panel-title flex shrink-0 items-baseline justify-between gap-3 border-b border-white/5 px-3 py-1.5 text-[10px]">
       <span>CPU</span>
       <span class="flex items-center gap-1" data-ref="cpu-range"></span>
@@ -157,7 +158,7 @@ const MARKUP = `
     <div data-ref="cpu-cores" class="mt-1 flex min-h-0 flex-1 flex-wrap content-start gap-x-1 gap-y-0.5 overflow-hidden px-3 pb-1.5"></div>
   </section>
 
-  <section class="panel flex h-[140px] flex-col overflow-hidden">
+  <section class="panel flex min-h-[140px] flex-col">
     <div class="panel-title shrink-0 border-b border-white/5 px-3 py-1.5 text-[10px]">Memory</div>
     <div class="min-h-0 flex-1 px-3 py-1.5">
       <div class="flex items-baseline justify-between">
@@ -285,7 +286,7 @@ export function createSystemPage(telemetry: Telemetry): PageHandle {
       const active = p.id === currentPowerProfile;
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.textContent = `${p.icon} ${p.label}`;
+      btn.textContent = p.label;
       btn.className = active
         ? "rounded border border-sky-500/50 bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-400 font-medium"
         : "rounded border border-white/10 px-1.5 py-0.5 text-[10px] text-neutral-500 transition-colors duration-200 hover:text-neutral-200";
@@ -727,6 +728,7 @@ export function createSystemPage(telemetry: Telemetry): PageHandle {
   // --- Services & Applications Launcher ----------------------------------
   const servicesCountEl = ref<HTMLElement>("services-count");
   const servicesFilterEl = ref<HTMLInputElement>("services-filter");
+  const showHiddenBtn = ref<HTMLButtonElement>("show-hidden-btn");
   const addBookmarkBtn = ref<HTMLButtonElement>("add-bookmark-btn");
   const servicesGridEl = ref<HTMLElement>("services-grid");
   let hiddenServices = loadHiddenServices();
@@ -749,6 +751,9 @@ export function createSystemPage(telemetry: Telemetry): PageHandle {
 
     for (const c of containers) {
       const name = (c.app_id || c.name).replace(/^\//, "");
+      if (hiddenServices.has(name)) {
+        continue;
+      }
       if (c.web_urls && c.web_urls.length > 0) {
         items.push({
           id: c.id,
@@ -797,6 +802,7 @@ export function createSystemPage(telemetry: Telemetry): PageHandle {
     servicesCountEl.textContent =
       `${items.filter((i) => i.running).length} active` +
       (hiddenServices.size ? ` · ${hiddenServices.size} hidden` : "");
+    showHiddenBtn.classList.toggle("hidden", hiddenServices.size === 0);
 
     if (filtered.length === 0) {
       servicesGridEl.innerHTML = "";
@@ -810,7 +816,7 @@ export function createSystemPage(telemetry: Telemetry): PageHandle {
     for (const item of filtered) {
       const card = document.createElement("div");
       card.className =
-        "group relative flex flex-col justify-between rounded-lg border border-white/10 bg-[#0f1219]/90 p-2.5 hover:border-white/20 hover:bg-white/[0.04] transition-all duration-150";
+        "group relative flex flex-col justify-between rounded-lg border border-[var(--line)] bg-[var(--surface)] p-2.5 hover:border-[var(--line-strong)] hover:bg-[var(--surface-2)] transition-all duration-150";
 
       const top = document.createElement("div");
       top.className = "flex items-start justify-between gap-2";
@@ -850,7 +856,7 @@ export function createSystemPage(telemetry: Telemetry): PageHandle {
       openLink.rel = "noopener noreferrer";
       openLink.className =
         "flex items-center gap-1 rounded border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] font-medium text-neutral-300 transition-colors group-hover:border-emerald-500/40 group-hover:bg-emerald-500/10 group-hover:text-emerald-400";
-      openLink.innerHTML = `open <span class="text-[9px]">↗</span>`;
+      openLink.textContent = "Open";
 
       actionWrap.append(openLink);
       bottom.append(portEl, actionWrap);
@@ -879,6 +885,12 @@ export function createSystemPage(telemetry: Telemetry): PageHandle {
       servicesGridEl.append(card);
     }
   }
+
+  showHiddenBtn.addEventListener("click", () => {
+    hiddenServices.clear();
+    saveHiddenServices(hiddenServices);
+    renderServices();
+  });
 
   servicesFilterEl.addEventListener("input", () => {
     filterText = servicesFilterEl.value;
@@ -951,8 +963,6 @@ export function createSystemPage(telemetry: Telemetry): PageHandle {
       renderServices();
     }
   }
-
-  void loadServices();
 
   return {
     root,

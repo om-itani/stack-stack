@@ -1,15 +1,32 @@
 /**
  * Reverse-proxy tab (mounted inside the Network page).
  *
- * Self-contained: it talks only to `/api/proxy`and `/api/ca`, so the Network
- * page's draft/apply machinery is untouched. Route edits go through the
- * dedicated create/update/delete endpoints so the backend can issue a
- * certificate and rewrite DNS as part of the same operation.
+ * Self-contained: talks to `/api/proxy`, `/api/ca`, and `/api/containers` (for
+ * container upstream suggestions), leaving the Network page's draft/apply
+ * machinery untouched.
  */
 
-import { caApi, proxyApi } from "../api";
-import type { CaState, LeafInfo, ProxyRoute, ProxyState, StepResult } from "../api";
-import { button, checkbox, el, emptyNote, field, panel, select, textInput, wizard } from "../ui";
+import { caApi, containersApi, proxyApi } from "../api";
+import type { CaState, Container, LeafInfo, ProxyRoute, ProxyState, StepResult } from "../api";
+import { showToast } from "../toast";
+import {
+  badge,
+  btn,
+  checkbox,
+  collapsible,
+  confirmDialog,
+  dropdown,
+  el,
+  emptyNote,
+  field,
+  openModal,
+  rowLine,
+  sectionList,
+  select,
+  skeleton,
+  textInput,
+  wizard,
+} from "../ui";
 
 type UpstreamKind = "container" | "url";
 
@@ -29,56 +46,66 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-export function buildProxyTab(): HTMLElement {
+export interface ProxyTabHandle {
+  root: HTMLElement;
+  refresh: () => void;
+}
+
+export function createProxyTab(): ProxyTabHandle {
   const root = el("div", { class: "flex flex-col gap-2" });
 
   let state: ProxyState | null = null;
   let ca: CaState | null = null;
-  let editing: ProxyRoute | null = null;
-  let isNew = false;
+  let containers: Container[] = [];
   let busy = false;
   let status = "";
+  let statusTone: "muted" | "ok" | "error" = "muted";
   let report: StepResult[] | null = null;
   let loaded = false;
 
-  const statusLine = el("span", { class: "tabular text-[11px] text-neutral-500" });
-  const runningBadge = el("span", { class: "tabular text-[10px]" });
+  const openSections = new Map<string, boolean>();
+  const statusLine = el("div", { class: "tabular text-[11px] text-neutral-500 min-h-4" });
   const body = el("div", { class: "flex flex-col gap-2" });
 
-  const refreshButton = button("refresh", "", () => void load());
-  const preflightButton = button("check ports", "", () => void runPreflight());
-  const toggleButton = button("", "", () => void toggleFrontDoor());
-  const addButton = button("add route", "text-emerald-400 hover:border-emerald-500", () => {
-    editing = blankRoute();
-    isNew = true;
-    openRouteWizard();
-    render();
-  });
+  root.append(statusLine, body);
 
-  const header = el("div", { class: "flex flex-wrap items-center gap-2" }, [
-    el("span", { class: "text-neutral-300", text: "reverse proxy" }),
-    runningBadge,
-    refreshButton,
-    preflightButton,
-    toggleButton,
-    addButton,
-    el("span", { class: "ml-auto" }, [statusLine]),
-  ]);
+  function section(id: string, title: string, meta: string, startOpen = false) {
+    const open = openSections.has(id) ? Boolean(openSections.get(id)) : startOpen;
+    const sec = collapsible(title, open);
+    sec.meta.textContent = meta;
+    sec.root.addEventListener("toggle", () => openSections.set(id, sec.root.open));
+    return sec;
+  }
 
-  root.append(header, body);
+  function setStatus(text: string, tone: "muted" | "ok" | "error" = "muted"): void {
+    status = text;
+    statusTone = tone;
+    statusLine.textContent = text;
+    statusLine.className =
+      tone === "error"
+        ? "tabular text-[11px] text-rose-400 min-h-4"
+        : tone === "ok"
+          ? "tabular text-[11px] text-emerald-400 min-h-4"
+          : "tabular text-[11px] text-neutral-500 min-h-4";
+  }
 
   async function load(): Promise<void> {
     if (busy) return;
     busy = true;
-    status = "loading…";
+    setStatus("loading…");
     render();
     try {
-      const [proxyState, caState] = await Promise.all([proxyApi.state(), caApi.state()]);
+      const [proxyState, caState, ctrList] = await Promise.all([
+        proxyApi.state(),
+        caApi.state(),
+        containersApi.containers().catch(() => [] as Container[]),
+      ]);
       state = proxyState;
       ca = caState;
-      status = "";
+      containers = ctrList;
+      setStatus("");
     } catch (err) {
-      status = errorText(err);
+      setStatus(errorText(err), "error");
     } finally {
       busy = false;
       loaded = true;
@@ -87,67 +114,125 @@ export function buildProxyTab(): HTMLElement {
   }
 
   async function runPreflight(): Promise<void> {
+    if (busy) return;
+    busy = true;
+    setStatus("checking ports…");
+    render();
     try {
       const checks = await proxyApi.preflight();
       if (state) state.preflight = checks;
-      status = checks.every((c) => c.available) ? "ports are free" : "a port is in use";
+      const allFree = checks.every((c) => c.available);
+      setStatus(allFree ? "ports :80 and :443 are free" : "one or more ports are in use", allFree ? "ok" : "error");
     } catch (err) {
-      status = errorText(err);
+      setStatus(errorText(err), "error");
+    } finally {
+      busy = false;
+      render();
     }
-    render();
   }
 
   async function toggleFrontDoor(): Promise<void> {
     if (!state || busy) return;
     busy = true;
-    status = state.running ? "stopping…" : "starting…";
+    setStatus(state.running ? "stopping front door…" : "starting front door…");
     render();
     try {
       state = await proxyApi.enable(!state.running);
       ca = await caApi.state();
-      status = state.running ? "front door is up" : "front door is down";
+      setStatus(state.running ? "front door is running" : "front door stopped", "ok");
     } catch (err) {
-      status = errorText(err);
+      setStatus(errorText(err), "error");
     } finally {
       busy = false;
       render();
     }
   }
 
-  async function submitRoute(): Promise<void> {
-    if (!editing) return;
+  async function submitRoute(route: ProxyRoute, isNew: boolean): Promise<void> {
     busy = true;
-    status = "saving…";
+    setStatus("saving route…");
     render();
     try {
       const result = isNew
-        ? await proxyApi.createRoute(editing)
-        : await proxyApi.updateRoute(editing.id, editing);
+        ? await proxyApi.createRoute(route)
+        : await proxyApi.updateRoute(route.id, route);
       state = result.state;
       report = result.steps;
-      editing = null;
-      isNew = false;
-      status = "saved";
+      setStatus(`saved ${route.hostname}`, "ok");
+      showToast({ tone: "ok", title: isNew ? "Route added" : "Route updated", message: route.hostname });
     } catch (err) {
-      status = errorText(err);
+      setStatus(errorText(err), "error");
+      throw err;
     } finally {
       busy = false;
       render();
     }
   }
 
-  async function removeRoute(id: string): Promise<void> {
-    if (busy) return;
+  async function removeRoute(route: ProxyRoute): Promise<void> {
+    const confirmed = await confirmDialog({
+      title: "Delete proxy route",
+      message: `Stop routing "${route.hostname}" through the reverse proxy? Its TLS certificate will no longer be served here.`,
+      confirmLabel: "Delete route",
+      danger: true,
+    });
+    if (!confirmed || busy) return;
     busy = true;
-    status = "removing…";
+    setStatus(`removing ${route.hostname}…`);
     render();
     try {
-      const result = await proxyApi.deleteRoute(id);
+      const result = await proxyApi.deleteRoute(route.id);
       state = result.state;
       report = result.steps;
-      status = "removed";
+      setStatus(`removed ${route.hostname}`, "ok");
     } catch (err) {
-      status = errorText(err);
+      setStatus(errorText(err), "error");
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+
+  async function initCa(): Promise<void> {
+    if (busy) return;
+    busy = true;
+    setStatus("creating internal CA…");
+    render();
+    try {
+      await caApi.init();
+      ca = await caApi.state();
+      if (state) state = await proxyApi.state();
+      setStatus("internal CA created", "ok");
+      showToast({ tone: "ok", title: "Internal CA created", message: "Install ca.crt on client devices to trust HTTPS routes." });
+    } catch (err) {
+      setStatus(errorText(err), "error");
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+
+  async function copyUrl(url: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast({ tone: "ok", title: "Copied", message: url });
+    } catch {
+      setStatus(url);
+    }
+  }
+
+  async function renew(route: ProxyRoute): Promise<void> {
+    if (busy) return;
+    busy = true;
+    setStatus(`issuing certificate for ${route.hostname}…`);
+    render();
+    try {
+      await caApi.issue(route.hostname);
+      state = await proxyApi.state();
+      setStatus(`certificate issued for ${route.hostname}`, "ok");
+      showToast({ tone: "ok", title: "Certificate renewed", message: route.hostname });
+    } catch (err) {
+      setStatus(errorText(err), "error");
     } finally {
       busy = false;
       render();
@@ -156,283 +241,351 @@ export function buildProxyTab(): HTMLElement {
 
   function render(): void {
     statusLine.textContent = status;
-    if (state) {
-      runningBadge.textContent = state.running ? "on" : "off";
-      runningBadge.className = state.running
-        ? "tabular text-[10px] text-emerald-400"
-        : "tabular text-[10px] text-neutral-500";
-      toggleButton.textContent = state.running ? "stop :80/:443" : "start :80/:443";
-      toggleButton.disabled = busy;
-    }
-    toggleButton.disabled = busy || !state;
+    statusLine.className =
+      statusTone === "error"
+        ? "tabular text-[11px] text-rose-400 min-h-4"
+        : statusTone === "ok"
+          ? "tabular text-[11px] text-emerald-400 min-h-4"
+          : "tabular text-[11px] text-neutral-500 min-h-4";
 
     body.replaceChildren();
 
     if (!loaded) {
-      body.append(emptyNote("loading…"));
+      body.append(skeleton("h-12"), skeleton("h-12"), skeleton("h-24"));
       return;
     }
     if (!state) {
-      body.append(emptyNote(status || "the proxy API is unavailable"));
+      body.append(emptyNote(status || "The proxy API is unavailable."));
       return;
     }
 
-    body.append(frontDoorPanel(), caPanel());
-    const changes = reportPanel();
-    if (changes) body.append(changes);
-    body.append(routesPanel());
+    if (report && report.length > 0) {
+      body.append(reportBanner());
+    }
+    body.append(routesSection(), frontDoorSection(), caSection());
   }
 
-  function frontDoorPanel(): HTMLElement {
-    const { root: card, body: cardBody } = panel("front door");
-    cardBody.className = "flex flex-col gap-1 px-3 py-2 text-[11px]";
-
-    cardBody.append(
-      el("div", {
-        class: "flex flex-wrap gap-x-4 gap-y-1 text-neutral-400",
-        text: `admin host: ${state!.admin_hostname}   ·   http :${state!.http_port}   ·   https :${state!.https_port}   ·   certs loaded: ${state!.tls_ready ? "yes" : "no"}`,
-      }),
-    );
-    for (const check of state!.preflight) {
-      cardBody.append(
-        el("div", {
-          class: check.available ? "text-emerald-400" : "text-amber-400",
-          text: `${check.role} :${check.port} — ${check.detail}`,
-        }),
-      );
-    }
-    return card;
-  }
-
-  function caPanel(): HTMLElement {
-    const { root: card, body: cardBody } = panel("internal CA");
-    cardBody.className = "flex flex-col gap-2 px-3 py-2 text-[11px]";
-    const info = ca?.info;
-
-    if (!info?.configured) {
-      cardBody.append(
-        el("div", { class: "text-neutral-400", text: "No internal CA yet." }),
-        button("create CA", "", () => void initCa()),
-      );
-      if (info?.error) {
-        cardBody.append(el("div", { class: "text-rose-400", text: info.error }));
-      }
-      return card;
-    }
-
-    cardBody.append(
-      el("div", {
-        class: "text-neutral-400",
-        text: `${info.subject ?? "CA"} · expires ${info.not_after ?? "unknown"} (${info.days_remaining ?? "?"} days)`,
-      }),
-    );
-    const link = el("a", {
-      href: caApi.downloadPath,
-      class: "text-emerald-400 underline",
-      text: "download ca.crt",
+  function reportBanner(): HTMLElement {
+    const box = el("div", {
+      class: "panel flex flex-col gap-0.5 px-3.5 py-2.5 text-[11px]",
     });
-    cardBody.append(el("div", { class: "flex gap-3" }, [link]));
-
-    if (ca?.trust.length) {
-      const details = document.createElement("details");
-      details.className = "text-neutral-400";
-      details.append(el("summary", { text: "trust instructions" }));
-      for (const entry of ca.trust) {
-        const block = el("div", { class: "mt-1" });
-        block.append(el("div", { class: "text-neutral-300", text: entry.os }));
-        for (const line of entry.steps) {
-          block.append(el("div", { class: "pl-3 text-neutral-500", text: `• ${line}` }));
-        }
-        details.append(block);
-      }
-      cardBody.append(details);
-    }
-    return card;
-  }
-
-  async function initCa(): Promise<void> {
-    try {
-      status = "creating CA…";
-      render();
-      await caApi.init();
-      ca = await caApi.state();
-      if (state) state = await proxyApi.state();
-      status = "CA created";
-    } catch (err) {
-      status = errorText(err);
-    }
-    render();
-  }
-
-  function reportPanel(): HTMLElement | null {
-    if (!report || report.length === 0) return null;
-    const { root: card, body: cardBody } = panel("last change");
-    cardBody.className = "flex flex-col gap-0.5 px-3 py-2 text-[11px]";
-    for (const step of report) {
-      cardBody.append(
+    for (const step of report ?? []) {
+      box.append(
         el("div", {
           class: step.ok ? "text-emerald-400" : "text-rose-400",
           text: `${step.ok ? "ok" : "fail"} · ${step.subsystem}: ${step.detail}`,
         }),
       );
     }
-    return card;
+    return box;
   }
 
   function certFor(hostname: string): LeafInfo | undefined {
     return state!.certificates.find((leaf) => leaf.hostname.toLowerCase() === hostname.toLowerCase());
   }
 
-  function routesPanel(): HTMLElement {
-    const { root: card, body: cardBody } = panel("routes");
-    cardBody.className = "flex flex-col gap-1 px-3 py-2";
+  function routesSection(): HTMLElement {
+    const routes = state!.config.routes;
+    const sec = section("proxy-routes", "Proxy routes", `${routes.length} configured`, true);
 
-    if (state!.config.routes.length === 0) {
-      cardBody.append(emptyNote("no routes yet — add one to publish an app on a hostname"));
-      return card;
-    }
-
-    const table = el("table", { class: "w-full text-[11px]" });
-    const head = el("tr", {}, [
-      el("th", { class: "px-2 py-1 text-left text-[10px] uppercase text-neutral-600", text: "hostname" }),
-      el("th", { class: "px-2 py-1 text-left text-[10px] uppercase text-neutral-600", text: "upstream" }),
-      el("th", { class: "px-2 py-1 text-left text-[10px] uppercase text-neutral-600", text: "tls" }),
-      el("th", { class: "px-2 py-1 text-left text-[10px] uppercase text-neutral-600", text: "cert" }),
-      el("th", { class: "px-2 py-1" }),
-    ]);
-    table.append(el("thead", {}, [head]));
-
-    const tbody = el("tbody");
-    for (const route of state!.config.routes) {
+    const rows = routes.map((route) => {
       const upstream =
         route.upstream.kind === "container"
           ? `container ${route.upstream.id}${route.upstream.port ? `:${route.upstream.port}` : ""}`
           : route.upstream.url;
       const leaf = certFor(route.hostname);
-      const certText = !route.enabled
-        ? "—"
+      const certTone = !route.enabled
+        ? "muted"
         : route.tls === "off"
-          ? "http only"
+          ? "muted"
+          : leaf
+            ? leaf.needs_renewal
+              ? "warn"
+              : "ok"
+            : "err";
+      const certLabel = !route.enabled
+        ? "disabled"
+        : route.tls === "off"
+          ? "HTTP only"
           : leaf
             ? `${leaf.ca_signed ? "CA" : "extern"} · ${leaf.days_remaining ?? "?"}d${leaf.needs_renewal ? " (renew)" : ""}`
-            : "missing";
+            : "cert missing";
 
       const openUrl = `${route.tls === "off" ? "http" : "https"}://${route.hostname}`;
-      const row = el("tr", {}, [
-        el("td", { class: "px-2 py-1 text-neutral-300", text: route.hostname }),
-        el("td", { class: "px-2 py-1 text-neutral-500", text: upstream }),
-        el("td", { class: "px-2 py-1 text-neutral-500", text: `${route.tls}${route.enabled ? "" : " (off)"}` }),
-        el("td", {
-          class: leaf?.needs_renewal ? "px-2 py-1 text-amber-400" : "px-2 py-1 text-neutral-500",
-          text: certText,
+      const openLink = el("a", {
+        href: openUrl,
+        target: "_blank",
+        rel: "noreferrer",
+        class: "btn btn-ghost btn-sm text-emerald-400",
+        text: "Open",
+      });
+
+      return rowLine({
+        name: route.hostname || route.id,
+        sub: `${upstream}${route.comment ? ` · ${route.comment}` : ""}`,
+        tags: [
+          route.enabled ? badge("on", "ok") : badge("off", "muted"),
+          badge(certLabel, certTone),
+        ],
+        actions: [
+          openLink,
+          btn("Copy", () => void copyUrl(openUrl), "ghost", true),
+          ...(route.tls === "ca-managed"
+            ? [btn("Renew", () => void renew(route), "ghost", true)]
+            : []),
+          btn("Edit", () => openRouteWizard(structuredClone(route), false), "ghost", true),
+          btn("Remove", () => void removeRoute(route), "ghost", true),
+        ],
+      });
+    });
+
+    sec.body.append(
+      sectionList(
+        rows,
+        "Add route",
+        () => openRouteWizard(blankRoute(), true),
+        "No routes yet. Add one to expose an app or container on a local hostname.",
+      ),
+    );
+    return sec.root;
+  }
+
+  function frontDoorSection(): HTMLElement {
+    const sec = section(
+      "proxy-frontdoor",
+      "Front door (:80 / :443)",
+      state!.running ? "running" : "stopped",
+      false,
+    );
+
+    const toggle = btn(
+      state!.running ? "Stop :80/:443" : "Start :80/:443",
+      () => void toggleFrontDoor(),
+      state!.running ? "danger" : "primary",
+      true,
+    );
+    toggle.disabled = busy;
+
+    const checkBtn = btn("Check ports", () => void runPreflight(), "ghost", true);
+    checkBtn.disabled = busy;
+
+    const refreshBtn = btn("Refresh", () => void load(), "ghost", true);
+    refreshBtn.disabled = busy;
+
+    sec.body.append(
+      rowLine({
+        name: state!.running ? "Listening on HTTP & HTTPS" : "Front door is stopped",
+        sub: `Admin host: ${state!.admin_hostname} · HTTP :${state!.http_port} · HTTPS :${state!.https_port}`,
+        tags: [
+          badge(state!.running ? "active" : "stopped", state!.running ? "ok" : "muted"),
+          badge(state!.tls_ready ? "TLS ready" : "no TLS certs", state!.tls_ready ? "ok" : "warn"),
+        ],
+        actions: [refreshBtn, checkBtn, toggle],
+      }),
+    );
+
+    for (const check of state!.preflight) {
+      sec.body.append(
+        rowLine({
+          name: `${check.role} (port ${check.port})`,
+          sub: check.detail,
+          tags: [badge(check.available ? "free" : "in use", check.available ? "ok" : "warn")],
         }),
-        el("td", { class: "px-2 py-1 text-right" }, [
-          el("a", { href: openUrl, target: "_blank", class: "mr-2 text-emerald-400 underline", text: "open" }),
-          button("copy", "mr-2 text-[10px]", () => void copyUrl(openUrl)),
-          button("renew", "mr-2 text-[10px]", () => void renew(route)),
-          button("edit", "mr-2 text-[10px]", () => {
-            editing = structuredClone(route);
-            isNew = false;
-            openRouteWizard();
-          }),
-          button("delete", "text-[10px] text-rose-400 hover:border-rose-500", () => void removeRoute(route.id)),
-        ]),
+      );
+    }
+
+    return sec.root;
+  }
+
+  function caSection(): HTMLElement {
+    const info = ca?.info;
+    const sec = section(
+      "proxy-ca",
+      "Internal certificate authority",
+      info?.configured ? `${info.days_remaining ?? "?"} days left` : "not initialized",
+      false,
+    );
+
+    if (!info?.configured) {
+      sec.body.append(
+        rowLine({
+          name: "No internal CA created yet",
+          sub: info?.error || "Create an internal CA so reverse-proxy routes get automatic trusted HTTPS certificates.",
+          tags: [badge("unconfigured", "muted")],
+          actions: [btn("Create CA", () => void initCa(), "primary", true)],
+        }),
+      );
+      return sec.root;
+    }
+
+    const dlBtn = el("a", {
+      href: caApi.downloadPath,
+      class: "btn btn-sm",
+      text: "Download ca.crt",
+    });
+
+    const trustBtn = btn("Trust instructions", () => openTrustModal(), "ghost", true);
+
+    sec.body.append(
+      rowLine({
+        name: info.subject ?? "Internal CA",
+        sub: `Expires ${info.not_after ?? "unknown"}`,
+        tags: [
+          badge(
+            `${info.days_remaining ?? "?"}d left`,
+            (info.days_remaining ?? 99) < 30 ? "warn" : "ok",
+          ),
+        ],
+        actions: [trustBtn, dlBtn],
+      }),
+    );
+
+    return sec.root;
+  }
+
+  function openTrustModal(): void {
+    const modal = openModal("Install internal CA certificate", "max-w-lg");
+    modal.body.className = "flex flex-col gap-3";
+    if (!ca?.trust.length) {
+      modal.body.append(emptyNote("No platform trust instructions available."));
+      return;
+    }
+    for (const entry of ca.trust) {
+      const card = el("div", { class: "rounded-lg border border-[var(--line)] bg-[var(--bg)] p-3" }, [
+        el("div", { class: "text-xs font-semibold text-neutral-200 mb-1.5", text: entry.os }),
+        ...entry.steps.map((line) =>
+          el("div", { class: "text-[11px] text-neutral-400 leading-relaxed pl-2", text: `• ${line}` }),
+        ),
       ]);
-      tbody.append(row);
+      modal.body.append(card);
     }
-    table.append(tbody);
-    cardBody.append(table);
-    return card;
+    modal.body.append(
+      el("div", { class: "flex justify-end pt-1" }, [btn("Done", () => modal.close(), "primary")]),
+    );
   }
 
-  async function copyUrl(url: string): Promise<void> {
-    try {
-      await navigator.clipboard.writeText(url);
-      status = `copied ${url}`;
-    } catch {
-      status = url;
-    }
-    render();
-  }
-
-  async function renew(route: ProxyRoute): Promise<void> {
-    try {
-      status = "issuing…";
-      render();
-      await caApi.issue(route.hostname);
-      state = await proxyApi.state();
-      status = `certificate issued for ${route.hostname}`;
-    } catch (err) {
-      status = errorText(err);
-    }
-    render();
-  }
-
-  /**
-   * The route editor is a wizard, not an inline panel.
-   *
-   * It used to open as a card underneath the route row, which pushed the list
-   * down and left the user hunting for what had just appeared. A modal keeps
-   * the list still and steps through the handful of decisions in order.
-   */
-  function openRouteWizard(): void {
-    const route = editing!;
+  function openRouteWizard(route: ProxyRoute, isNew: boolean): void {
     let upstreamKind: UpstreamKind = route.upstream.kind;
 
     wizard(
-      isNew ? "Add route" : "Edit " + (route.hostname || route.id || "route"),
+      isNew ? "Add proxy route" : `Edit ${route.hostname || route.id || "route"}`,
       [
         {
           title: "Address",
-          description:
-            "A hostname this machine will answer on, and where the traffic should actually go.",
+          description: "The hostname this machine answers on. Local DNS is updated to point it here.",
           render: (host) => {
             host.append(
-              field("Hostname", textInput(route.hostname, (v) => { route.hostname = v; }, { placeholder: "app.omaritani.dev" }),
-                "The name people type. DNS is rewritten to point it at this machine."),
-              field("Route id", textInput(route.id, (v) => { route.id = v; }, { placeholder: "left blank to derive" }),
-                "A short internal label. Usually the first part of the hostname."),
+              field(
+                "Hostname",
+                textInput(route.hostname, (v) => { route.hostname = v; }, { placeholder: "app.home.lan" }),
+                "The domain name typed in the browser.",
+              ),
+              field(
+                "Route ID (optional)",
+                textInput(route.id, (v) => { route.id = v; }, { placeholder: "derived from hostname if blank" }),
+                "Short identifier for this route.",
+              ),
             );
+            if (!isNew) {
+              const idInput = host.querySelectorAll("input")[1];
+              if (idInput) idInput.disabled = true;
+            }
           },
           isValid: () => route.hostname.trim().length > 0,
         },
         {
           title: "Destination",
-          description: "Where requests are sent once they arrive.",
+          description: "Where incoming requests for this hostname should be forwarded.",
           render: (host) => {
-            const kindSelect = select(upstreamKind, [
-              ["container", "A Docker container on this machine"],
-              ["url", "A URL or address"],
-            ], (value) => {
-              upstreamKind = value as UpstreamKind;
-              route.upstream = upstreamKind === "container"
-                ? { kind: "container", id: "", port: null }
-                : { kind: "url", url: "" };
-              renderWizard();
-            });
-            host.append(field("Send to", kindSelect));
+            const detailBox = el("div", { class: "flex flex-col gap-3" });
 
-            if (route.upstream.kind === "container") {
-              host.append(
-                field("Container name", textInput(route.upstream.id, (v) => {
-                  if (route.upstream.kind === "container") route.upstream.id = v;
-                }, { placeholder: "jellyfin" }),
-                "The container name as Docker reports it, for example jellyfin."),
-                field("Container port", textInput(String(route.upstream.port ?? ""), (v) => {
-                  if (route.upstream.kind === "container") {
-                    route.upstream.port = v.trim() === "" ? null : Number.parseInt(v, 10) || null;
-                  }
-                }, { placeholder: "8096" }),
-                "The port inside the container. Leave blank to use the host port."),
-              );
-            } else {
-              host.append(
-                field("Address", textInput(route.upstream.url, (v) => {
-                  if (route.upstream.kind === "url") route.upstream.url = v;
-                }, { placeholder: "http://127.0.0.1:8096" }),
-                "Include http:// or https:// and the port, for example http://127.0.0.1:8096."),
-              );
+            function paintDestination(): void {
+              detailBox.replaceChildren();
+              const upstream = route.upstream;
+              if (upstream.kind === "container") {
+                const containerOptions = containers.map((c) => ({
+                  value: c.name.replace(/^\//, ""),
+                  label: c.name.replace(/^\//, ""),
+                  hint: `${c.state}${c.ports.length ? ` · ports ${c.ports.map((p) => p.private).join(", ")}` : ""}`,
+                }));
+                if (upstream.id && !containerOptions.some((o) => o.value === upstream.id)) {
+                  containerOptions.unshift({ value: upstream.id, label: upstream.id, hint: "configured" });
+                }
+
+                if (containerOptions.length > 0) {
+                  const picker = dropdown(
+                    upstream.id,
+                    containerOptions,
+                    (v) => {
+                      upstream.id = v;
+                    },
+                    "Choose a container…",
+                  );
+                  detailBox.append(field("Container", picker.root, "Running or stopped Docker container on this host."));
+                } else {
+                  detailBox.append(
+                    field(
+                      "Container name",
+                      textInput(
+                        upstream.id,
+                        (v) => {
+                          upstream.id = v;
+                        },
+                        { placeholder: "jellyfin" },
+                      ),
+                      "The container name as Docker reports it.",
+                    ),
+                  );
+                }
+
+                detailBox.append(
+                  field(
+                    "Container port (optional)",
+                    textInput(
+                      String(upstream.port ?? ""),
+                      (v) => {
+                        upstream.port = v.trim() === "" ? null : Number.parseInt(v, 10) || null;
+                      },
+                      { placeholder: "8096" },
+                    ),
+                    "Port inside the container. Leave blank to auto-detect.",
+                  ),
+                );
+              } else {
+                detailBox.append(
+                  field(
+                    "Target URL",
+                    textInput(
+                      upstream.url,
+                      (v) => {
+                        upstream.url = v;
+                      },
+                      { placeholder: "http://127.0.0.1:8096" },
+                    ),
+                    "Include http:// or https:// and the port.",
+                  ),
+                );
+              }
             }
+
+            const kindSelect = select(
+              upstreamKind,
+              [
+                ["container", "A Docker container on this machine"],
+                ["url", "A custom URL or IP:port"],
+              ],
+              (value) => {
+                upstreamKind = value as UpstreamKind;
+                route.upstream =
+                  upstreamKind === "container"
+                    ? { kind: "container", id: "", port: null }
+                    : { kind: "url", url: "" };
+                paintDestination();
+              },
+            );
+
+            host.append(field("Send traffic to", kindSelect), detailBox);
+            paintDestination();
           },
           isValid: () =>
             route.upstream.kind === "container"
@@ -441,40 +594,69 @@ export function buildProxyTab(): HTMLElement {
         },
         {
           title: "Encryption",
-          description: "How the connection to the browser is secured.",
+          description: "How HTTPS connections to the browser are secured.",
           render: (host) => {
-            host.append(
-              field("Certificate", select(route.tls, [
-                ["ca-managed", "Internal CA — issued and renewed here"],
-                ["cert", "A named certificate already installed"],
-                ["off", "None — plain HTTP"],
-              ], (value) => {
-                route.tls = value as ProxyRoute["tls"];
-                renderWizard();
-              })),
-              checkbox(route.enabled, (v) => { route.enabled = v; }, "Enable this route"),
-              field("Note", textInput(route.comment, (v) => { route.comment = v; }, { placeholder: "optional" })),
-            );
-            if (route.tls === "cert") {
-              host.append(
-                field("Certificate name", textInput(route.tls_cert ?? "", (v) => { route.tls_cert = v; }, { placeholder: "wildcard-omaritani" }),
-                  "The name of an installed certificate, for example wildcard-omaritani."),
-              );
+            const certBox = el("div", { class: "flex flex-col gap-3" });
+
+            function paintCert(): void {
+              certBox.replaceChildren();
+              if (route.tls === "cert") {
+                certBox.append(
+                  field(
+                    "Certificate name",
+                    textInput(
+                      route.tls_cert ?? "",
+                      (v) => {
+                        route.tls_cert = v.trim() || null;
+                      },
+                      { placeholder: "wildcard-home" },
+                    ),
+                    "Name of an installed certificate under Network → Services → Certificates.",
+                  ),
+                );
+              }
             }
+
+            host.append(
+              field(
+                "TLS mode",
+                select(
+                  route.tls,
+                  [
+                    ["ca-managed", "Internal CA — issued and renewed automatically"],
+                    ["cert", "Named certificate already installed"],
+                    ["off", "None — plain HTTP"],
+                  ],
+                  (value) => {
+                    route.tls = value as ProxyRoute["tls"];
+                    paintCert();
+                  },
+                ),
+              ),
+              certBox,
+              checkbox(route.enabled, (v) => { route.enabled = v; }, "Enable this route"),
+              field("Note (optional)", textInput(route.comment, (v) => { route.comment = v; }, { placeholder: "Media server" })),
+            );
+            paintCert();
           },
         },
       ],
       async () => {
-        await submitRoute();
+        route.hostname = route.hostname.trim();
+        route.id = route.id.trim();
+        await submitRoute(route, isNew);
       },
+      { finishLabel: isNew ? "Create route" : "Save changes" },
     );
   }
 
-  // The wizard's step bodies re-render when a select changes shape, so the
-  // wizard is rebuilt from the step the user is on. Keeping this as a single
-  // function avoids threading a render callback through every closure.
-  let renderWizard = (): void => {};
-
   void load();
-  return root;
+  return {
+    root,
+    refresh: () => void load(),
+  };
+}
+
+export function buildProxyTab(): HTMLElement {
+  return createProxyTab().root;
 }

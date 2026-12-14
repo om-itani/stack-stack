@@ -10,6 +10,7 @@ import { authApi, usersApi } from "../api";
 import type { UserRole, UserSummary } from "../api";
 import { showToast } from "../toast";
 import {
+  badge,
   btn,
   confirmDialog,
   dataTable,
@@ -130,13 +131,9 @@ export function createUsersPage(): PageHandle {
   }
 
   function roleBadge(role: UserRole): HTMLElement {
-    const tone = role === "admin" ? "text-purple-300" : role === "operator" ? "text-emerald-300" : "text-neutral-300";
+    const tone = role === "admin" ? "info" : role === "operator" ? "ok" : "muted";
     const label = ROLE_OPTIONS.find((option) => option.value === role)?.label ?? role;
-    const tag = el("span", {
-      class: `inline-flex items-center rounded border border-white/10 bg-white/5 px-2 py-0.5 text-[11px] font-semibold ${tone}`,
-      text: label,
-    });
-    return tag;
+    return badge(label, tone);
   }
 
   async function deleteUser(user: UserSummary): Promise<void> {
@@ -308,8 +305,6 @@ export function createUsersPage(): PageHandle {
       tableContainer.replaceChildren(emptyNote(errorText(err)));
     }
   }
-
-  void load();
 
   return { root, onShow: () => void load() };
 }

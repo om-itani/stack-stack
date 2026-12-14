@@ -367,13 +367,14 @@ export function createFilesPage(): PageHandle {
   centerContent.append(tableHost, uploadInput);
 
   // Drag and drop overlay onto main workspace
+  const dropDestEl = el("span", { class: "text-xs text-neutral-500", text: "Destination: this folder" });
   const dropOverlay = el("div", {
     class:
       "pointer-events-none absolute inset-0 z-40 hidden flex-col items-center justify-center gap-2 bg-neutral-950/90 ring-2 ring-inset ring-emerald-500/40",
   }, [
     el("span", { class: "flex size-10 items-center justify-center rounded-[7px] bg-emerald-500/10 text-emerald-400", html: ICONS.upload }),
     el("span", { class: "text-sm font-semibold text-neutral-100", text: "Drop files to upload here" }),
-    el("span", { class: "text-xs text-neutral-500", text: `Destination: ${displayPath(current) || "this folder"}` }),
+    dropDestEl,
   ]);
   centerContent.append(dropOverlay);
 
@@ -381,6 +382,7 @@ export function createFilesPage(): PageHandle {
   centerContent.addEventListener("dragenter", (e) => {
     e.preventDefault();
     dragCounter++;
+    dropDestEl.textContent = `Destination: ${displayPath(current) || "this folder"}`;
     dropOverlay.classList.remove("hidden");
   });
   centerContent.addEventListener("dragleave", (e) => {
@@ -846,6 +848,7 @@ export function createFilesPage(): PageHandle {
 
   function renderEntries(): void {
     tableHost.replaceChildren();
+    centerContent.querySelectorAll(".ss-bulk-bar").forEach((b) => b.remove());
 
     if (!loaded) {
       tableHost.append(el("div", { class: "flex h-64 items-center justify-center text-xs text-neutral-600", text: "Loading…" }));
@@ -1836,8 +1839,11 @@ export function createFilesPage(): PageHandle {
 
     const onGlobalKey = (e: KeyboardEvent): void => {
       if (e.key === "Escape") {
+        if (document.querySelector("[data-modal-overlay]")) {
+          return;
+        }
         e.preventDefault();
-        closeEditor();
+        void closeEditor();
       }
     };
     document.addEventListener("keydown", onGlobalKey);

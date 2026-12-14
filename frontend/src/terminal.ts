@@ -38,30 +38,29 @@ let current: Session | null = null;
 
 function buildShell(): Shell {
   const overlay = document.createElement("div");
-  overlay.className = "fixed inset-0 z-50 items-center justify-center bg-black/70 p-4";
+  overlay.className = "fixed inset-0 z-50 items-center justify-center bg-black/75 backdrop-blur-sm p-4";
   overlay.style.display = "none";
 
   const panel = document.createElement("div");
-  panel.className = "flex h-[70vh] w-full max-w-4xl flex-col border border-white/5 bg-[#0e0e0e]";
+  panel.className = "panel modal-plate shadow-float flex h-[74vh] w-full max-w-4xl flex-col overflow-hidden border border-[var(--line-strong)] bg-[var(--surface)]";
 
   const bar = document.createElement("div");
-  bar.className = "flex items-center gap-3 border-b border-white/5 px-3 py-1.5";
+  bar.className = "flex items-center gap-3 border-b border-[var(--line)] px-3.5 py-2";
 
   const title = document.createElement("span");
-  title.className = "font-semibold text-emerald-400";
+  title.className = "text-xs font-semibold text-emerald-400";
   const subtitle = document.createElement("span");
-  subtitle.className = "truncate text-neutral-500";
+  subtitle.className = "truncate font-mono text-[11px] text-neutral-400";
   const spacer = document.createElement("span");
   spacer.className = "ml-auto";
   const close = document.createElement("button");
   close.type = "button";
-  close.textContent = "close";
-  close.className =
-    "border border-white/5 px-2 py-0.5 text-neutral-400 hover:border-rose-500 hover:text-rose-400";
+  close.textContent = "Close";
+  close.className = "btn btn-sm";
   bar.append(title, subtitle, spacer, close);
 
   const mount = document.createElement("div");
-  mount.className = "min-h-0 flex-1 overflow-hidden bg-black/40 p-1";
+  mount.className = "min-h-0 flex-1 overflow-hidden bg-[var(--bg)] p-1.5";
 
   panel.append(bar, mount);
   overlay.append(panel);

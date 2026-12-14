@@ -18,9 +18,9 @@ export interface ToastOptions {
 }
 
 const TONES: Record<ToastTone, string> = {
-  info: "border-sky-500/40 bg-[#0d1216] text-sky-300",
-  ok: "border-emerald-500/40 bg-[#0d1512] text-emerald-300",
-  error: "border-rose-500/40 bg-[#170d0f] text-rose-300",
+  info: "border-sky-500/40 bg-[var(--surface)] text-sky-300",
+  ok: "border-emerald-500/40 bg-[var(--surface)] text-emerald-300",
+  error: "border-rose-500/40 bg-[var(--surface)] text-rose-300",
 };
 
 const DEDUPE_MS = 4000;

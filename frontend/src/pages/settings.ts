@@ -12,6 +12,7 @@
 import { authApi, ddnsApi, notifyApi, systemBackupApi } from "../api";
 import type { DdnsState, NotifyConfig, ProviderConfig } from "../api";
 import {
+  badge,
   btn,
   confirmDialog,
   checkbox,
@@ -20,6 +21,7 @@ import {
   emptyNote,
   field,
   pageHead,
+  rowLine,
   select,
   textInput,
   wizard,
@@ -66,18 +68,18 @@ export function createSettingsPage(): PageHandle {
 // Password
 // ---------------------------------------------------------------------------
 
-function passwordSection(): { root: HTMLElement; refresh: () => void } {  const section = collapsible("Admin password");
+function passwordSection(): { root: HTMLElement; refresh: () => void } {
+  const section = collapsible("Admin password");
   section.meta.textContent = "protected";
   section.body.className = "acc-body flex flex-col gap-2";
 
   section.body.append(
-    el("p", {
-      class: "text-[11px] leading-relaxed text-neutral-500",
-      text: "Changing the password signs out every other session, including other tabs. Your current session stays active.",
+    rowLine({
+      name: "Administrator credentials",
+      sub: "Changing the password signs out every other active session.",
+      tags: [badge("protected", "ok")],
+      actions: [btn("Edit", () => openPasswordWizard(), "ghost", true)],
     }),
-    el("div", { class: "pt-1" }, [
-      btn("edit", () => openPasswordWizard(), "default", true),
-    ]),
   );
 
   function openPasswordWizard(): void {
@@ -180,24 +182,17 @@ function ddnsSection(): { root: HTMLElement; refresh: () => void } {
       section.body.append(el("div", { class: "text-[11px] text-rose-400", text: state.config_error }));
     }
 
-    const facts = el("div", { class: "flex flex-col gap-1 text-[11px] text-neutral-500" }, [
-      el("div", { text: `Token: ${state.has_token ? "stored" : "not set"}` }),
-      el("div", { text: `WAN address: ${state.wan_ip ?? "unknown"}` }),
-      el("div", {
-        text: `Last push: ${when(config.last_ok_at)}${config.last_seen_ip ? ` (${config.last_seen_ip})` : ""}`,
-      }),
-    ]);
-
     const records = config.record_names.join(", ") || "no records";
-    const actions = el("div", { class: "flex flex-wrap items-center gap-2 pt-1" }, [
-      btn("edit", () => openDdnsWizard(), "default", true),
-      btn("update now", () => void updateNow(), "ghost", true),
-    ]);
-
     section.body.append(
-      facts,
-      el("div", { class: "text-[11px] text-neutral-400", text: `Records: ${records}` }),
-      actions,
+      rowLine({
+        name: config.enabled ? `Updating ${records}` : "Dynamic DNS disabled",
+        sub: `Token: ${state.has_token ? "stored" : "not set"} · WAN: ${state.wan_ip ?? "unknown"} · Last push: ${when(config.last_ok_at)}${config.last_seen_ip ? ` (${config.last_seen_ip})` : ""}`,
+        tags: [badge(config.enabled ? "on" : "off", config.enabled ? "ok" : "muted")],
+        actions: [
+          btn("Update now", () => void updateNow(), "ghost", true),
+          btn("Edit", () => openDdnsWizard(), "ghost", true),
+        ],
+      }),
       status,
     );
   }
@@ -290,7 +285,6 @@ function ddnsSection(): { root: HTMLElement; refresh: () => void } {
     );
   }
 
-  void load();
   return { root: section.root, refresh: () => void load() };
 }
 
@@ -341,15 +335,15 @@ function notificationsSection(): { root: HTMLElement; refresh: () => void } {
     const provider = providersList.find((p) => p.id === config?.default_provider);
 
     section.body.append(
-      el("div", { class: "flex flex-col gap-1 text-[11px] text-neutral-500" }, [
-        el("div", { class: "text-neutral-400", text: config.enabled ? "Delivery is on." : "Delivery is off." }),
-        el("div", { text: `Default provider: ${provider ? provider.name || provider.id : "none"}` }),
-        el("div", { text: `${enabledEvents} event type${enabledEvents === 1 ? "" : "s"} selected` }),
-      ]),
-      el("div", { class: "flex flex-wrap items-center gap-2 pt-1" }, [
-        btn("edit", () => openNotifyWizard(), "default", true),
-        btn("test notification", () => void test(), "ghost", true),
-      ]),
+      rowLine({
+        name: config.enabled ? "Notification delivery active" : "Notification delivery off",
+        sub: `Default provider: ${provider ? provider.name || provider.id : "none"} · ${enabledEvents} event type${enabledEvents === 1 ? "" : "s"} enabled`,
+        tags: [badge(config.enabled ? "on" : "off", config.enabled ? "ok" : "muted")],
+        actions: [
+          btn("Test notification", () => void test(), "ghost", true),
+          btn("Edit", () => openNotifyWizard(), "ghost", true),
+        ],
+      }),
       status,
     );
   }
@@ -456,7 +450,6 @@ function notificationsSection(): { root: HTMLElement; refresh: () => void } {
     );
   }
 
-  void load();
   return { root: section.root, refresh: () => void load() };
 }
 

@@ -100,14 +100,15 @@ export function createTasksPage(): PageHandle {
         )
       : badge("never run", "muted");
 
-    const runBtn = btn("run now", () => void runTask(task, runBtn), "ghost", true);
-    const removeBtn = btn("delete", () => void removeTask(task), "ghost", true);
+    const runBtn = btn("Run now", () => void runTask(task, runBtn), "ghost", true);
+    const editBtn = btn("Edit", () => openTaskWizard(task), "ghost", true);
+    const removeBtn = btn("Delete", () => void removeTask(task), "ghost", true);
 
     const line = rowLine({
       name: task.name,
       sub: task.schedule,
       tags: [task.id, statusTag],
-      actions: [runBtn, removeBtn],
+      actions: [runBtn, editBtn, removeBtn],
     });
 
     // The command (and last output, when there is one) belong under the summary,
@@ -165,15 +166,17 @@ export function createTasksPage(): PageHandle {
     }
   }
 
-  function openTaskWizard(): void {
-    let name = "";
-    let schedule = PRESETS[0][0];
-    let cron = "0 3 * * *";
-    let command = "";
+  function openTaskWizard(existing?: ScheduledTask): void {
+    const isNew = existing === undefined;
+    let name = existing?.name ?? "";
+    const isPreset = existing ? PRESETS.some(([p]) => p !== "custom" && p === existing.schedule) : true;
+    let schedule = existing ? (isPreset ? existing.schedule : "custom") : PRESETS[0][0];
+    let cron = existing && !isPreset ? existing.schedule : "0 3 * * *";
+    let command = existing?.command ?? "";
     const failure = el("div", { class: "min-h-4 text-[11px] text-rose-400" });
 
     wizard(
-      "Schedule a task",
+      isNew ? "Schedule a task" : `Edit task · ${existing.name}`,
       [
         {
           title: "What it does",
@@ -181,7 +184,7 @@ export function createTasksPage(): PageHandle {
           render: (host) => {
             const area = el("textarea", {
               class:
-                "h-24 w-full resize-y rounded border border-white/10 bg-black/40 p-2 font-mono text-[11px] text-neutral-200 outline-none focus:border-neutral-500",
+                "h-24 w-full resize-y rounded border border-[var(--line)] bg-[var(--bg)] p-2 font-mono text-[11px] text-neutral-200 outline-none focus:border-[var(--line-strong)]",
               placeholder: "docker system prune -f",
             }) as HTMLTextAreaElement;
             area.spellcheck = false;
@@ -217,17 +220,19 @@ export function createTasksPage(): PageHandle {
       async () => {
         try {
           const state = await tasksApi.save({
+            ...(existing ? { id: existing.id } : {}),
             name: name.trim(),
             schedule: schedule === "custom" ? cron.trim() : schedule,
             command: command.trim(),
           });
           render(state);
-          setStatus("task scheduled", "ok");
+          setStatus(isNew ? "task scheduled" : "task updated", "ok");
         } catch (err) {
           failure.textContent = errorText(err);
           throw err;
         }
       },
+      { finishLabel: isNew ? "Create task" : "Save changes" },
     );
   }
 

@@ -47,6 +47,7 @@ import {
   tabBar,
   tabGroupBar,
   tabGroupItem,
+  tabHint,
   textInput,
   uptime,
   bytes,
@@ -64,6 +65,7 @@ type VpnTab = "wireguard" | "tailscale" | "netbird" | "cloudflared" | "outbound"
 type TabDef = {
   id: VpnTab;
   label: string;
+  hint: string;
   /** Builds this tab's content. Called fresh on every render. */
   build: () => HTMLElement;
 };
@@ -124,8 +126,9 @@ export function createVpnPage(): PageHandle {
 
   const groupBar = tabGroupBar();
   const tabRow = el("div", {});
+  const hintSlot = el("div", {});
   const tabBody = el("div", { class: "flex min-h-0 flex-1 flex-col gap-2" });
-  root.append(head.root, groupBar, tabRow, tabBody);
+  root.append(head.root, groupBar, tabRow, hintSlot, tabBody);
 
   // --- navigation --------------------------------------------------------
 
@@ -134,16 +137,43 @@ export function createVpnPage(): PageHandle {
       id: "reach",
       label: "Reach home",
       tabs: [
-        { id: "wireguard", label: "WireGuard", build: buildWireGuard },
-        { id: "tailscale", label: "Tailscale", build: buildTailscale },
-        { id: "netbird", label: "NetBird", build: buildNetBird },
-        { id: "cloudflared", label: "Cloudflare Tunnel", build: buildCloudflared },
+        {
+          id: "wireguard",
+          label: "WireGuard",
+          hint: "Run a self-hosted WireGuard VPN server and export QR codes and client configs for devices.",
+          build: buildWireGuard,
+        },
+        {
+          id: "tailscale",
+          label: "Tailscale",
+          hint: "Join a zero-config Tailscale mesh network to reach this server remotely without port forwarding.",
+          build: buildTailscale,
+        },
+        {
+          id: "netbird",
+          label: "NetBird",
+          hint: "Connect this host to an open-source NetBird peer-to-peer WireGuard overlay network.",
+          build: buildNetBird,
+        },
+        {
+          id: "cloudflared",
+          label: "Cloudflare Tunnel",
+          hint: "Check Cloudflare Tunnel daemon status and jump to ingress hostname configuration.",
+          build: buildCloudflared,
+        },
       ],
     },
     {
       id: "outbound",
       label: "Route traffic out",
-      tabs: [{ id: "outbound", label: "Outbound VPN", build: buildOutbound }],
+      tabs: [
+        {
+          id: "outbound",
+          label: "Outbound VPN",
+          hint: "Route selected Docker containers through an external VPN provider via an isolated Gluetun sidecar.",
+          build: buildOutbound,
+        },
+      ],
     },
   ];
 
@@ -215,6 +245,7 @@ export function createVpnPage(): PageHandle {
   function render(): void {
     renderChrome();
     const current = renderNav();
+    hintSlot.replaceChildren(tabHint(current.hint));
     if (!loaded) {
       tabBody.replaceChildren(emptyNote("loading…"));
       return;
@@ -296,73 +327,90 @@ export function createVpnPage(): PageHandle {
     return box;
   }
 
-  function interfaceCard(): HTMLElement {
-    const { root: card, body: cardBody } = panel("Interface");
-    cardBody.className = "flex flex-wrap items-end gap-3 px-3 py-3";
-    const config = state!.config;
+  function openWgInterfaceWizard(): void {
+    if (!state) return;
+    const cfg = structuredClone(state.config);
+    wizard(
+      "Edit WireGuard interface",
+      [
+        {
+          title: "Interface",
+          description: "Enable WireGuard and set the kernel interface name and tunnel subnet.",
+          render: (host) => {
+            host.append(
+              checkbox(cfg.enabled, (value) => { cfg.enabled = value; }, "Run WireGuard tunnel"),
+              field("Interface", textInput(cfg.interface, (value) => { cfg.interface = value; }), "Kernel interface name, e.g. wg0."),
+              field("Tunnel address (CIDR)", textInput(cfg.address_cidr, (value) => { cfg.address_cidr = value; }), "Server IP inside the tunnel, e.g. 10.10.0.1/24."),
+            );
+          },
+          isValid: () => cfg.interface.trim().length > 0 && cfg.address_cidr.trim().length > 0,
+        },
+        {
+          title: "Networking",
+          description: "UDP listen port and tunnel MTU.",
+          render: (host) => {
+            host.append(
+              field("Listen port (UDP)", numberInput(cfg.listen_port, (value) => { cfg.listen_port = value; }, { min: 1, max: 65535 }), "UDP port clients connect to (default 51820)."),
+              field("MTU", numberInput(cfg.mtu, (value) => { cfg.mtu = value; }, { min: 576, max: 9000 }), "Leave 1420 unless your connection requires a lower MTU."),
+            );
+          },
+          isValid: () => cfg.listen_port > 0 && cfg.mtu >= 576,
+        },
+      ],
+      () => {
+        Object.assign(state!.config, cfg);
+        status = "unsaved edits — click apply to activate";
+        render();
+      },
+      { finishLabel: "Save changes" },
+    );
+  }
 
-    cardBody.append(
-      field("Enabled", checkbox(config.enabled, (value) => (config.enabled = value), "run wireguard")),
-      field(
-        "Interface",
-        textInput(config.interface, (value) => (config.interface = value)),
-        "The name of the VPN interface, for example wg0.",
-      ),
-      field(
-        "Address (CIDR)",
-        textInput(config.address_cidr, (value) => (config.address_cidr = value)),
-        "This machine's own address inside the tunnel, for example 10.10.0.1/24.",
-      ),
-      field(
-        "Listen port",
-        textInput(String(config.listen_port), (value) => (config.listen_port = Number.parseInt(value, 10) || 0)),
-        "The UDP port peers connect to.",
-      ),
-      field(
-        "MTU",
-        textInput(String(config.mtu), (value) => (config.mtu = Number.parseInt(value, 10) || 0)),
-        "Leave 1420 unless your network needs something else.",
-      ),
+  function interfaceCard(): HTMLElement {
+    const sec = collapsible("Interface", true);
+    const config = state!.config;
+    sec.meta.textContent = config.enabled ? `up · :${config.listen_port}` : "disabled";
+
+    sec.body.append(
+      rowLine({
+        name: `${config.interface} (${config.address_cidr})`,
+        sub: `UDP port ${config.listen_port} · MTU ${config.mtu}${state!.endpoint ? ` · endpoint ${state!.endpoint}` : ""}`,
+        tags: [
+          badge(config.enabled ? "enabled" : "disabled", config.enabled ? "ok" : "muted"),
+          badge(state!.has_key ? "key present" : "no server key", state!.has_key ? "ok" : "warn"),
+        ],
+        actions: [btn("Edit", () => openWgInterfaceWizard(), "ghost", true)],
+      }),
     );
 
-    const keyState = el("div", { class: "flex flex-col gap-0.5 text-[11px]" });
-    if (state!.has_key) {
-      keyState.append(el("div", { class: "text-emerald-400", text: "server key: present" }));
-      if (state!.public_key) {
-        keyState.append(el("div", { class: "text-neutral-500", text: `public: ${state!.public_key}` }));
-      }
-      if (state!.public_key_error) {
-        keyState.append(el("div", { class: "text-amber-400", text: state!.public_key_error }));
-      }
-      if (state!.endpoint) {
-        keyState.append(el("div", { class: "text-neutral-500", text: `endpoint: ${state!.endpoint}` }));
-      }
-    } else {
-      keyState.append(el("div", { class: "text-amber-400", text: "no server key yet — generate one" }));
+    if (state!.public_key) {
+      sec.body.append(
+        el("div", { class: "pt-1 font-mono text-[10.5px] text-neutral-500 break-all", text: `Public key: ${state!.public_key}` }),
+      );
     }
-    cardBody.append(keyState);
+    if (state!.public_key_error) {
+      sec.body.append(el("div", { class: "pt-1 text-[11px] text-amber-400", text: state!.public_key_error }));
+    }
 
     if (state!.status) {
-      const live = el("div", { class: "flex flex-col gap-0.5 text-[11px]" });
-      live.append(
+      sec.body.append(
         el("div", {
-          class: "text-emerald-400",
-          text: `up · ${state!.status.peers.length} peer(s) · port ${state!.status.listen_port}`,
+          class: "pt-1.5 text-[11px] text-emerald-400",
+          text: `Live: ${state!.status.peers.length} peer(s) · listening on :${state!.status.listen_port}`,
         }),
       );
       for (const peer of state!.status.peers) {
-        live.append(
+        sec.body.append(
           el("div", {
-            class: "text-neutral-500",
-            text: `peer ${peer.public_key.slice(0, 8)}… handshake ${handshake(peer.latest_handshake)} · rx ${bytes(peer.rx_bytes)} tx ${bytes(peer.tx_bytes)}`,
+            class: "tabular text-[10.5px] text-neutral-500",
+            text: `${peer.public_key.slice(0, 8)}… · handshake ${handshake(peer.latest_handshake)} · rx ${bytes(peer.rx_bytes)} tx ${bytes(peer.tx_bytes)}`,
           }),
         );
       }
-      cardBody.append(live);
     } else if (state!.status_error) {
-      cardBody.append(el("div", { class: "text-[11px] text-amber-400", text: state!.status_error }));
+      sec.body.append(el("div", { class: "pt-1 text-[11px] text-amber-400", text: state!.status_error }));
     }
-    return card;
+    return sec.root;
   }
 
   function suggestNextIp(): string {
@@ -590,240 +638,234 @@ export function createVpnPage(): PageHandle {
 
   // --- tab: Tailscale ----------------------------------------------------
 
+  let installTimers: number[] = [];
+  function clearInstallTimers(): void {
+    for (const id of installTimers) {
+      window.clearInterval(id);
+    }
+    installTimers = [];
+  }
+
+  function openTailscaleConnectModal(): void {
+    const modal = openModal("Connect to Tailscale", "max-w-md");
+    let authKey = "";
+    let hostname = "";
+    let exitNode = false;
+    let acceptRoutes = true;
+    const errEl = el("div", { class: "text-xs text-rose-400 min-h-4" });
+    const connectBtn = btn("Connect", async () => {
+      errEl.textContent = "";
+      if (!authKey.trim()) {
+        errEl.textContent = "Tailscale auth key is required.";
+        return;
+      }
+      connectBtn.disabled = true;
+      connectBtn.textContent = "Connecting…";
+      try {
+        await remoteAccessApi.tailscaleUp({
+          auth_key: authKey.trim(),
+          hostname: hostname.trim() || undefined,
+          exit_node: exitNode,
+          accept_routes: acceptRoutes,
+        });
+        modal.close();
+        await load();
+      } catch (err) {
+        errEl.textContent = errorText(err);
+        connectBtn.disabled = false;
+        connectBtn.textContent = "Connect";
+      }
+    }, "primary");
+
+    modal.body.append(
+      field("Tailscale auth key", textInput("", (v) => { authKey = v; }, { type: "password", placeholder: "tskey-auth-…" })),
+      field("Node hostname (optional)", textInput("", (v) => { hostname = v; }, { placeholder: "homelab" })),
+      checkbox(exitNode, (v) => { exitNode = v; }, "Advertise as exit node"),
+      checkbox(acceptRoutes, (v) => { acceptRoutes = v; }, "Accept subnet routes"),
+      errEl,
+      el("div", { class: "flex justify-end gap-2 pt-2 border-t border-[var(--line)]" }, [
+        btn("Cancel", () => modal.close()),
+        connectBtn,
+      ]),
+    );
+  }
+
   function buildTailscale(): HTMLElement {
     const ts = remoteOverview?.tailscale;
-    const { root: card, body: cardBody } = panel("Tailscale overlay network");
-    cardBody.className = "flex flex-col gap-3 p-4 text-xs";
+    const sec = collapsible("Tailscale overlay network", true);
+    sec.meta.textContent = ts?.running ? "connected" : ts?.installed ? "disconnected" : "not installed";
 
     if (!ts || !ts.installed) {
-      const installBox = el("div", {
-        class: "flex flex-col gap-3 rounded-lg border border-white/10 bg-white/[0.02] p-4 text-neutral-300",
-      });
-      installBox.append(
-        el("div", { class: "flex flex-col" }, [
-          el("span", { class: "font-semibold text-neutral-200 text-sm", text: "Tailscale zero-config mesh" }),
-          el("span", { class: "text-neutral-400 text-xs mt-0.5", text: "Connect your home server securely to laptops, phones, and off-site machines with WireGuard encryption." }),
-        ]),
-      );
-
       const installBtn = btn("Install Tailscale", async () => {
         installBtn.disabled = true;
-        installBtn.textContent = "Installing Tailscale…";
+        installBtn.textContent = "Installing…";
         try {
           const res = await remoteAccessApi.tailscaleInstall();
           showToast({
             tone: "ok",
-            title: "Tailscale Installation Started",
-            message: res.message || "Downloading packages. Check activity drawer.",
+            title: "Tailscale installation started",
+            message: res.message || "Downloading packages. Check Activity.",
           });
           window.dispatchEvent(new Event("stack-stack:activity-open"));
-          const interval = setInterval(async () => {
+          let attempts = 0;
+          const interval = window.setInterval(async () => {
+            attempts += 1;
             const overview = await remoteAccessApi.status().catch(() => null);
-            if (overview?.tailscale.installed) {
-              clearInterval(interval);
-              showToast({ tone: "ok", title: "Tailscale Installed!", message: "Tailscale daemon is active and ready." });
-              await load();
+            if (overview?.tailscale.installed || attempts > 40) {
+              window.clearInterval(interval);
+              if (overview?.tailscale.installed) {
+                showToast({ tone: "ok", title: "Tailscale installed", message: "Tailscale daemon is ready." });
+                await load();
+              }
             }
           }, 3000);
+          installTimers.push(interval);
         } catch (err) {
           installBtn.disabled = false;
           installBtn.textContent = "Install Tailscale";
-          showToast({ tone: "error", title: "Installation Failed", message: errorText(err) });
+          showToast({ tone: "error", title: "Installation failed", message: errorText(err) });
         }
-      });
+      }, "primary", true);
 
-      installBox.append(
-        el("div", { class: "flex items-center gap-3 mt-1" }, [
-          installBtn,
-          el("span", { class: "text-[11px] text-neutral-500", text: "Installs official package and enables systemd service automatically." }),
-        ]),
-        el("details", { class: "mt-2 text-[11px] text-neutral-500 cursor-pointer" }, [
-          el("summary", { class: "hover:text-neutral-400", text: "View manual command alternative" }),
-          el("pre", { class: "rounded bg-black/60 p-2 font-mono text-[10px] text-neutral-400 mt-1", text: "curl -fsSL https://tailscale.com/install.sh | sh\nsudo systemctl enable --now tailscaled" }),
-        ]),
+      sec.body.append(
+        rowLine({
+          name: "Tailscale zero-config mesh",
+          sub: "Connect your home server securely to laptops, phones, and off-site machines.",
+          tags: [badge("not installed", "muted")],
+          actions: [installBtn],
+        }),
       );
-
-      cardBody.append(installBox);
-      return card;
+      return sec.root;
     }
 
-    const statusBox = el("div", { class: "flex items-center justify-between rounded-lg border border-white/10 bg-white/[0.02] p-3" });
-    const left = el("div", { class: "flex items-center gap-3" });
-    const dot = el("span", { class: `size-2.5 rounded-full ${ts.running ? "bg-emerald-400 ring-2 ring-emerald-400/20" : "bg-neutral-600"}` });
-    const info = el("div", { class: "flex flex-col" });
-    info.append(
-      el("span", { class: "font-semibold text-white", text: ts.running ? `Connected as ${ts.hostname || "host"}` : "Disconnected" }),
-      el("span", { class: "text-[11px] text-neutral-400", text: ts.ip ? `Tailscale IP: ${ts.ip} · ${ts.peers_count} peer(s)` : "Not logged into a tailnet" }),
+    sec.body.append(
+      rowLine({
+        name: ts.running ? `Connected as ${ts.hostname || "host"}` : "Disconnected",
+        sub: ts.ip ? `Tailscale IP: ${ts.ip} · ${ts.peers_count} peer(s)` : "Not logged into a tailnet",
+        tags: [badge(ts.running ? "connected" : "disconnected", ts.running ? "ok" : "muted")],
+        actions: ts.running
+          ? [
+              btn("Disconnect", async () => {
+                await withBusy(async () => {
+                  await remoteAccessApi.tailscaleDown();
+                  await load();
+                });
+              }, "danger", true),
+            ]
+          : [btn("Connect", () => openTailscaleConnectModal(), "primary", true)],
+      }),
     );
-    left.append(dot, info);
-    statusBox.append(left);
 
-    if (ts.running) {
-      const disconnectBtn = btn("Disconnect", async () => {
-        disconnectBtn.disabled = true;
-        await withBusy(async () => {
-          await remoteAccessApi.tailscaleDown();
-          await load();
-        });
-      }, "danger");
-      statusBox.append(disconnectBtn);
-      cardBody.append(statusBox);
-    } else {
-      cardBody.append(statusBox);
-
-      const form = el("div", { class: "flex flex-col gap-3 rounded-lg border border-white/10 bg-white/[0.02] p-3" });
-      let authKey = "";
-      let hostname = "";
-      let exitNode = false;
-      let acceptRoutes = true;
-
-      const authKeyInput = textInput("", (v) => (authKey = v), { type: "password", placeholder: "tskey-auth-..." });
-      const hostnameInput = textInput("", (v) => (hostname = v), { placeholder: "fujitsu-server (optional)" });
-      const exitNodeBox = checkbox(exitNode, (v) => (exitNode = v));
-      const acceptRoutesBox = checkbox(acceptRoutes, (v) => (acceptRoutes = v));
-
-      form.append(
-        field("Tailscale Auth Key", authKeyInput),
-        field("Node Hostname (optional)", hostnameInput),
-        el("div", { class: "flex items-center gap-4 text-xs text-neutral-400 mt-1" }, [
-          el("label", { class: "flex items-center gap-1.5 cursor-pointer" }, [exitNodeBox, el("span", { text: "Advertise as exit node" })]),
-          el("label", { class: "flex items-center gap-1.5 cursor-pointer" }, [acceptRoutesBox, el("span", { text: "Accept subnet routes" })]),
-        ]),
-      );
-
-      const connectBtn = btn("Connect to Tailnet", async () => {
-        if (!authKey.trim()) return;
-        connectBtn.disabled = true;
-        await withBusy(async () => {
-          await remoteAccessApi.tailscaleUp({
-            auth_key: authKey.trim(),
-            hostname: hostname.trim() || undefined,
-            exit_node: exitNode,
-            accept_routes: acceptRoutes,
-          });
-          await load();
-        });
-      });
-
-      form.append(el("div", { class: "flex justify-end mt-1" }, [connectBtn]));
-      cardBody.append(form);
-    }
-
-    return card;
+    return sec.root;
   }
 
   // --- tab: NetBird ------------------------------------------------------
 
+  function openNetBirdConnectModal(): void {
+    const modal = openModal("Connect to NetBird", "max-w-md");
+    let setupKey = "";
+    let managementUrl = "";
+    const errEl = el("div", { class: "text-xs text-rose-400 min-h-4" });
+    const connectBtn = btn("Connect", async () => {
+      errEl.textContent = "";
+      if (!setupKey.trim()) {
+        errEl.textContent = "Setup key is required.";
+        return;
+      }
+      connectBtn.disabled = true;
+      connectBtn.textContent = "Connecting…";
+      try {
+        await remoteAccessApi.netbirdUp({
+          setup_key: setupKey.trim(),
+          management_url: managementUrl.trim() || undefined,
+        });
+        modal.close();
+        await load();
+      } catch (err) {
+        errEl.textContent = errorText(err);
+        connectBtn.disabled = false;
+        connectBtn.textContent = "Connect";
+      }
+    }, "primary");
+
+    modal.body.append(
+      field("Setup key", textInput("", (v) => { setupKey = v; }, { type: "password", placeholder: "NetBird setup key" })),
+      field("Management URL (optional)", textInput("", (v) => { managementUrl = v; }, { placeholder: "https://api.netbird.io" })),
+      errEl,
+      el("div", { class: "flex justify-end gap-2 pt-2 border-t border-[var(--line)]" }, [
+        btn("Cancel", () => modal.close()),
+        connectBtn,
+      ]),
+    );
+  }
+
   function buildNetBird(): HTMLElement {
     const nb = remoteOverview?.netbird;
-    const { root: card, body: cardBody } = panel("NetBird mesh network");
-    cardBody.className = "flex flex-col gap-3 p-4 text-xs";
+    const sec = collapsible("NetBird mesh network", true);
+    sec.meta.textContent = nb?.running ? "connected" : nb?.installed ? "disconnected" : "not installed";
 
     if (!nb || !nb.installed) {
-      const installBox = el("div", {
-        class: "flex flex-col gap-3 rounded-lg border border-white/10 bg-white/[0.02] p-4 text-neutral-300",
-      });
-      installBox.append(
-        el("div", { class: "flex flex-col" }, [
-          el("span", { class: "font-semibold text-neutral-200 text-sm", text: "NetBird peer-to-peer WireGuard network" }),
-          el("span", { class: "text-neutral-400 text-xs mt-0.5", text: "Open-source WireGuard overlay network with single sign-on (SSO), MFA, and direct peer routing." }),
-        ]),
-      );
-
       const installBtn = btn("Install NetBird", async () => {
         installBtn.disabled = true;
-        installBtn.textContent = "Installing NetBird…";
+        installBtn.textContent = "Installing…";
         try {
           const res = await remoteAccessApi.netbirdInstall();
           showToast({
             tone: "ok",
-            title: "NetBird Installation Started",
-            message: res.message || "Downloading packages. Check activity drawer.",
+            title: "NetBird installation started",
+            message: res.message || "Downloading packages. Check Activity.",
           });
           window.dispatchEvent(new Event("stack-stack:activity-open"));
-          const interval = setInterval(async () => {
+          let attempts = 0;
+          const interval = window.setInterval(async () => {
+            attempts += 1;
             const overview = await remoteAccessApi.status().catch(() => null);
-            if (overview?.netbird.installed) {
-              clearInterval(interval);
-              showToast({ tone: "ok", title: "NetBird Installed!", message: "NetBird daemon is active and ready." });
-              await load();
+            if (overview?.netbird.installed || attempts > 40) {
+              window.clearInterval(interval);
+              if (overview?.netbird.installed) {
+                showToast({ tone: "ok", title: "NetBird installed", message: "NetBird daemon is ready." });
+                await load();
+              }
             }
           }, 3000);
+          installTimers.push(interval);
         } catch (err) {
           installBtn.disabled = false;
           installBtn.textContent = "Install NetBird";
-          showToast({ tone: "error", title: "Installation Failed", message: errorText(err) });
+          showToast({ tone: "error", title: "Installation failed", message: errorText(err) });
         }
-      });
+      }, "primary", true);
 
-      installBox.append(
-        el("div", { class: "flex items-center gap-3 mt-1" }, [
-          installBtn,
-          el("span", { class: "text-[11px] text-neutral-500", text: "Installs official NetBird repository package and starts daemon." }),
-        ]),
-        el("details", { class: "mt-2 text-[11px] text-neutral-500 cursor-pointer" }, [
-          el("summary", { class: "hover:text-neutral-400", text: "View manual command alternative" }),
-          el("pre", { class: "rounded bg-black/60 p-2 font-mono text-[10px] text-neutral-400 mt-1", text: "curl -fsSL https://pkgs.netbird.io/install.sh | sh\nsudo systemctl enable --now netbird" }),
-        ]),
+      sec.body.append(
+        rowLine({
+          name: "NetBird peer-to-peer WireGuard network",
+          sub: "Open-source overlay network with SSO, MFA, and direct peer routing.",
+          tags: [badge("not installed", "muted")],
+          actions: [installBtn],
+        }),
       );
-
-      cardBody.append(installBox);
-      return card;
+      return sec.root;
     }
 
-    const statusBox = el("div", { class: "flex items-center justify-between rounded-lg border border-white/10 bg-white/[0.02] p-3" });
-    const left = el("div", { class: "flex items-center gap-3" });
-    const dot = el("span", { class: `size-2.5 rounded-full ${nb.running ? "bg-emerald-400 ring-2 ring-emerald-400/20" : "bg-neutral-600"}` });
-    const info = el("div", { class: "flex flex-col" });
-    info.append(
-      el("span", { class: "font-semibold text-white", text: nb.running ? "Connected to NetBird" : "Disconnected" }),
-      el("span", { class: "text-[11px] text-neutral-400", text: nb.ip ? `NetBird IP: ${nb.ip} · ${nb.peers_count} peer(s)` : "Not connected to management server" }),
+    sec.body.append(
+      rowLine({
+        name: nb.running ? "Connected to NetBird" : "Disconnected",
+        sub: nb.ip ? `NetBird IP: ${nb.ip} · ${nb.peers_count} peer(s)` : "Not connected to management server",
+        tags: [badge(nb.running ? "connected" : "disconnected", nb.running ? "ok" : "muted")],
+        actions: nb.running
+          ? [
+              btn("Disconnect", async () => {
+                await withBusy(async () => {
+                  await remoteAccessApi.netbirdDown();
+                  await load();
+                });
+              }, "danger", true),
+            ]
+          : [btn("Connect", () => openNetBirdConnectModal(), "primary", true)],
+      }),
     );
-    left.append(dot, info);
-    statusBox.append(left);
 
-    if (nb.running) {
-      const disconnectBtn = btn("Disconnect", async () => {
-        disconnectBtn.disabled = true;
-        await withBusy(async () => {
-          await remoteAccessApi.netbirdDown();
-          await load();
-        });
-      }, "danger");
-      statusBox.append(disconnectBtn);
-      cardBody.append(statusBox);
-    } else {
-      cardBody.append(statusBox);
-
-      const form = el("div", { class: "flex flex-col gap-3 rounded-lg border border-white/10 bg-white/[0.02] p-3" });
-      let setupKey = "";
-      let managementUrl = "";
-
-      const setupKeyInput = textInput("", (v) => (setupKey = v), { type: "password", placeholder: "Setup key" });
-      const mgmtInput = textInput("", (v) => (managementUrl = v), { placeholder: "https://api.netbird.io (or custom URL)" });
-
-      form.append(
-        field("Setup Key", setupKeyInput),
-        field("Management URL (optional)", mgmtInput),
-      );
-
-      const connectBtn = btn("Connect to NetBird", async () => {
-        if (!setupKey.trim()) return;
-        connectBtn.disabled = true;
-        await withBusy(async () => {
-          await remoteAccessApi.netbirdUp({
-            setup_key: setupKey.trim(),
-            management_url: managementUrl.trim() || undefined,
-          });
-          await load();
-        });
-      });
-
-      form.append(el("div", { class: "flex justify-end mt-1" }, [connectBtn]));
-      cardBody.append(form);
-    }
-
-    return card;
+    return sec.root;
   }
 
   // --- tab: Cloudflare Tunnel --------------------------------------------
@@ -1174,7 +1216,7 @@ export function createVpnPage(): PageHandle {
     modal.body.append(
       el("div", {
         class: "p-2.5 bg-amber-950/30 rounded border border-amber-600/30 text-amber-300 text-xs leading-relaxed",
-        text: "⚠️ Important: The client private key below was generated on demand and is never stored on the server. Download the .conf file or scan the QR code now before closing.",
+        text: "Important: The client private key below was generated on demand and is never stored on the server. Download the .conf file or scan the QR code now before closing.",
       }),
     );
 
@@ -1219,11 +1261,13 @@ export function createVpnPage(): PageHandle {
     );
   }
 
-  void load();
   return {
     root,
     onShow: () => {
       void load();
+    },
+    onHide: () => {
+      clearInstallTimers();
     },
   };
 }

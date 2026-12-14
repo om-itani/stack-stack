@@ -324,49 +324,47 @@ export function createContainersPage(): PageHandle {
    * catalog app needed hand-editing after install.
    */
   function openCreateChooser(): void {
-    wizard(
-      "Create",
-      [
-        {
-          title: "What are you adding?",
-          description:
-            "Add an app — from the built-in catalog or by searching Docker Hub — or write a compose document yourself.",
-          render: (host) => {
-            const option = (title: string, detail: string, onPick: () => void): HTMLElement => {
-              const card = el("button", {
-                type: "button",
-                class:
-                  "flex w-full flex-col items-start gap-1 rounded-lg border border-white/10 bg-white/[0.02] px-3.5 py-3 text-left transition-colors hover:border-white/25 hover:bg-white/[0.05]",
-                onclick: onPick,
-              });
-              card.append(
-                el("span", { class: "text-[13px] font-semibold text-neutral-100", text: title }),
-                el("span", { class: "text-[11.5px] leading-relaxed text-neutral-500", text: detail }),
-              );
-              return card;
-            };
-            host.append(
-              option(
-                "A ready-made app",
-                "89 apps with their storage and ports already configured. Installing one is a single click.",
-                () => openCatalogModal(),
-              ),
-              option(
-                "Search Docker Hub",
-                "Find any image by name. You choose the service name, port and storage afterwards.",
-                () => openHubSearchModal(),
-              ),
-              option(
-                "My own compose file",
-                "Write or paste a compose document, validate it, and deploy it as a named stack.",
-                () => openEditor(),
-              ),
-            );
-          },
+    const modal = openModal("Add container or stack", "max-w-lg");
+    modal.body.className = "flex flex-col gap-3";
+    modal.body.append(
+      el("p", {
+        class: "text-[12px] leading-relaxed text-neutral-400",
+        text: "Install an app from the built-in catalog, search Docker Hub, or write a compose file yourself.",
+      }),
+    );
+    const option = (title: string, detail: string, onPick: () => void): HTMLElement => {
+      const card = el("button", {
+        type: "button",
+        class:
+          "flex w-full flex-col items-start gap-1 rounded-lg border border-[var(--line)] bg-[var(--bg)] px-3.5 py-3 text-left transition-colors hover:border-[var(--line-strong)] hover:bg-[var(--surface-2)]",
+        onclick: () => {
+          modal.close();
+          onPick();
         },
-      ],
-      () => {},
-      "max-w-lg",
+      });
+      card.append(
+        el("span", { class: "text-[13px] font-semibold text-neutral-100", text: title }),
+        el("span", { class: "text-[11.5px] leading-relaxed text-neutral-400", text: detail }),
+      );
+      return card;
+    };
+    modal.body.append(
+      option(
+        "A ready-made app",
+        "89 apps with their storage and ports already configured. Installing one is a single click.",
+        () => openCatalogModal(),
+      ),
+      option(
+        "Search Docker Hub",
+        "Find any image by name. You choose the service name, port and storage afterwards.",
+        () => openHubSearchModal(),
+      ),
+      option(
+        "My own compose file",
+        "Write or paste a compose document, validate it, and deploy it as a named stack.",
+        () => openEditor(),
+      ),
+      el("div", { class: "flex justify-end pt-1" }, [btn("Cancel", () => modal.close())]),
     );
   }
 
@@ -526,7 +524,10 @@ export function createContainersPage(): PageHandle {
       class: "flex flex-col items-center justify-center gap-3 py-10 text-center",
     });
     intro.append(
-      el("div", { class: "text-2xl", text: "🔍" }),
+      el("div", {
+        class: "flex size-10 items-center justify-center rounded-lg border border-[var(--line)] bg-[var(--surface-2)] text-neutral-400",
+        html: `<svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" x2="16.65" y1="21" y2="16.65"/></svg>`,
+      }),
       el("div", {
         class: "text-[13.5px] font-semibold text-neutral-200",
         text: "Search for an app on Docker Hub",
@@ -910,11 +911,11 @@ export function createContainersPage(): PageHandle {
       }
     }
 
-    const close = button("close", "", () => {
+    const close = btn("Close", () => {
       stop();
       modal.close();
     });
-    modal.body.append(grid, feedback, el("div", { class: "flex gap-2" }, [close]));
+    modal.body.append(grid, feedback, el("div", { class: "flex justify-end gap-2" }, [close]));
 
     void poll();
     timer = window.setInterval(() => void poll(), 2000);
@@ -1022,36 +1023,29 @@ export function createContainersPage(): PageHandle {
     const actions = document.createElement("div");
     actions.className = "flex flex-wrap gap-2 border-t border-white/5 px-3 py-2";
 
-    const startBtn = button("start");
-    startBtn.addEventListener("click", () =>
+    const startBtn = btn("start", () =>
       void run(() => api.start(current.id), `starting ${current.name}…`),
-    );
+    "default", true);
 
-    const stopBtn = button("stop");
-    stopBtn.addEventListener("click", () =>
+    const stopBtn = btn("stop", () =>
       void run(() => api.stop(current.id), `stopping ${current.name}…`),
-    );
+    "default", true);
 
-    const restartBtn = button("restart");
-    restartBtn.addEventListener("click", () =>
+    const restartBtn = btn("restart", () =>
       void run(() => api.restart(current.id), `restarting ${current.name}…`),
-    );
+    "default", true);
 
-    const statsBtn = button("stats");
-    statsBtn.addEventListener("click", () => openStats(current));
+    const statsBtn = btn("stats", () => openStats(current), "default", true);
 
-    const logsBtn = button("logs");
-    logsBtn.addEventListener("click", () => {
+    const logsBtn = btn("logs", () => {
       void loadTerminal().then((terminal) => terminal.openLogs(current.id, current.name));
-    });
+    }, "default", true);
 
-    const termBtn = button("terminal");
-    termBtn.addEventListener("click", () => {
+    const termBtn = btn("terminal", () => {
       void loadTerminal().then((terminal) => terminal.openTerminal(current.id, current.name));
-    });
+    }, "default", true);
 
-    const deleteBtn = button("delete", "text-rose-400 hover:border-rose-500");
-    deleteBtn.addEventListener("click", () => {
+    const deleteBtn = btn("delete", () => {
       void confirmDialog({
         title: "Delete container",
         message:
@@ -1061,7 +1055,7 @@ export function createContainersPage(): PageHandle {
       }).then((confirmed) => {
         if (confirmed) void run(() => api.remove(current.id), `deleting ${current.name}…`);
       });
-    });
+    }, "danger", true);
 
     actions.append(startBtn, stopBtn, restartBtn, statsBtn, logsBtn, termBtn, deleteBtn);
     el.append(head, meta, body, links, actions);
@@ -1136,8 +1130,6 @@ export function createContainersPage(): PageHandle {
 
     return { root: el, update };
   }
-
-  reload.addEventListener("click", () => void load());
 
   let pollTimer: number | null = null;
   const startPolling = () => {
@@ -1236,6 +1228,7 @@ function openStackEditor(deps: StackEditorDeps, prefill: StackEditorPrefill = {}
     const start = area.selectionStart ?? area.value.length;
     const end = area.selectionEnd ?? area.value.length;
     area.value = area.value.slice(0, start) + tag + area.value.slice(end);
+    compose = area.value;
     area.selectionStart = area.selectionEnd = start + tag.length;
     area.focus();
     scheduleCheck();

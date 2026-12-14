@@ -13,10 +13,8 @@ import {
   badge,
   btn,
   confirmDialog,
-  button,
   bytes,
   collapsible,
-  dangerButton,
   dropdown,
   el,
   emptyNote,
@@ -221,12 +219,10 @@ export function createStoragePage(): PageHandle {
             powerBadge?.remove();
           } else if (res.state.includes("standby") || res.state.includes("sleep")) {
             powerBadge!.textContent = "standby (sleeping)";
-            powerBadge!.className =
-              "rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-400";
+            powerBadge!.className = "badge badge-info";
           } else {
             powerBadge!.textContent = "active / spinning";
-            powerBadge!.className =
-              "rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-400";
+            powerBadge!.className = "badge badge-ok";
           }
         })
         .catch(() => {
@@ -267,17 +263,15 @@ export function createStoragePage(): PageHandle {
     );
 
     const feedback = el("div", { class: "tabular text-[11px] text-neutral-500" });
-    const sleepNow = button(
-      "sleep now",
-      "text-sky-400 border border-sky-500/20 hover:bg-sky-500/10",
+    const sleepNow = btn(
+      "Sleep now",
       async () => {
         try {
           const res = await storageApi.standby(disk.path);
           setStatus(res.message, "ok");
           if (powerBadge) {
             powerBadge.textContent = "standby (sleeping)";
-            powerBadge.className =
-              "rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-400";
+            powerBadge.className = "badge badge-info";
           }
           feedback.textContent = "put to sleep";
         } catch (err) {
@@ -288,18 +282,21 @@ export function createStoragePage(): PageHandle {
       },
     );
 
-    const close = button("close", "", () => modal.close());
-    modal.body.append(el("div", { class: "flex flex-wrap items-center gap-2" }, [sleepNow, close, feedback]));
+    const close = btn("Close", () => modal.close(), "primary");
+    modal.body.append(
+      feedback,
+      el("div", { class: "flex items-center justify-end gap-2 pt-2 border-t border-[var(--line)]" }, [sleepNow, close]),
+    );
   }
 
   function openFormat(device: BlockDevice, state: StorageState): void {
-    const modal = openModal("format disk", "max-w-md");
+    const modal = openModal("Format disk", "max-w-md");
     let fs = state.formats[0] ?? "ext4";
     let confirmation = "";
 
     modal.body.append(
       el("div", {
-        class: "border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-300",
+        class: "rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-300",
         text:
           `This erases everything on ${device.path} (${bytes(device.size_bytes)}` +
           `${device.model ? `, ${device.model}` : ""}). There is no undo.`,
@@ -313,7 +310,7 @@ export function createStoragePage(): PageHandle {
       },
       "Choose a filesystem",
     );
-    modal.body.append(field("filesystem", fsPicker.root));
+    modal.body.append(field("Filesystem", fsPicker.root));
 
     const typed = textInput(
       "",
@@ -323,12 +320,12 @@ export function createStoragePage(): PageHandle {
       { placeholder: device.path },
     );
     modal.body.append(
-      field(`type ${device.path} to confirm`, typed),
+      field(`Type ${device.path} to confirm`, typed),
     );
 
     const feedback = el("div", { class: "tabular text-[11px] text-neutral-500" });
-    const confirm = dangerButton("Format Disk");
-    const cancel = button("cancel", "", () => modal.close());
+    const confirm = btn("Format disk", undefined, "danger");
+    const cancel = btn("Cancel", () => modal.close());
     confirm.addEventListener("click", async () => {
       if (confirmation.trim() !== device.path) {
         feedback.className = "tabular text-[11px] text-amber-400";
@@ -352,11 +349,14 @@ export function createStoragePage(): PageHandle {
       }
       await load();
     });
-    modal.body.append(el("div", { class: "flex flex-wrap items-center gap-2" }, [confirm, cancel, feedback]));
+    modal.body.append(
+      feedback,
+      el("div", { class: "flex items-center justify-end gap-2 pt-2 border-t border-[var(--line)]" }, [cancel, confirm]),
+    );
   }
 
   function openMount(device: BlockDevice): void {
-    const modal = openModal("mount disk", "max-w-md");
+    const modal = openModal("Mount disk", "max-w-md");
     let path = `${MOUNT_PREFIX}${device.name}`;
     let persist = true;
 
@@ -368,29 +368,29 @@ export function createStoragePage(): PageHandle {
     );
     modal.body.append(
       field(
-        "mount point",
+        "Mount point",
         textInput(path, (value) => {
           path = value;
         }, { placeholder: "/mnt/disk1" }),
       ),
     );
     modal.body.append(
-      el("div", { class: "text-[10px] text-neutral-600", text: `must be under ${MOUNT_PREFIX}` }),
+      el("div", { class: "text-[10px] text-neutral-500", text: `Must be under ${MOUNT_PREFIX}` }),
     );
 
-    const persistLabel = el("label", { class: "flex items-center gap-2 text-[11px] text-neutral-400" });
+    const persistLabel = el("label", { class: "flex items-center gap-2 text-[11px] text-neutral-300 cursor-pointer" });
     const persistBox = document.createElement("input");
     persistBox.type = "checkbox";
     persistBox.checked = true;
     persistBox.addEventListener("change", () => {
       persist = persistBox.checked;
     });
-    persistLabel.append(persistBox, el("span", { text: "add to /etc/fstab so it mounts at boot" }));
+    persistLabel.append(persistBox, el("span", { text: "Add to /etc/fstab so it mounts at boot" }));
     modal.body.append(persistLabel);
 
     const feedback = el("div", { class: "tabular text-[11px] text-neutral-500" });
-    const confirm = button("mount", "text-emerald-400 hover:border-emerald-500");
-    const cancel = button("cancel", "", () => modal.close());
+    const confirm = btn("Mount", undefined, "primary");
+    const cancel = btn("Cancel", () => modal.close());
     confirm.addEventListener("click", async () => {
       confirm.disabled = true;
       busy = true;
@@ -408,7 +408,10 @@ export function createStoragePage(): PageHandle {
       }
       await load();
     });
-    modal.body.append(el("div", { class: "flex flex-wrap items-center gap-2" }, [confirm, cancel, feedback]));
+    modal.body.append(
+      feedback,
+      el("div", { class: "flex items-center justify-end gap-2 pt-2 border-t border-[var(--line)]" }, [cancel, confirm]),
+    );
   }
 
   async function unmount(device: BlockDevice): Promise<void> {

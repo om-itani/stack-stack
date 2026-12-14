@@ -50,11 +50,26 @@ export function fill(bar: HTMLElement, value: number): void {
 }
 
 /** A translucent pill for status text. */
-export function badge(text: string, tone: "ok" | "warn" | "err" | "muted" = "muted"): HTMLElement {
+export function badge(
+  text: string,
+  tone: "ok" | "warn" | "err" | "muted" | "info" = "muted",
+): HTMLElement {
   const node = document.createElement("span");
   node.className = `badge badge-${tone}`;
   node.textContent = text;
   return node;
+}
+
+/** Crisp stacked-chassis SVG mark for the shell, gate, and loading states. */
+export function brandMark(size = 18): string {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 32 32" fill="none" class="shrink-0" aria-hidden="true">
+    <rect x="2.5" y="4.5" width="27" height="10" rx="2.5" fill="var(--surface)" stroke="var(--line-strong)" stroke-width="1.6"/>
+    <rect x="6.5" y="8.5" width="7" height="2" rx="1" fill="var(--live)"/>
+    <circle cx="24" cy="9.5" r="1.4" fill="var(--live)"/>
+    <rect x="2.5" y="17.5" width="27" height="10" rx="2.5" fill="var(--surface)" stroke="var(--line-strong)" stroke-width="1.6"/>
+    <rect x="6.5" y="21.5" width="10" height="2" rx="1" fill="var(--signal)"/>
+    <circle cx="24" cy="22.5" r="1.4" fill="var(--text-faint)"/>
+  </svg>`;
 }
 
 /**
@@ -144,6 +159,11 @@ export interface Wizard {
   close: () => void;
 }
 
+export interface WizardOptions {
+  width?: string;
+  finishLabel?: string;
+}
+
 /**
  * A step-by-step editor modal.
  *
@@ -157,8 +177,13 @@ export function wizard(
   title: string,
   steps: ModalStep[],
   onFinish: () => void | Promise<void>,
-  width = "max-w-2xl",
+  widthOrOptions: string | WizardOptions = "max-w-2xl",
 ): Wizard {
+  const opts = typeof widthOrOptions === "string" ? { width: widthOrOptions } : widthOrOptions;
+  const width = opts.width ?? "max-w-2xl";
+  const defaultFinish = /^edit\b|^configure\b/i.test(title.trim()) ? "Save changes" : "Create";
+  const finishLabel = opts.finishLabel ?? defaultFinish;
+
   const modal = openModal(title, width);
   modal.body.className = "flex flex-col gap-4";
 
@@ -216,6 +241,22 @@ export function wizard(
       modal.close();
     } finally {
       nextBtn.disabled = false;
+    }
+  });
+
+  content.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.shiftKey || event.ctrlKey || event.metaKey) {
+      return;
+    }
+    const target = event.target as HTMLElement | null;
+    if (!target || target.tagName === "TEXTAREA" || target.closest(".dd")) {
+      return;
+    }
+    if (target instanceof HTMLInputElement && target.type !== "checkbox") {
+      event.preventDefault();
+      if (!nextBtn.disabled) {
+        nextBtn.click();
+      }
     }
   });
 
@@ -290,8 +331,13 @@ export function wizard(
     content.append(body);
 
     backBtn.style.visibility = active === 0 ? "hidden" : "";
-    nextBtn.textContent = active === steps.length - 1 ? "Create" : "Next";
+    nextBtn.textContent = active === steps.length - 1 ? finishLabel : "Next";
     syncValidity();
+
+    const firstField = body.querySelector<HTMLElement>("input:not([type=hidden]), select, textarea");
+    if (firstField && document.activeElement && !content.contains(document.activeElement)) {
+      firstField.focus();
+    }
   }
 
   render();
@@ -318,6 +364,7 @@ export function confirmDialog(options: {
 }): Promise<boolean> {
   return new Promise((resolve) => {
     const modal = openModal(options.title, "max-w-md");
+    modal.root.dataset.confirmDialog = "1";
     modal.body.className = "flex flex-col gap-4";
 
     modal.body.append(
@@ -363,19 +410,22 @@ export function confirmDialog(options: {
  * removes its key listener on close so repeated openings do not pile up.
  */
 export function openModal(title: string, width = "max-w-lg"): Modal {
+  const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const overlay = el("div", {
     class: "fixed inset-0 z-50 flex items-start justify-center overflow-auto bg-black/75 backdrop-blur-sm p-4",
   });
   const modal = el("div", {
-    class: `panel shadow-float mt-8 flex w-full ${width} flex-col gap-3 p-5 border border-white/15 bg-[#12151e]`,
+    class: `panel modal-plate shadow-float mt-8 flex w-full ${width} flex-col gap-3 p-5 border border-[var(--line-strong)] bg-[var(--surface)]`,
   });
 
-  const head = el("div", { class: "flex items-center justify-between border-b border-white/10 pb-3" });
-  const titleEl = el("span", { class: "text-sm font-semibold tracking-wide text-neutral-100", text: title });
+  const head = el("div", { class: "flex items-center justify-between border-b border-[var(--line)] pb-3" });
+  const titleEl = el("span", { class: "text-sm font-semibold tracking-tight text-neutral-100", text: title });
   const closeBtn = el("button", {
-    class: "text-neutral-400 hover:text-white px-2 py-0.5 text-xs rounded hover:bg-white/10 transition-colors",
+    type: "button",
+    class: "btn-ghost btn-sm text-neutral-400 hover:text-neutral-100",
     text: "✕",
     title: "Close (Esc)",
+    "aria-label": "Close dialog",
   });
   head.append(titleEl, closeBtn);
 
@@ -385,14 +435,22 @@ export function openModal(title: string, width = "max-w-lg"): Modal {
 
   const onKey = (event: KeyboardEvent): void => {
     if (event.key === "Escape") {
-      close();
+      // Only close the topmost modal so nested modals unwind one at a time.
+      const overlays = document.querySelectorAll("[data-modal-overlay]");
+      if (overlays[overlays.length - 1] === overlay) {
+        close();
+      }
     }
   };
   const close = (): void => {
     overlay.remove();
     document.removeEventListener("keydown", onKey);
+    if (prevFocus && prevFocus.isConnected) {
+      prevFocus.focus();
+    }
   };
 
+  overlay.setAttribute("data-modal-overlay", "true");
   closeBtn.addEventListener("click", close);
   overlay.addEventListener("click", (event) => {
     if (event.target === overlay) {
@@ -1105,128 +1163,4 @@ export function dangerButton(
     `border-rose-500/40 bg-rose-500/15 text-rose-300 hover:border-rose-500/60 hover:bg-rose-500/25 ${className}`,
     onClick,
   );
-}
-
-export interface ModalStep {
-  title: string;
-  description?: string;
-  render: (container: HTMLElement) => void;
-  isValid?: () => boolean;
-  onNext?: () => Promise<boolean> | boolean;
-}
-
-export interface StepperModalOptions {
-  width?: string;
-  finishLabel?: string;
-  isDanger?: boolean;
-  onFinish: () => Promise<void> | void;
-}
-
-export function openStepperModal(
-  modalTitle: string,
-  steps: ModalStep[],
-  options: StepperModalOptions,
-): Modal {
-  const modal = openModal(modalTitle, options.width ?? "max-w-xl");
-  let currentStep = 0;
-
-  // Step header / Progress indicator
-  const progressContainer = el("div", {
-    class: "flex flex-col gap-2 rounded-lg border border-white/10 bg-white/5 p-3",
-  });
-  const stepMeta = el("div", { class: "flex items-center justify-between text-xs" });
-  const stepCountText = el("span", { class: "font-semibold text-emerald-400" });
-  const stepTitleText = el("span", { class: "text-neutral-400 font-mono text-[11px]" });
-  stepMeta.append(stepCountText, stepTitleText);
-
-  // Stepper dots / bar
-  const indicatorBar = el("div", { class: "flex items-center gap-1.5" });
-  for (let i = 0; i < steps.length; i++) {
-    const dot = el("div", {
-      class: "h-1.5 flex-1 rounded-full transition-all duration-200",
-      id: `stepper-dot-${i}`,
-    });
-    indicatorBar.append(dot);
-  }
-  progressContainer.append(stepMeta, indicatorBar);
-
-  const stepBody = el("div", { class: "min-h-[140px] flex flex-col gap-3 py-1" });
-
-  // Footer navigation
-  const footer = el("div", {
-    class: "flex items-center justify-between border-t border-white/10 pt-3 mt-2",
-  });
-  const backBtn = button("← Back", "px-3 py-1 text-xs", () => {
-    if (currentStep > 0) {
-      currentStep--;
-      renderStep();
-    }
-  });
-
-  const rightGroup = el("div", { class: "flex items-center gap-2" });
-  const cancelBtn = button("Cancel", "px-3 py-1 text-xs", () => modal.close());
-  const nextBtn = button("Next →", "px-3 py-1 text-xs font-semibold border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25", async () => {
-    const step = steps[currentStep];
-    if (step.isValid && !step.isValid()) {
-      return;
-    }
-    if (step.onNext) {
-      const ok = await step.onNext();
-      if (!ok) return;
-    }
-    if (currentStep < steps.length - 1) {
-      currentStep++;
-      renderStep();
-    } else {
-      nextBtn.disabled = true;
-      try {
-        await options.onFinish();
-        modal.close();
-      } finally {
-        nextBtn.disabled = false;
-      }
-    }
-  });
-  rightGroup.append(cancelBtn, nextBtn);
-  footer.append(backBtn, rightGroup);
-
-  const renderStep = () => {
-    const step = steps[currentStep];
-    stepCountText.textContent = `Step ${currentStep + 1} of ${steps.length}: ${step.title}`;
-    stepTitleText.textContent = step.description ?? "";
-
-    // Update dots
-    for (let i = 0; i < steps.length; i++) {
-      const dot = indicatorBar.querySelector(`#stepper-dot-${i}`) as HTMLElement;
-      if (dot) {
-        if (i < currentStep) {
-          dot.className = "h-1.5 flex-1 rounded-full bg-emerald-500/50";
-        } else if (i === currentStep) {
-          dot.className = "h-1.5 flex-1 rounded-full bg-emerald-400 shadow-sm shadow-emerald-500/50";
-        } else {
-          dot.className = "h-1.5 flex-1 rounded-full bg-white/10";
-        }
-      }
-    }
-
-    backBtn.disabled = currentStep === 0;
-    if (currentStep === steps.length - 1) {
-      nextBtn.textContent = options.finishLabel ?? "Confirm";
-      if (options.isDanger) {
-        nextBtn.className = "px-3 py-1 text-xs font-semibold rounded-lg border border-rose-500/40 bg-rose-500/20 text-rose-300 hover:bg-rose-500/30 transition-colors";
-      } else {
-        nextBtn.className = "px-3 py-1 text-xs font-semibold rounded-lg border border-emerald-500/40 bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 transition-colors";
-      }
-    } else {
-      nextBtn.textContent = "Next →";
-      nextBtn.className = "px-3 py-1 text-xs font-semibold rounded-lg border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 transition-colors";
-    }
-
-    stepBody.replaceChildren();
-    step.render(stepBody);
-  };
-
-  modal.body.append(progressContainer, stepBody, footer);
-  renderStep();
-  return modal;
 }

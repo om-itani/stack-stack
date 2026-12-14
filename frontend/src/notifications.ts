@@ -9,7 +9,7 @@
 
 import { notifyApi, wsUrl } from "./api";
 import type { Notification, NotifyLevel } from "./api";
-import { button, el } from "./ui";
+import { btn, el } from "./ui";
 
 export interface Bell {
   root: HTMLElement;
@@ -64,7 +64,7 @@ export function createBell(): Bell {
 
   const panel = el("div", {
     class:
-      "shadow-float absolute right-0 z-40 mt-1 hidden max-h-96 w-80 overflow-y-auto rounded-[10px] border border-white/10 bg-[#141414]",
+      "shadow-float absolute right-0 z-40 mt-1 hidden max-h-96 w-80 overflow-y-auto rounded-[10px] border border-[var(--line-strong)] bg-[var(--surface)]",
   });
 
   root.append(trigger, panel);
@@ -85,14 +85,14 @@ export function createBell(): Bell {
         text: "Notifications",
       }),
       el("span", { class: "ml-auto" }),
-      button("clear", "text-[10px]", () => {
+      btn("Clear", () => {
         void notifyApi.clear().then(() => {
           items = [];
           unread = 0;
           updateBadge();
           renderPanel();
         });
-      }),
+      }, "ghost", true),
     );
     panel.append(head);
 

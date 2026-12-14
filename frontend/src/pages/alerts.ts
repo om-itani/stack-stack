@@ -96,14 +96,18 @@ export function createAlertsPage(): PageHandle {
 
   let draft: AlertsState = { providers: [], rules: [], doc_error: null };
   let healthDraft: HealthState = { checks: [], doc_error: null };
+  let dirty = false;
+  let loaded = false;
 
   // --- shell -------------------------------------------------------------
   const head = pageHead("Alerts", "");
   const status = head.sub;
+  const dirtyBadge = badge("unsaved changes", "warn");
+  dirtyBadge.style.display = "none";
 
-  const saveBtn = btn("save changes", () => void save(), "primary");
-  const reloadBtn = btn("reload", () => void load(), "ghost");
-  head.actions.append(reloadBtn, saveBtn);
+  const saveBtn = btn("Save changes", () => void save(), "primary");
+  const reloadBtn = btn("Reload", () => void load(true), "ghost");
+  head.actions.append(dirtyBadge, reloadBtn, saveBtn);
 
   // One section per list. Each holds its own rows; the count lives in `.meta`.
   const providersSec = collapsible("Notification providers", true);
@@ -124,12 +128,17 @@ export function createAlertsPage(): PageHandle {
           : "page-head-sub tabular text-neutral-500";
   }
 
-  async function load(): Promise<void> {
+  async function load(force = false): Promise<void> {
+    if (dirty && !force && loaded) {
+      return;
+    }
     setStatus("loading…");
     try {
       const [alerts, health] = await Promise.all([alertsApi.state(), healthApi.state()]);
       draft = alerts;
       healthDraft = health;
+      dirty = false;
+      loaded = true;
       render();
       setStatus("");
     } catch (err) {
@@ -148,6 +157,7 @@ export function createAlertsPage(): PageHandle {
       ]);
       draft = alerts;
       healthDraft = health;
+      dirty = false;
       render();
       setStatus("saved", "ok");
     } catch (err) {
@@ -156,6 +166,8 @@ export function createAlertsPage(): PageHandle {
   }
 
   function render(): void {
+    dirtyBadge.style.display = dirty ? "" : "none";
+    saveBtn.disabled = !dirty;
     renderProviders();
     renderRules();
     renderHealth();
@@ -186,6 +198,7 @@ export function createAlertsPage(): PageHandle {
           btn("test", () => void testProvider(provider), "ghost", true),
           btn("remove", () => {
             draft.providers = draft.providers.filter((p) => p !== provider);
+            dirty = true;
             render();
           }, "ghost", true),
         ],
@@ -284,6 +297,7 @@ export function createAlertsPage(): PageHandle {
         } else {
           Object.assign(existing!, draftProvider);
         }
+        dirty = true;
         render();
       },
     );
@@ -316,6 +330,7 @@ export function createAlertsPage(): PageHandle {
           btn("edit", () => openRuleWizard(rule), "ghost", true),
           btn("remove", () => {
             draft.rules = draft.rules.filter((r) => r !== rule);
+            dirty = true;
             render();
           }, "ghost", true),
         ],
@@ -470,6 +485,7 @@ export function createAlertsPage(): PageHandle {
         } else {
           Object.assign(existing!, draftRule);
         }
+        dirty = true;
         render();
       },
     );
@@ -501,6 +517,7 @@ export function createAlertsPage(): PageHandle {
           btn("edit", () => openHealthWizard(check), "ghost", true),
           btn("remove", () => {
             healthDraft.checks = healthDraft.checks.filter((c) => c !== check);
+            dirty = true;
             render();
           }, "ghost", true),
         ],
@@ -586,6 +603,7 @@ export function createAlertsPage(): PageHandle {
         } else {
           Object.assign(existing!, draftCheck);
         }
+        dirty = true;
         render();
       },
     );
