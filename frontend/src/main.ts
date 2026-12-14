@@ -255,7 +255,7 @@ function startShell(): void {
   app.innerHTML = `
 <div class="relative flex h-[100dvh] bg-neutral-950 overflow-hidden">
   <div data-ref="backdrop" class="fixed inset-0 z-30 hidden bg-black/60 backdrop-blur-[1px] md:hidden"></div>
-  <aside data-ref="sidebar" class="fixed inset-y-0 left-0 z-40 flex w-56 -translate-x-full shrink-0 flex-col border-r border-neutral-800 bg-neutral-900 transition-[width,transform] duration-200 ease-out md:static md:translate-x-0">
+  <aside data-ref="sidebar" class="fixed inset-0 z-40 flex w-full -translate-x-full shrink-0 flex-col border-r border-neutral-800 bg-neutral-900 transition-[width,transform] duration-200 ease-out md:static md:inset-auto md:w-56 md:translate-x-0">
     <div data-ref="sidehead" class="flex h-[42px] items-center gap-2 border-b border-neutral-800 px-3">
       <span data-ref="brand" class="flex min-w-0 flex-1 items-center gap-2 truncate text-[11px] font-semibold uppercase tracking-[0.18em] text-neutral-100">${brandMark(17)}<span class="truncate">stack<span class="text-emerald-400">·</span>stack</span></span>
       <button data-ref="collapse" type="button" class="side-toggle hidden md:inline-flex" title="Collapse sidebar" aria-label="Collapse sidebar">
@@ -265,7 +265,7 @@ function startShell(): void {
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="size-4"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
       </button>
     </div>
-    <nav data-ref="nav" class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-1.5 py-3"></nav>
+    <nav data-ref="nav" class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-3 py-4 md:px-1.5 md:py-3"></nav>
   </aside>
   <div class="flex min-w-0 flex-1 flex-col">
     <header class="z-20 flex h-[42px] items-center gap-2 border-b border-neutral-800 bg-neutral-900 px-2.5 sm:px-4">
@@ -430,13 +430,16 @@ function startShell(): void {
     navEl.append(section);
   }
 
-  // Collapse to a rail of icons on desktop; mobile always uses full drawer width.
+  // Collapse to a rail of icons on desktop; mobile uses full-screen menu overlay.
   let collapsed = localStorage.getItem("stack-stack:sidebar") === "collapsed";
   const applyCollapse = (): void => {
     const narrow = window.innerWidth < 768;
     const iconOnly = !narrow && collapsed;
-    sidebarEl.classList.toggle("w-56", !iconOnly);
+    sidebarEl.classList.toggle("w-full", narrow);
+    sidebarEl.classList.toggle("w-56", !narrow && !iconOnly);
+    sidebarEl.classList.toggle("md:w-56", !iconOnly);
     sidebarEl.classList.toggle("w-14", iconOnly);
+    sidebarEl.classList.toggle("md:w-14", iconOnly);
     for (const node of navEl.querySelectorAll<HTMLElement>("[data-group-header]")) {
       node.style.display = iconOnly ? "none" : "";
     }
