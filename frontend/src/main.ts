@@ -362,7 +362,6 @@ function startShell(): void {
   void authApi.session().then((sess) => {
     if (sess.username) {
       userbadgeEl.textContent = `${sess.username} (${sess.role || "admin"})`;
-      userbadgeEl.classList.remove("hidden");
     }
   });
 

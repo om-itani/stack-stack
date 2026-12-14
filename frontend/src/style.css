@@ -1018,6 +1018,7 @@ select option:checked {
   font-size: 11px;
   color: var(--text-faint);
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
 .row-line-tags {
@@ -1372,6 +1373,11 @@ select option:checked {
 }
 
 @media (max-width: 767px) {
+  .tabbar {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+
   .page-head-actions {
     margin-left: 0;
     width: 100%;
@@ -1389,6 +1395,10 @@ select option:checked {
   .row-line {
     padding: 0.55rem 0;
     gap: 0.5rem;
+  }
+
+  .row-line-tags {
+    margin-left: 0;
   }
 
   .dtable th,
