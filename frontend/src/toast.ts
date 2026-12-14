@@ -32,7 +32,9 @@ function ensureHost(): HTMLElement {
   if (!host) {
     host = document.createElement("div");
     host.setAttribute("data-toast-host", "");
-    host.className = "pointer-events-none fixed bottom-4 right-4 z-[60] flex flex-col gap-2";
+    // Floating windows climb from z-index 60 upward, so a toast must sit above
+    // that range to stay visible over a focused window.
+    host.className = "pointer-events-none fixed bottom-4 right-4 z-[2147483647] flex flex-col gap-2";
     document.body.append(host);
   }
   return host;
