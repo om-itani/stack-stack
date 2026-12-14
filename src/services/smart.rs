@@ -698,8 +698,8 @@ fn paren_percent(line: &str) -> Option<u32> {
 
 /// Next due time (unix seconds) for a planned test in the host's local timezone.
 pub fn next_due(plan: &DevicePlan, kind: TestKind, from: u64) -> Option<u64> {
-    let (offset_s, _) = crate::services::backup::local_tz_info();
-    next_due_with_offset(plan, kind, from, i64::from(offset_s))
+    let (offset_min, _) = crate::services::backup::local_tz_info();
+    next_due_with_offset(plan, kind, from, i64::from(offset_min) * 60)
 }
 
 /// Same schedule computation shifted by a fixed UTC offset in seconds.
@@ -1007,11 +1007,14 @@ Num  Test_Description    Status                  Remaining  LifeTime(hours)\n\
             short_at: "02:30".to_string(),
             ..DevicePlan::default()
         };
-        let due = next_due(&weekly, TestKind::Short, from).expect("due");
+        let due = next_due_with_offset(&weekly, TestKind::Short, from, 0).expect("due");
         assert!(due > from);
         assert!((due / 86_400) - (from / 86_400) <= 7);
         assert_eq!(((due / 86_400 + 4) % 7) as u8, 0);
         assert_eq!(due % 86_400, 2 * 3600 + 30 * 60);
+
+        let due_aedt = next_due_with_offset(&weekly, TestKind::Short, from, 11 * 3600).expect("due");
+        assert_eq!(due - due_aedt, 11 * 3600);
 
         let monthly = DevicePlan {
             device: "/dev/sda".to_string(),
@@ -1019,7 +1022,7 @@ Num  Test_Description    Status                  Remaining  LifeTime(hours)\n\
             long_at: "03:30".to_string(),
             ..DevicePlan::default()
         };
-        let due = next_due(&monthly, TestKind::Long, from).expect("due");
+        let due = next_due_with_offset(&monthly, TestKind::Long, from, 0).expect("due");
         assert!(due > from);
         assert_eq!(day_of_month(due / 86_400), 1);
         assert_eq!(due % 86_400, 3 * 3600 + 30 * 60);
