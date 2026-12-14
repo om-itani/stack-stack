@@ -947,7 +947,11 @@ async fn execute_tool(state: &AppState, name: &str, args: Value) -> Result<Strin
                 .get("host")
                 .and_then(|v| v.as_str())
                 .unwrap_or("127.0.0.1");
-            let port = args.get("port").and_then(|v| v.as_u64()).unwrap_or(445) as u16;
+            let port = args
+                .get("port")
+                .and_then(|v| v.as_u64())
+                .and_then(|value| u16::try_from(value).ok())
+                .unwrap_or(445);
             let timeout_s = args
                 .get("timeout_seconds")
                 .and_then(|v| v.as_u64())
@@ -1622,7 +1626,11 @@ async fn execute_tool(state: &AppState, name: &str, args: Value) -> Result<Strin
                 .get("name")
                 .and_then(|v| v.as_str())
                 .ok_or("name is required")?;
-            let cores = args.get("cores").and_then(|v| v.as_u64()).unwrap_or(2) as u16;
+            let cores = args
+                .get("cores")
+                .and_then(|v| v.as_u64())
+                .and_then(|value| u16::try_from(value).ok())
+                .unwrap_or(2);
             let memory_mb = args
                 .get("memory_mb")
                 .and_then(|v| v.as_u64())
@@ -2162,6 +2170,9 @@ async fn execute_tool(state: &AppState, name: &str, args: Value) -> Result<Strin
 
         "get_drive_health" => {
             let device_arg = args.get("device").and_then(|v| v.as_str());
+            if let Some(device) = device_arg {
+                crate::system::storage::validate_device_path(device).map_err(|e| e.to_string())?;
+            }
             let detected = state.smart.detect_devices();
             let devices_to_check = if let Some(d) = device_arg {
                 vec![d.to_string()]
@@ -3048,7 +3059,11 @@ async fn execute_tool(state: &AppState, name: &str, args: Value) -> Result<Strin
                 .ok_or("Missing 'username'")?;
             let auth = state.auth.clone();
             let u = username.to_string();
-            tokio::task::spawn_blocking(move || auth.delete_user(&u, "mcp_admin"))
+            // The gate requires Admin for /api/mcp and scopes the caller's name;
+            // use it so delete_user can refuse a self-delete like the REST path.
+            let caller =
+                crate::web::auth::current_actor().unwrap_or_else(|| "mcp_admin".to_string());
+            tokio::task::spawn_blocking(move || auth.delete_user(&u, &caller))
                 .await
                 .map_err(|e| e.to_string())?
                 .map_err(|e| e.to_string())?;

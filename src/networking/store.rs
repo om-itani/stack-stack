@@ -51,8 +51,14 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         std::fs::create_dir_all(parent)?;
     }
 
+    // A unique suffix so two writers to the same path do not share (and clobber)
+    // one temp file. The `.`-prefix keeps it out of normal listings.
     let tmp = match path.file_name().and_then(|name| name.to_str()) {
-        Some(name) => path.with_file_name(format!(".{name}.tmp")),
+        Some(name) => path.with_file_name(format!(
+            ".{name}.{}.{}.tmp",
+            std::process::id(),
+            crate::rand::random_hex(4)
+        )),
         None => {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -62,7 +68,11 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     };
 
     let result = (|| {
-        let mut file = std::fs::File::create(&tmp)?;
+        // `create_new` also refuses to reuse a leftover temp from a crash.
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
         file.write_all(bytes)?;
         file.sync_all()
     })();

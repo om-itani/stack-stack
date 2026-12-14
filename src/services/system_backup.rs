@@ -108,13 +108,23 @@ pub fn restore_system_backup(
     }
 
     // 2. Extract into staging directory
-    let staging_root =
-        std::env::temp_dir().join(format!("ss-restore-stage-{}", std::process::id()));
+    let staging_root = std::env::temp_dir().join(format!(
+        "ss-restore-stage-{}-{}",
+        std::process::id(),
+        crate::rand::random_hex(6)
+    ));
     let _ = fs::remove_dir_all(&staging_root);
     fs::create_dir_all(&staging_root)
         .map_err(|err| ApiError::internal(format!("cannot create staging directory: {err}")))?;
 
     let extract_args = vec![
+        // `--no-same-owner` / `--no-overwrite-dir` stop the archive from taking
+        // ownership of the staging tree; the listing check above has already
+        // rejected any `..`/absolute entry, and no entry is a symlink target we
+        // would then write through because tar refuses to follow an existing
+        // symlink for a file member.
+        "--no-same-owner".to_string(),
+        "--no-overwrite-dir".to_string(),
         "-xzf".to_string(),
         archive_tar_gz.to_string_lossy().to_string(),
         "-C".to_string(),
