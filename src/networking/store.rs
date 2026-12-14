@@ -17,6 +17,7 @@ pub fn load(path: &Path) -> (NetworkConfig, Option<String>) {
         Ok(raw) => match serde_json::from_str::<NetworkConfig>(&raw) {
             Ok(mut config) => {
                 migrate_deprecated_blocklists(&mut config);
+                migrate_legacy_include(&mut config);
                 (config, None)
             }
             Err(err) => (
@@ -47,6 +48,21 @@ fn migrate_deprecated_blocklists(config: &mut NetworkConfig) {
         } else if source.url == URLHAUS_OLD {
             source.url = URLHAUS_NEW.to_string();
         }
+    }
+}
+
+/// The built-in filter reads the packed list directly, so a `blocklist_file`
+/// left by an older release is not just redundant, it is rejected by
+/// validation. Clear it on load so an upgrade does not require the operator to
+/// hand-edit JSON. The filter migrates the old include itself, and the next
+/// apply writes the packed file.
+fn migrate_legacy_include(config: &mut NetworkConfig) {
+    if config.dns.filter_active() && config.dns.blocklist_file.is_some() {
+        tracing::info!(
+            file = ?config.dns.blocklist_file,
+            "clearing the legacy blocklist include; the built-in filter uses the packed list"
+        );
+        config.dns.blocklist_file = None;
     }
 }
 

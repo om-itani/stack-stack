@@ -1966,6 +1966,12 @@ export function createNetworkPage(): PageHandle {
             render: (host) => {
               host.append(
                 checkbox(draftDns.enabled, (v) => { draftDns.enabled = v; }, "Answer DNS queries on this machine"),
+                checkbox(draftDns.builtin_filter ?? true, (v) => { draftDns.builtin_filter = v; },
+                  "Use the built-in filter on :53 (recommended; keeps large blocklists out of Unbound)"),
+                el("div", { class: "text-xs text-neutral-400 leading-relaxed", text:
+                  "The built-in filter answers blocked names itself and forwards the rest to Unbound on " +
+                  `127.0.0.1:${draftDns.internal_port ?? 5335}. Turn it off to load the list into Unbound as ` +
+                  "local zones instead, which uses far more memory." }),
                 field("Listen on", listInput(draftDns.listen, (values) => { draftDns.listen = values; }),
                   "Addresses to accept queries on (e.g. 127.0.0.1, 10.0.0.1)."),
               );
@@ -2187,12 +2193,21 @@ export function createNetworkPage(): PageHandle {
       }
     }, "default", true);
 
+    const memory = state.memory_bytes != null
+      ? ` · ${(state.memory_bytes / 1024 / 1024).toFixed(1)} MiB in the filter`
+      : "";
+    const engine = !state.filter_enabled
+      ? { label: "DNS off", tone: "warn" as const }
+      : state.builtin_filter
+        ? { label: "Built-in filter", tone: "ok" as const }
+        : { label: "Unbound zones", tone: "warn" as const };
     statusSec.body.append(
       rowLine({
         name: `${state.total.toLocaleString()} blocked domains`,
         sub: (state.updated_at ? `Updated ${new Date(state.updated_at * 1000).toLocaleString()}` : "Never updated") +
-          (state.compiled_file ? ` · ${state.compiled_file}` : ""),
-        tags: [state.unbound_enabled ? badge("Unbound active", "ok") : badge("Unbound off", "warn")],
+          (state.compiled_file ? ` · ${state.compiled_file}` : "") +
+          memory,
+        tags: [badge(engine.label, engine.tone)],
         actions: [btn("Refresh", () => void refreshBlocklists(host), "ghost", true), essentialsBtn, updateBtn],
       }),
     );

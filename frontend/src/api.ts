@@ -359,6 +359,10 @@ export interface DnsConfig {
   rewrites: DnsRewrite[];
   blocked_domains: string[];
   blocklist_file: string | null;
+  /** Answer blocked names from the built-in filter on :53 instead of Unbound zones. */
+  builtin_filter: boolean;
+  /** Loopback port Unbound moves to while the filter owns :53. */
+  internal_port: number;
   cache_min_ttl: number;
   cache_max_ttl: number;
   cache_size_mb: number;
@@ -1958,8 +1962,14 @@ export interface BlocklistState {
   blocked_domains?: string[];
   total: number;
   updated_at: number | null;
+  /** Path of the compiled packed rule set. */
   compiled_file: string;
-  unbound_enabled: boolean;
+  /** False when DNS is disabled, so the lists are inert. */
+  filter_enabled: boolean;
+  /** True when the built-in Rust filter owns :53 and answers blocked names. */
+  builtin_filter: boolean;
+  /** Live heap held by the filter's rule snapshot, when it is serving. */
+  memory_bytes: number | null;
 }
 
 export interface BlocklistUpdateResult {
@@ -1972,6 +1982,8 @@ export interface BlocklistLookup {
   domain: string;
   blocked: boolean;
   allowed: boolean;
+  /** The name is in the list itself, as opposed to blocked via a parent. */
+  exact: boolean;
 }
 
 export const blocklistsApi = {

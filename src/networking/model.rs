@@ -333,9 +333,22 @@ pub struct DnsConfig {
     /// entry also allows its subdomains.
     #[serde(default)]
     pub allowlist: Vec<String>,
-    /// Optional on-disk blocklist file pulled in with `include:`.
+    /// Optional on-disk blocklist file pulled in with `include:`. Only used by
+    /// the legacy mode, where Unbound carries the list itself.
     #[serde(default)]
     pub blocklist_file: Option<String>,
+    /// Answer blocked names from the built-in Rust filter on `:53` instead of
+    /// letting Unbound expand the subscription list into `local-zone`
+    /// directives. A million-entry list is tens of MiB here and hundreds of MiB
+    /// there.
+    #[serde(default = "default_true")]
+    pub builtin_filter: bool,
+    /// Port Unbound moves to, loopback only, while the built-in filter owns
+    /// `:53`. Fixed in the code path that writes the firewall and the filter, so
+    /// this is not an arbitrary knob: changing it needs a matching firewall
+    /// rule, which only exists for [`crate::networking::dns_filter::UPSTREAM_PORT`].
+    #[serde(default = "default_dns_internal_port")]
+    pub internal_port: u16,
     #[serde(default = "default_cache_min")]
     pub cache_min_ttl: u32,
     #[serde(default = "default_cache_max")]
@@ -344,6 +357,14 @@ pub struct DnsConfig {
     pub cache_size_mb: u32,
     #[serde(default = "default_threads")]
     pub threads: u8,
+}
+
+impl DnsConfig {
+    /// True when the built-in sinkhole should own `:53` and Unbound should move
+    /// to `127.0.0.1:internal_port`.
+    pub fn filter_active(&self) -> bool {
+        self.enabled && self.builtin_filter
+    }
 }
 
 impl Default for DnsConfig {
@@ -359,6 +380,8 @@ impl Default for DnsConfig {
             blocklists: default_blocklists(),
             allowlist: Vec::new(),
             blocklist_file: None,
+            builtin_filter: true,
+            internal_port: default_dns_internal_port(),
             cache_min_ttl: default_cache_min(),
             cache_max_ttl: default_cache_max(),
             cache_size_mb: default_cache_size(),
@@ -1250,6 +1273,26 @@ impl NetworkConfig {
             }
         }
 
+        if let Some(file) = &dns.blocklist_file
+            && !file.trim().is_empty()
+            && dns.filter_active()
+        {
+            // The filter reads the packed list itself. A stale `include:`
+            // would put the whole zone set back into Unbound and undo the
+            // memory saving, so the combination is refused rather than
+            // silently ignored.
+            problems.push(Problem::new(
+                "dns.blocklist_file",
+                "unset the legacy blocklist file when the built-in filter is enabled",
+            ));
+        }
+        if dns.internal_port == 53 || dns.internal_port == 0 {
+            problems.push(Problem::new(
+                "dns.internal_port",
+                "the internal resolver port must not be 0 or 53",
+            ));
+        }
+
         // DHCP clients must be able to reach whatever address DNS listens on.
         if self.dhcp.enabled && !self.dhcp.dns_servers.is_empty() {
             for (index, server) in self.dhcp.dns_servers.iter().enumerate() {
@@ -1619,6 +1662,10 @@ fn default_dns_listen() -> Vec<String> {
     vec!["127.0.0.1".to_string()]
 }
 
+fn default_dns_internal_port() -> u16 {
+    crate::networking::dns_filter::UPSTREAM_PORT
+}
+
 fn default_cache_min() -> u32 {
     60
 }
@@ -1923,6 +1970,39 @@ mod tests {
                 .any(|p| p.field == "tunnel.ingress[0].service"),
             "{problems:?}"
         );
+    }
+
+    #[test]
+    fn builtin_filter_on_53_owns_dns_and_rejects_a_legacy_include() {
+        let mut cfg = lan_router();
+        assert!(cfg.dns.builtin_filter, "the filter is the shipped default");
+        assert!(cfg.dns.filter_active());
+        assert_eq!(cfg.dns.internal_port, 5335);
+
+        // A stale `include:` would put the whole list back into Unbound.
+        cfg.dns.blocklist_file = Some("/etc/stack-stack/unbound-blocklist.conf".to_string());
+        let problems = cfg.validate();
+        assert!(
+            problems.iter().any(|p| p.field == "dns.blocklist_file"),
+            "{problems:?}"
+        );
+
+        // Turning the filter off makes that include valid again.
+        cfg.dns.builtin_filter = false;
+        assert!(!cfg.dns.filter_active());
+        assert!(
+            !cfg.validate().iter().any(|p| p.field == "dns.blocklist_file"),
+            "legacy mode must still accept a text include"
+        );
+    }
+
+    #[test]
+    fn the_internal_resolver_port_cannot_be_the_public_one() {
+        let mut cfg = lan_router();
+        cfg.dns.internal_port = 53;
+        assert!(cfg.validate().iter().any(|p| p.field == "dns.internal_port"));
+        cfg.dns.internal_port = 0;
+        assert!(cfg.validate().iter().any(|p| p.field == "dns.internal_port"));
     }
 
     #[test]

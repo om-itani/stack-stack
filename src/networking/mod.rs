@@ -18,6 +18,7 @@ pub mod apply;
 pub mod blocklists;
 pub mod certs;
 pub mod cloudflared;
+pub mod dns_filter;
 pub mod dnsmasq;
 pub mod hostapd;
 pub mod interfaces;
@@ -37,6 +38,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use crate::networking::apply::{ApplyManager, ApplyPaths, CONFIRM_WINDOW_S};
+use crate::networking::dns_filter::DnsFilter;
 use crate::networking::model::NetworkConfig;
 use crate::networking::runner::{Runner, SystemRunner};
 use crate::notify::Notifier;
@@ -71,6 +73,8 @@ pub struct NetworkContext {
     pub apply: ApplyManager,
     /// Command executor for probes, apply and certificate work.
     pub runner: Arc<dyn Runner>,
+    /// The built-in DNS sinkhole (`:53` while active) and its reloadable rules.
+    pub dns_filter: DnsFilter,
 }
 
 impl NetworkContext {
@@ -78,10 +82,13 @@ impl NetworkContext {
     /// rollback reaches the operator; it is `None` in bare unit tests.
     pub fn new(config_path: PathBuf, notifier: Option<Arc<dyn Notifier>>) -> Self {
         let runner: Arc<dyn Runner> = Arc::new(SystemRunner::default());
+        let dns_filter = DnsFilter::new();
         let mut apply = ApplyManager::new(
             ApplyPaths::default(),
             Arc::clone(&runner),
             Duration::from_secs(CONFIRM_WINDOW_S),
+            dns_filter.clone(),
+            config_path.clone(),
         );
         if let Some(notifier) = notifier {
             apply = apply.with_notifier(notifier);
@@ -90,6 +97,7 @@ impl NetworkContext {
             config_path,
             apply,
             runner,
+            dns_filter,
         }
     }
 }

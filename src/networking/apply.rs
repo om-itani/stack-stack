@@ -9,7 +9,7 @@
 //! it is restored. That is what stops a bad rule from locking out SSH or the
 //! web UI with no way back in.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -17,9 +17,10 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tokio::sync::Mutex;
 
+use crate::networking::dns_filter::DnsFilter;
 use crate::networking::model::{InterfaceRole, NetworkConfig};
 use crate::networking::runner::Runner;
-use crate::networking::{cloudflared, dnsmasq, hostapd, nftables, sqm, unbound};
+use crate::networking::{blocklists, cloudflared, dnsmasq, hostapd, nftables, sqm, unbound};
 use crate::notify::{NotificationRequest, Notifier, event};
 
 /// How long a fresh firewall ruleset stays reversible.
@@ -90,6 +91,8 @@ fn apply_sync(config: &NetworkConfig, paths: &ApplyPaths, runner: &dyn Runner) -
     apply_forwarding(config, runner, &mut steps);
     let rollback = apply_firewall(config, paths, runner, &mut steps);
     apply_dnsmasq(config, paths, runner, &mut steps);
+    // Unbound first: in filter mode it must have moved off `:53` before the
+    // filter binds that port, which is what makes the hand-off seamless.
     apply_unbound(config, paths, runner, &mut steps);
     apply_cloudflared(config, paths, runner, &mut steps);
     apply_hostapd(config, paths, runner, &mut steps);
@@ -504,26 +507,43 @@ fn apply_unbound(
             return Ok("DNS disabled".to_string());
         }
 
+        // The filter reads the packed list itself; Unbound must never see an
+        // `include:` in that mode. Legacy mode may still point `blocklist_file`
+        // at the packed file, so mirror it into zone text for Unbound.
         let mut effective = config.clone();
-        if let Some(src) = effective
-            .dns
-            .blocklist_file
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        if !config.dns.filter_active()
+            && let Some(src) = effective
+                .dns
+                .blocklist_file
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
         {
             let src_path = std::path::Path::new(src);
             if !src_path.exists() {
                 effective.dns.blocklist_file = None;
             } else if paths.unbound.starts_with("/etc/unbound") {
                 // Debian's AppArmor profile (usr.sbin.unbound) only permits reads
-                // under /etc/unbound/**, so stream-mirror the compiled include there.
+                // under /etc/unbound/**, so mirror the list there. A packed file
+                // is expanded to zone text once; a text include is copied as is.
                 let mirror = std::path::Path::new("/etc/unbound/stack-stack-blocklist.inc");
-                crate::networking::store::copy_atomic_mode(src_path, mirror, Some(0o644))
-                    .map_err(|err| format!("cannot write {}: {err}", mirror.display()))?;
+                match crate::networking::dns_filter::load_packed(src_path) {
+                    Some(set) => {
+                        blocklists::write_legacy_include(&set, mirror)
+                            .map_err(|err| format!("cannot write {}: {err}", mirror.display()))?;
+                    }
+                    None => {
+                        crate::networking::store::copy_atomic_mode(src_path, mirror, Some(0o644))
+                            .map_err(|err| {
+                                format!("cannot write {}: {err}", mirror.display())
+                            })?;
+                    }
+                }
                 effective.dns.blocklist_file = Some(mirror.to_string_lossy().into_owned());
-                crate::networking::blocklists::trim_heap();
+                blocklists::trim_heap();
             }
+        } else if config.dns.filter_active() {
+            effective.dns.blocklist_file = None;
         }
 
         let mut rendered = unbound::render(&effective);
@@ -546,11 +566,20 @@ fn apply_unbound(
             return Err(restart_failure(runner, "unbound", &restart));
         }
 
-        Ok(format!(
-            "{} rewrites, {} blocked domains",
-            config.dns.rewrites.len(),
-            config.dns.blocked_domains.len()
-        ))
+        if config.dns.filter_active() {
+            Ok(format!(
+                "{} rewrites; :{} filter with {} blocked domains",
+                config.dns.rewrites.len(),
+                crate::networking::dns_filter::DNS_PORT,
+                config.dns.blocked_domains.len()
+            ))
+        } else {
+            Ok(format!(
+                "{} rewrites, {} blocked domains",
+                config.dns.rewrites.len(),
+                config.dns.blocked_domains.len()
+            ))
+        }
     })();
     step(steps, "dns", result);
 }
@@ -840,10 +869,20 @@ pub struct ApplyManager {
     generation: Arc<AtomicU64>,
     state: Arc<Mutex<Option<Pending>>>,
     notifier: Option<Arc<dyn Notifier>>,
+    /// The built-in filter this manager starts, restarts and hot-reloads.
+    filter: DnsFilter,
+    /// Where the network document lives, so the filter can find its list.
+    config_path: PathBuf,
 }
 
 impl ApplyManager {
-    pub fn new(paths: ApplyPaths, runner: Arc<dyn Runner>, window: Duration) -> Self {
+    pub fn new(
+        paths: ApplyPaths,
+        runner: Arc<dyn Runner>,
+        window: Duration,
+        filter: DnsFilter,
+        config_path: PathBuf,
+    ) -> Self {
         Self {
             paths: Arc::new(paths),
             runner,
@@ -851,6 +890,8 @@ impl ApplyManager {
             generation: Arc::new(AtomicU64::new(1)),
             state: Arc::new(Mutex::new(None)),
             notifier: None,
+            filter,
+            config_path,
         }
     }
 
@@ -887,13 +928,29 @@ impl ApplyManager {
         let config = config.clone();
         let paths = Arc::clone(&self.paths);
         let runner = Arc::clone(&self.runner);
+        let config_path = self.config_path.clone();
 
-        let applied =
-            tokio::task::spawn_blocking(move || apply_sync(&config, &paths, runner.as_ref()))
-                .await
-                .map_err(|err| {
-                    crate::error::ApiError::internal(format!("apply task failed: {err}"))
-                })?;
+        // Release :53 before Unbound tries to reclaim it when switching from
+        // the built-in filter back to legacy Unbound zones.
+        if !config.dns.filter_active() {
+            self.filter.stop();
+        }
+
+        let blocking_config = config.clone();
+        let mut applied = tokio::task::spawn_blocking(move || {
+            apply_sync(&blocking_config, &paths, runner.as_ref())
+        })
+        .await
+        .map_err(|err| {
+            crate::error::ApiError::internal(format!("apply task failed: {err}"))
+        })?;
+
+        // Bind the DNS filter on this runtime: its listeners are tasks, and a
+        // task must not be spawned onto a throwaway one. This happens after
+        // Unbound has already moved to its internal port above.
+        applied
+            .steps
+            .push(self.apply_filter_step(&config, &config_path).await);
 
         let mut pending_info = None;
         if let Some(previous) = applied.rollback {
@@ -932,13 +989,97 @@ impl ApplyManager {
         let config = config.clone();
         let paths = Arc::clone(&self.paths);
         let runner = Arc::clone(&self.runner);
-        tokio::task::spawn_blocking(move || {
+        let config_path = self.config_path.clone();
+        if !config.dns.filter_active() {
+            self.filter.stop();
+        }
+        let blocking_config = config.clone();
+        let resolver_step = tokio::task::spawn_blocking(move || {
             let mut steps = Vec::new();
-            apply_unbound(&config, &paths, runner.as_ref(), &mut steps);
-            steps.pop().expect("the DNS step is always pushed")
+            apply_unbound(&blocking_config, &paths, runner.as_ref(), &mut steps);
+            steps
+                .into_iter()
+                .find(|step| step.subsystem == "dns")
+                .expect("the DNS step is always pushed")
         })
         .await
-        .map_err(|err| crate::error::ApiError::internal(format!("dns apply task failed: {err}")))
+        .map_err(|err| crate::error::ApiError::internal(format!("dns apply task failed: {err}")))?;
+
+        // The filter binds asynchronously on the application runtime, after
+        // Unbound has released `:53` above.
+        let filter_step = self.apply_filter_step(&config, &config_path).await;
+        if !filter_step.ok {
+            tracing::warn!(detail = %filter_step.detail, "built-in DNS filter step failed");
+        }
+        Ok(resolver_step)
+    }
+
+    /// Start, restart or stop the built-in filter as the document requires.
+    /// Runs on the application runtime so the listeners it spawns outlive the
+    /// call; a throwaway runtime would drop them with it.
+    async fn apply_filter_step(&self, config: &NetworkConfig, config_path: &Path) -> StepResult {
+        let filter = self.filter.clone();
+        if !config.dns.filter_active() {
+            filter.stop();
+            return StepResult {
+                subsystem: "dns-filter".to_string(),
+                ok: true,
+                detail: "disabled".to_string(),
+            };
+        }
+        filter.reload(config_path, &config.dns);
+
+        let addrs = crate::networking::dns_filter::listen_addrs(&config.dns);
+        if addrs.is_empty() {
+            return StepResult {
+                subsystem: "dns-filter".to_string(),
+                ok: false,
+                detail: "dns.listen has no usable address".to_string(),
+            };
+        }
+        match filter.ensure_listening(&addrs).await {
+            Ok(bound) => {
+                if !self.unbound_is_active() {
+                    tracing::warn!(
+                        "built-in DNS filter is listening but unbound is not active; \
+                         forwarded queries will fail until it starts"
+                    );
+                }
+                StepResult {
+                    subsystem: "dns-filter".to_string(),
+                    ok: true,
+                    detail: format!(
+                        "listening on {}; forwarding to 127.0.0.1:{}; {}",
+                        bound
+                            .iter()
+                            .map(|addr| addr.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        config.dns.internal_port,
+                        filter.summary()
+                    ),
+                }
+            }
+            Err(err) => {
+                let hint = if err.contains("in use") {
+                    " (is Unbound or dnsmasq still on :53?)"
+                } else {
+                    ""
+                };
+                StepResult {
+                    subsystem: "dns-filter".to_string(),
+                    ok: false,
+                    detail: format!("{err}{hint}"),
+                }
+            }
+        }
+    }
+
+    fn unbound_is_active(&self) -> bool {
+        self.runner
+            .call("systemctl", &["is-active", "unbound"])
+            .map(|output| output.success())
+            .unwrap_or(false)
     }
 
     /// Accept the new ruleset, cancelling the automatic rollback.
@@ -1058,6 +1199,12 @@ mod tests {
     };
     use crate::networking::runner::fake::FakeRunner;
 
+    /// A throwaway document path in the same temp tree as `temp_paths`.
+    fn config_path() -> PathBuf {
+        std::env::temp_dir()
+            .join(format!("stack-stack-apply-{}-network.json", std::process::id()))
+    }
+
     fn temp_paths(name: &str) -> ApplyPaths {
         let dir =
             std::env::temp_dir().join(format!("stack-stack-apply-{name}-{}", std::process::id()));
@@ -1103,6 +1250,9 @@ mod tests {
             },
             dns: crate::networking::model::DnsConfig {
                 listen: vec!["192.168.1.1".to_string()],
+                // These tests cover the legacy apply path; the filter's own
+                // loopback tests cover binding `:53`.
+                builtin_filter: false,
                 ..crate::networking::model::DnsConfig::default()
             },
             ..NetworkConfig::default()
@@ -1178,6 +1328,8 @@ mod tests {
             paths.clone(),
             Arc::clone(&runner) as Arc<dyn Runner>,
             Duration::from_secs(60),
+            DnsFilter::new(),
+            config_path(),
         );
 
         let report = manager.apply(&example_config()).await.expect("apply");
@@ -1207,6 +1359,8 @@ mod tests {
             paths,
             Arc::clone(&runner) as Arc<dyn Runner>,
             Duration::from_secs(60),
+            DnsFilter::new(),
+            config_path(),
         );
 
         let report = manager.apply(&example_config()).await.expect("apply");
@@ -1233,6 +1387,8 @@ mod tests {
             paths,
             Arc::clone(&runner) as Arc<dyn Runner>,
             Duration::from_secs(60),
+            DnsFilter::new(),
+            config_path(),
         );
 
         let report = manager.apply(&example_config()).await.expect("apply");

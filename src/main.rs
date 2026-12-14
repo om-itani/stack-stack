@@ -101,84 +101,125 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(unix)]
     services::ssh_guard::spawn_ssh_guard();
 
-    // Self-heal Unbound if an earlier blocklist path or stopped daemon left DNS down,
-    // and retry any failed/uncompiled enabled blocklist subscriptions on boot.
-    #[cfg(unix)]
+    // Adopt the compiled blocklist and, when the built-in filter is configured,
+    // bring it up on `:53`. This is the steady-state resume path: the data file
+    // already exists, so the filter is serving within one boot with no fetch.
     {
-        let heal_state = app_state.clone();
+        let boot_state = app_state.clone();
         tokio::spawn(async move {
-            let path = heal_state.network.config_path.clone();
+            let path = boot_state.network.config_path.clone();
             let (net_cfg, err) =
                 tokio::task::spawn_blocking(move || networking::store::load(&path))
                     .await
                     .unwrap_or_default();
-            if err.is_none() && net_cfg.dns.enabled {
-                let conf_text =
-                    std::fs::read_to_string("/etc/unbound/unbound.conf.d/stack-stack.conf")
-                        .unwrap_or_default();
-                let stale_include = conf_text.contains("/etc/stack-stack/unbound-blocklist.conf");
-                let runner = heal_state.network.runner.clone();
-                let active = tokio::task::spawn_blocking(move || {
-                    runner
+            if err.is_some() || !net_cfg.dns.enabled {
+                return;
+            }
+            boot_state
+                .network
+                .dns_filter
+                .reload(&boot_state.network.config_path, &net_cfg.dns);
+
+            #[cfg(unix)]
+            if net_cfg.dns.filter_active() {
+                let runner = boot_state.network.runner.clone();
+                let addrs = networking::dns_filter::listen_addrs(&net_cfg.dns);
+                // Unbound may still be on `:53` from a previous legacy run, so
+                // repair it first; that moves it to the internal port and then
+                // the filter can bind `:53`.
+                let internal = net_cfg.dns.internal_port;
+                let stale = tokio::task::spawn_blocking(move || {
+                    let conf =
+                        std::fs::read_to_string("/etc/unbound/unbound.conf.d/stack-stack.conf")
+                            .unwrap_or_default();
+                    // Unbound is only in the right shape when it is on the
+                    // internal port and carries no blocklist include.
+                    let wrong_port = !conf.contains(&format!("port: {internal}"));
+                    let stale_include = conf.contains("unbound-blocklist");
+                    let active = runner
                         .call("systemctl", &["is-active", "unbound"])
                         .map(|o| o.success())
-                        .unwrap_or(false)
+                        .unwrap_or(false);
+                    wrong_port || stale_include || !active
                 })
                 .await
-                .unwrap_or(false);
-                if stale_include || !active {
-                    match heal_state.network.apply.apply_dns(&net_cfg).await {
-                        Ok(step) => tracing::info!(ok = step.ok, detail = %step.detail, "repaired unbound DNS on boot"),
-                        Err(err) => tracing::warn!(%err, "failed to repair unbound DNS on boot"),
+                .unwrap_or(true);
+                if stale {
+                    if let Ok(step) = boot_state.network.apply.apply_dns(&net_cfg).await {
+                        tracing::info!(ok = step.ok, detail = %step.detail, "repaired unbound DNS on boot");
                     }
                 }
-
-                let stats_path = heal_state.network.config_path.clone();
-                let retry_blocklists = tokio::task::spawn_blocking(move || {
-                    let stats = networking::blocklists::BlocklistStats::load(&stats_path);
-                    net_cfg.dns.blocklists.iter().any(|src| {
-                        src.enabled
-                            && stats
-                                .sources
-                                .iter()
-                                .find(|s| s.name == src.name && s.url == src.url)
-                                .map(|s| s.status == "failed")
-                                .unwrap_or(true)
+                match boot_state
+                    .network
+                    .dns_filter
+                    .ensure_listening(&addrs)
+                    .await
+                {
+                    Ok(bound) => tracing::info!(
+                        addrs = ?bound,
+                        rules = %boot_state.network.dns_filter.summary(),
+                        "built-in DNS filter resumed on boot"
+                    ),
+                    Err(err) => tracing::warn!(%err, "could not resume the built-in DNS filter on boot"),
+                }
+            } else {
+                // Legacy mode: keep Unbound honest about the include and
+                // self-heal a stopped daemon.
+                #[cfg(unix)]
+                {
+                    let runner = boot_state.network.runner.clone();
+                    let active = tokio::task::spawn_blocking(move || {
+                        runner
+                            .call("systemctl", &["is-active", "unbound"])
+                            .map(|o| o.success())
+                            .unwrap_or(false)
                     })
+                    .await
+                    .unwrap_or(false);
+                    if !active
+                        && let Ok(step) = boot_state.network.apply.apply_dns(&net_cfg).await
+                    {
+                        tracing::info!(ok = step.ok, detail = %step.detail, "repaired unbound DNS on boot");
+                    }
+                }
+            }
+        });
+    }
+
+    #[cfg(unix)]
+    {
+        let heal_state = app_state.clone();
+        tokio::spawn(async move {
+            let stats_path = heal_state.network.config_path.clone();
+            let retry_blocklists = tokio::task::spawn_blocking(move || {
+                let stats = networking::blocklists::BlocklistStats::load(&stats_path);
+                let (net_cfg, _) = networking::store::load(&stats_path);
+                if !net_cfg.dns.enabled {
+                    return false;
+                }
+                net_cfg.dns.blocklists.iter().any(|src| {
+                    src.enabled
+                        && stats
+                            .sources
+                            .iter()
+                            .find(|s| s.name == src.name && s.url == src.url)
+                            .map(|s| s.status == "failed")
+                            .unwrap_or(true)
                 })
-                .await
-                .unwrap_or(false);
+            })
+            .await
+            .unwrap_or(false);
 
-                if retry_blocklists {
-                    let update_path = heal_state.network.config_path.clone();
-                    let update_runner = heal_state.network.runner.clone();
-                    let updated = tokio::task::spawn_blocking(move || {
-                        let (mut cfg, _) = networking::store::load(&update_path);
-                        let stats = networking::blocklists::update(
-                            &mut cfg,
-                            &update_path,
-                            update_runner.as_ref(),
-                        )?;
-                        networking::store::save(&update_path, &cfg)?;
-                        Ok::<_, error::ApiError>((stats.total, cfg))
-                    })
-                    .await;
-                    match updated {
-                        Ok(Ok((total, cfg))) => {
-                            match heal_state.network.apply.apply_dns(&cfg).await {
-                                Ok(step) => tracing::info!(
-                                    domains = total,
-                                    ok = step.ok,
-                                    detail = %step.detail,
-                                    "auto-refreshed DNS blocklists on boot"
-                                ),
-                                Err(err) => tracing::warn!(%err, "failed to apply DNS after boot blocklist refresh"),
-                            }
-                        }
-                        Ok(Err(err)) => tracing::warn!(%err, "failed to refresh DNS blocklists on boot"),
-                        Err(err) => tracing::warn!(%err, "boot blocklist refresh task panicked"),
-                    }
+            if !retry_blocklists {
+                return;
+            }
+            // Fetch through the shared helper so the boot path and the API
+            // endpoint cannot drift; it also hot-swaps the live filter.
+            match web::network::refresh_blocklists_now(&heal_state).await {
+                Ok((total, failed, _)) => {
+                    tracing::info!(domains = total, failed, "auto-refreshed DNS blocklists on boot")
                 }
+                Err(err) => tracing::warn!(%err, "failed to refresh DNS blocklists on boot"),
             }
         });
     }
@@ -214,6 +255,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
+    // Kept past the router construction so the DNS front door can be closed on
+    // the way out.
+    let dns_filter = app_state.network.dns_filter.clone();
     let app = web::router(app_state);
     let listener = tokio::net::TcpListener::bind(&addr).await?;
 
@@ -226,9 +270,17 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         "stack-stack listening"
     );
 
+    // Release `:53` immediately when shutdown is requested rather than waiting
+    // for long-lived browser WebSockets to drain.
+    let stop_filter = dns_filter.clone();
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            stop_filter.stop();
+        })
         .await?;
+
+    dns_filter.stop();
 
     tracing::info!("stack-stack stopped");
     Ok(())

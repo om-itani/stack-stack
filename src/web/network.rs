@@ -132,6 +132,10 @@ pub async fn apply(
         .apply
         .apply_with_config_backup(&config, Some((ctx.config_path.clone(), prior_bytes)))
         .await?;
+    // The apply above already bound the filter from this same document; reload
+    // here as well so a listener that was already running picks up a rewrite or
+    // allowlist edit even if its own filter step was a no-op.
+    ctx.dns_filter.reload(&ctx.config_path, &config.dns);
     Ok(Json(report).into_response())
 }
 
@@ -246,10 +250,14 @@ pub struct BlocklistState {
     pub blocked_domains: Vec<String>,
     pub total: usize,
     pub updated_at: Option<u64>,
-    /// Path of the generated unbound include.
+    /// Path of the compiled packed rule set.
     pub compiled_file: String,
-    /// False when unbound is disabled, so the UI can say the lists are inert.
-    pub unbound_enabled: bool,
+    /// False when DNS is disabled, so the UI can say the lists are inert.
+    pub filter_enabled: bool,
+    /// True when the built-in Rust filter owns `:53` and answers blocked names.
+    pub builtin_filter: bool,
+    /// Live heap held by the filter's rule snapshot, when this host has one.
+    pub memory_bytes: Option<usize>,
 }
 
 #[derive(Serialize)]
@@ -284,10 +292,16 @@ pub struct LookupResult {
     pub domain: String,
     pub blocked: bool,
     pub allowed: bool,
+    /// The name is in the list itself, as opposed to blocked via a parent.
+    pub exact: bool,
 }
 
 /// Merge the stored subscriptions with the last fetch's per-source outcomes.
-fn blocklist_state(config: &NetworkConfig, config_path: &std::path::Path) -> BlocklistState {
+fn blocklist_state(
+    config: &NetworkConfig,
+    config_path: &std::path::Path,
+    filter: &crate::networking::dns_filter::DnsFilter,
+) -> BlocklistState {
     let stats = BlocklistStats::load(config_path);
     let sources = config
         .dns
@@ -319,7 +333,9 @@ fn blocklist_state(config: &NetworkConfig, config_path: &std::path::Path) -> Blo
         compiled_file: blocklists::compiled_path(config_path)
             .to_string_lossy()
             .into_owned(),
-        unbound_enabled: config.dns.enabled,
+        filter_enabled: config.dns.enabled,
+        builtin_filter: config.dns.filter_active(),
+        memory_bytes: filter.is_listening().then(|| filter.rules_bytes()),
     }
 }
 
@@ -327,9 +343,10 @@ pub async fn blocklists_state(
     State(state): State<AppState>,
 ) -> Result<Json<BlocklistState>, ApiError> {
     let path = state.network.config_path.clone();
+    let filter = state.network.dns_filter.clone();
     let result = tokio::task::spawn_blocking(move || {
         let (config, _) = store::load(&path);
-        blocklist_state(&config, &path)
+        blocklist_state(&config, &path, &filter)
     })
     .await
     .map_err(|err| ApiError::internal(format!("blocklist task failed: {err}")))?;
@@ -362,12 +379,13 @@ pub async fn blocklists_sources(
 
     let ctx = state.network.clone();
     let path = ctx.config_path.clone();
+    let filter = ctx.dns_filter.clone();
     let saved = sources.clone();
     let result = tokio::task::spawn_blocking(move || {
         let (mut config, _) = store::load(&path);
         config.dns.blocklists = saved;
         store::save(&path, &config)?;
-        Ok::<_, ApiError>(blocklist_state(&config, &path))
+        Ok::<_, ApiError>(blocklist_state(&config, &path, &filter))
     })
     .await
     .map_err(|err| ApiError::internal(format!("blocklist task failed: {err}")))??;
@@ -398,11 +416,15 @@ pub async fn blocklists_allowlist(
     cleaned.dedup();
 
     let path = state.network.config_path.clone();
+    let filter = state.network.dns_filter.clone();
     let result = tokio::task::spawn_blocking(move || {
         let (mut config, _) = store::load(&path);
         config.dns.allowlist = cleaned;
         store::save(&path, &config)?;
-        Ok::<_, ApiError>(blocklist_state(&config, &path))
+        // Checked at query time, so the new list takes effect on the next
+        // packet without recompiling or restarting anything.
+        filter.reload(&path, &config.dns);
+        Ok::<_, ApiError>(blocklist_state(&config, &path, &filter))
     })
     .await
     .map_err(|err| ApiError::internal(format!("blocklist task failed: {err}")))??;
@@ -430,55 +452,54 @@ pub async fn blocklists_blocked(
     cleaned.dedup();
 
     let path = state.network.config_path.clone();
+    let filter = state.network.dns_filter.clone();
     let (blocklist, config) = tokio::task::spawn_blocking(move || {
         let (mut config, _) = store::load(&path);
         config.dns.blocked_domains = cleaned;
         store::save(&path, &config)?;
-        Ok::<_, ApiError>((blocklist_state(&config, &path), config))
+        Ok::<_, ApiError>((blocklist_state(&config, &path, &filter), config))
     })
     .await
     .map_err(|err| ApiError::internal(format!("blocklist task failed: {err}")))??;
 
-    if cfg!(unix) && config.dns.enabled {
+    if config.dns.filter_active() {
+        // The built-in filter folds hand-managed domains into its snapshot, so
+        // this is a swap, not a recompile.
+        state
+            .network
+            .dns_filter
+            .reload(&state.network.config_path, &config.dns);
+    } else if cfg!(unix) && config.dns.enabled {
         let _ = state.network.apply.apply_dns(&config).await;
     }
 
     Ok(Json(blocklist))
 }
 
-/// Fetch every enabled list, compile, write the include, reload unbound.
+/// Fetch every enabled list, compile the packed rule set, and publish it to the
+/// live filter.
 pub async fn blocklists_update(
     State(state): State<AppState>,
 ) -> Result<Json<BlocklistUpdateResult>, ApiError> {
-    let ctx = state.network.clone();
-    let path = ctx.config_path.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        let (mut config, _) = store::load(&path);
-        let stats = blocklists::update(&mut config, &path, ctx.runner.as_ref())?;
-        store::save(&path, &config)?;
-        let failed = stats
-            .sources
-            .iter()
-            .filter(|source| source.status == "failed")
-            .count();
-        let message = if failed == 0 {
-            format!("{} domains compiled", stats.total)
-        } else {
-            format!("{} domains compiled, {failed} list(s) failed", stats.total)
-        };
-        Ok::<_, ApiError>((message, blocklist_state(&config, &path), config))
-    })
-    .await
-    .map_err(|err| ApiError::internal(format!("blocklist task failed: {err}")))??;
+    let (total, failed, config) = refresh_blocklists_now(&state).await?;
+    let message = if failed == 0 {
+        format!("{total} domains compiled")
+    } else {
+        format!("{total} domains compiled, {failed} list(s) failed")
+    };
+    let blocklist = blocklist_state(&config, &state.network.config_path, &state.network.dns_filter);
 
-    let (message, blocklist, config) = result;
-    // Re-render unbound.conf and restart unbound, so the `include:` line is
-    // present even when the first blocklist is added after DNS was already
-    // configured (a plain reload would not pick up a line that is not there yet).
-    let message = match state.network.apply.apply_dns(&config).await {
-        Ok(step) if step.ok => message,
-        Ok(step) => format!("{message} (unbound: {})", step.detail),
-        Err(err) => format!("{message} (unbound apply failed: {err})"),
+    // In legacy mode the list lives in Unbound's own config, so it still needs
+    // a re-render and restart. In filter mode the swap inside the helper was
+    // the whole update, and restarting Unbound here would be a pointless outage.
+    let message = if config.dns.filter_active() {
+        format!("{message} (in-memory filter updated)")
+    } else {
+        match state.network.apply.apply_dns(&config).await {
+            Ok(step) if step.ok => message,
+            Ok(step) => format!("{message} (unbound: {})", step.detail),
+            Err(err) => format!("{message} (unbound apply failed: {err})"),
+        }
     };
 
     state.audit("dns.blocklist_update", "unbound", &message);
@@ -496,22 +517,64 @@ pub async fn blocklists_lookup(
 ) -> Result<Json<LookupResult>, ApiError> {
     let domain = query.domain.unwrap_or_default();
     let path = state.network.config_path.clone();
+    let filter = state.network.dns_filter.clone();
     let result = tokio::task::spawn_blocking(move || {
         let (config, _) = store::load(&path);
         let normalized = blocklists::normalize_domain(&domain).unwrap_or_default();
         let allowed =
             normalized.is_empty() || blocklists::is_allowed(&normalized, &config.dns.allowlist);
-        let blocked =
-            !normalized.is_empty() && blocklists::is_blocked(&path, &config.dns.allowlist, &domain);
+        // Use the live in-memory snapshot when serving so UI lookups do not
+        // re-read `dns-filter.bin` off disk on every query.
+        let exact = match filter.contains_exact(&normalized) {
+            Some(found) => !normalized.is_empty() && found,
+            None => {
+                !normalized.is_empty()
+                    && blocklists::load_filter_set(&path)
+                        .map(|set| set.contains(&normalized))
+                        .unwrap_or(false)
+            }
+        };
+        let blocked = !normalized.is_empty()
+            && !allowed
+            && filter.is_blocked(&normalized).unwrap_or_else(|| {
+                blocklists::is_blocked(&path, &config.dns.allowlist, &domain)
+            });
         LookupResult {
             domain: normalized,
             blocked,
             allowed,
+            exact,
         }
     })
     .await
     .map_err(|err| ApiError::internal(format!("blocklist task failed: {err}")))?;
     Ok(Json(result))
+}
+
+/// Fire-and-forget refresh used by the boot path: fetch, compile, save the
+/// stats and pack the result, without touching Unbound. The caller hot-swaps the
+/// filter separately, so this is the same work `blocklists_update` does minus
+/// the HTTP response.
+pub async fn refresh_blocklists_now(state: &AppState) -> Result<(usize, usize, NetworkConfig), ApiError> {
+    let ctx = state.network.clone();
+    let path = ctx.config_path.clone();
+    let filter = ctx.dns_filter.clone();
+    tokio::task::spawn_blocking(move || {
+        let (mut config, _) = store::load(&path);
+        let stats = blocklists::update(&mut config, &path, ctx.runner.as_ref())?;
+        store::save(&path, &config)?;
+        // Swap the snapshot into the running listener. No restart: the filter
+        // binds `:53` and stays up across a refresh.
+        filter.reload(&path, &config.dns);
+        let failed = stats
+            .sources
+            .iter()
+            .filter(|source| source.status == "failed")
+            .count();
+        Ok::<_, ApiError>((stats.total, failed, config))
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("blocklist task failed: {err}")))?
 }
 
 /// Daily refresh of the blocklists. Mirrors the SMART scheduler: one ticker for
@@ -541,6 +604,7 @@ pub fn spawn_blocklist_scheduler(state: AppState) {
                     }
                     let stats = blocklists::update(&mut config, &path, ctx.runner.as_ref())?;
                     store::save(&path, &config)?;
+                    ctx.dns_filter.reload(&path, &config.dns);
                     Ok(Some((stats.total, config)))
                 },
             )
@@ -548,10 +612,11 @@ pub fn spawn_blocklist_scheduler(state: AppState) {
 
             match result {
                 Ok(Ok(Some((total, config)))) => {
-                    // Restart unbound with the refreshed include, for the same
-                    // reason as the manual update: a reload alone cannot add an
-                    // `include:` line that was not in the running config.
-                    if let Ok(step) = state.network.apply.apply_dns(&config).await
+                    // In filter mode the reload above was the whole update. In
+                    // legacy mode the list is part of Unbound's config, so it
+                    // still needs the re-render and restart.
+                    if !config.dns.filter_active()
+                        && let Ok(step) = state.network.apply.apply_dns(&config).await
                         && !step.ok
                     {
                         tracing::warn!(detail = %step.detail, "blocklist refreshed but unbound did not restart cleanly");

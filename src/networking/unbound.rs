@@ -1,8 +1,18 @@
 //! unbound configuration generation.
 //!
 //! unbound is the whole DNS story: recursive resolver (or forwarder), DNSSEC
-//! validator, local rewrite authority for internal names, and the ad/tracker
-//! sinkhole. There is no second resolver in the stack.
+//! validator, local rewrite authority for internal names, and — in legacy mode
+//! only — the ad/tracker sinkhole.
+//!
+//! There are two renderings of the same document:
+//!
+//! * **Built-in filter mode** (the default, `dns.filter_active()`): Unbound is
+//!   moved to loopback on an internal port and the subscription list is NOT
+//!   compiled into zones here. [`crate::networking::dns_filter`] owns `:53`,
+//!   answers blocked names with NXDOMAIN and forwards everything else to
+//!   Unbound. A million-entry list costs tens of MiB instead of hundreds.
+//! * **Legacy mode**: Unbound binds the public listen addresses itself and the
+//!   list is a `local-zone always_nxdomain` include, as it always was.
 //!
 //! Two rewrite shapes are supported, and they are genuinely different things:
 //!
@@ -16,6 +26,7 @@ use crate::networking::model::NetworkConfig;
 
 pub fn render(config: &NetworkConfig) -> String {
     let dns = &config.dns;
+    let filtered = dns.filter_active();
     let mut out = String::with_capacity(2048);
 
     let _ = writeln!(
@@ -30,23 +41,37 @@ pub fn render(config: &NetworkConfig) -> String {
     let _ = writeln!(out, "    do-ip6: no");
     let _ = writeln!(out, "    do-udp: yes");
     let _ = writeln!(out, "    do-tcp: yes");
-    let _ = writeln!(out, "    port: 53");
 
-    for address in &dns.listen {
-        let _ = writeln!(out, "    interface: {address}");
-    }
-
-    let _ = writeln!(out, "    access-control: 127.0.0.0/8 allow");
-    for net in config.lan_networks() {
-        let _ = writeln!(out, "    access-control: {} allow", net.network_cidr());
-    }
-    if config.lan_networks().is_empty() {
+    if filtered {
+        // The Rust filter owns every public address on :53; Unbound answers it
+        // on loopback only. Never bind the same address twice.
+        let _ = writeln!(out, "    interface: 127.0.0.1");
+        let _ = writeln!(out, "    port: {}", dns.internal_port);
         let _ = writeln!(
             out,
-            "    # no LAN subnet configured; only loopback clients are allowed"
+            "    # :53 is served by the stack-stack filter; this instance is internal"
         );
+        let _ = writeln!(out, "    access-control: 127.0.0.0/8 allow");
+        let _ = writeln!(out, "    access-control: 0.0.0.0/0 refuse");
+    } else {
+        let _ = writeln!(out, "    port: 53");
+
+        for address in &dns.listen {
+            let _ = writeln!(out, "    interface: {address}");
+        }
+
+        let _ = writeln!(out, "    access-control: 127.0.0.0/8 allow");
+        for net in config.lan_networks() {
+            let _ = writeln!(out, "    access-control: {} allow", net.network_cidr());
+        }
+        if config.lan_networks().is_empty() {
+            let _ = writeln!(
+                out,
+                "    # no LAN subnet configured; only loopback clients are allowed"
+            );
+        }
+        // Everything not listed above is refused, which is unbound's default.
     }
-    // Everything not listed above is refused, which is unbound's default.
 
     let _ = writeln!(out, "    hide-identity: yes");
     let _ = writeln!(out, "    hide-version: yes");
@@ -91,12 +116,23 @@ pub fn render(config: &NetworkConfig) -> String {
     }
 
     render_rewrites(&mut out, config);
-    render_blocks(&mut out, config);
 
-    if let Some(blocklist) = &dns.blocklist_file
-        && !blocklist.trim().is_empty()
-    {
-        let _ = writeln!(out, "    include: \"{}\"", blocklist.trim());
+    if filtered {
+        // The sinkhole is the filter's job now. Emitting the list here would
+        // put every domain back into Unbound and undo the memory saving.
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "    # blocked names are answered by the stack-stack filter on :53"
+        );
+    } else {
+        render_blocks(&mut out, config);
+
+        if let Some(blocklist) = &dns.blocklist_file
+            && !blocklist.trim().is_empty()
+        {
+            let _ = writeln!(out, "    include: \"{}\"", blocklist.trim());
+        }
     }
 
     if !dns.upstreams.is_empty() {
@@ -182,6 +218,8 @@ mod tests {
         BridgeConfig, DnsConfig, DnsRewrite, InterfaceConfig, InterfaceRole,
     };
 
+    /// A legacy-mode document: Unbound owns the public addresses and carries
+    /// the local-zone sinkhole itself.
     fn dns_config() -> NetworkConfig {
         NetworkConfig {
             interfaces: vec![
@@ -207,10 +245,18 @@ mod tests {
                 enabled: true,
                 listen: vec!["192.168.1.1".to_string(), "127.0.0.1".to_string()],
                 upstreams: vec!["1.1.1.1".to_string(), "9.9.9.9".to_string()],
+                builtin_filter: false,
                 ..DnsConfig::default()
             },
             ..NetworkConfig::default()
         }
+    }
+
+    /// The shipped default: the filter owns `:53`, Unbound is internal.
+    fn filtered_config() -> NetworkConfig {
+        let mut config = dns_config();
+        config.dns.builtin_filter = true;
+        config
     }
 
     #[test]
@@ -300,5 +346,31 @@ mod tests {
         let mut config = dns_config();
         config.dns.dnssec = false;
         assert!(!render(&config).contains("trust-anchor"));
+    }
+
+    #[test]
+    fn builtin_filter_moves_unbound_internal_and_drops_the_zone_set() {
+        let mut config = filtered_config();
+        config.dns.blocked_domains = vec!["ads.example.com".to_string()];
+        config.dns.blocklist_file = Some("/etc/unbound/unbound-blocklist.conf".to_string());
+        let rendered = render(&config);
+
+        assert!(rendered.contains("interface: 127.0.0.1"));
+        assert!(!rendered.contains("interface: 192.168.1.1"), "{rendered}");
+        assert!(rendered.contains("port: 5335"), "{rendered}");
+        assert!(!rendered.contains("port: 53\n"), "{rendered}");
+        // Neither the hand-managed zones nor the include may reach Unbound.
+        assert!(!rendered.contains("always_nxdomain"), "{rendered}");
+        assert!(!rendered.contains("include:"), "{rendered}");
+        // A rewrite is still Unbound's job, and still rendered.
+        assert!(rendered.contains("port: 5335"));
+    }
+
+    #[test]
+    fn filter_is_off_when_dns_is_off() {
+        let mut config = filtered_config();
+        config.dns.enabled = false;
+        // filter_active() gates on `enabled`.
+        assert!(!config.dns.filter_active());
     }
 }

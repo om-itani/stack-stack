@@ -1,9 +1,12 @@
-//! Blocklist subscriptions, compiled into an unbound local-zone include.
+//! Blocklist subscriptions, compiled into a packed rule set.
 //!
-//! Unbound is the only resolver in the stack, and it can answer names with
-//! NXDOMAIN from a `local-zone` directive. This module turns subscription lists
-//! (hosts-format files or plain domain lists) into one such file, so ad and
-//! tracker blocking needs no second process and no second web UI.
+//! Unbound is the only resolver in the stack, but it no longer carries the
+//! subscription list as `local-zone` directives: the built-in
+//! [`crate::networking::dns_filter`] answers blocked names with NXDOMAIN before
+//! they reach it. This module turns subscription lists (hosts-format files or
+//! plain domain lists) into one packed binary file — a byte arena plus sorted
+//! offsets — so a million-entry list costs tens of MiB instead of the hundreds
+//! of MiB Unbound would expand the same list into.
 //!
 //! Fetching goes through the `curl` binary on the shared runner, exactly like
 //! the Docker Hub search: no HTTP client crate is added for a daily download
@@ -11,22 +14,26 @@
 //!
 //! The generated file lives beside the network document rather than in
 //! `/etc/unbound/unbound.conf.d`, because the systemd unit only makes
-//! `/etc/stack-stack` writable; `render` pulls it in with `include:`.
+//! `/etc/stack-stack` writable.
 
 use std::collections::BTreeSet;
-use std::io::{BufRead, Write};
+// `writeln!` targets the atomic file writer in this module.
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::ApiError;
+use crate::networking::dns_filter::{self, DomainSet};
 use crate::networking::model::NetworkConfig;
 use crate::networking::store;
 use crate::runner::Runner;
 
-/// Generated unbound include, relative to the directory holding `network.json`.
-pub const COMPILED_FILE: &str = "unbound-blocklist.conf";
+/// Compiled, packed rule set, relative to the directory holding `network.json`.
+pub const COMPILED_FILE: &str = "dns-filter.bin";
+/// Legacy Unbound include kept only so an upgrade can migrate it in place.
+pub const LEGACY_INCLUDE: &str = "unbound-blocklist.conf";
 /// Stats written beside it for the UI.
 pub const STATS_FILE: &str = "blocklist-stats.json";
 
@@ -125,10 +132,12 @@ pub(crate) fn trim_heap() {
     }
 }
 
-/// Fetch every enabled subscription, compile the result and reload unbound.
+/// Fetch every enabled subscription, compile the result and notify the caller
+/// so it can install the new snapshot into the live filter.
 ///
-/// `config` is mutated so `dns.blocklist_file` points at the generated include;
-/// the caller is responsible for persisting it.
+/// `config` is mutated only for legacy mode, where Unbound carries the zones
+/// itself and `dns.blocklist_file` must point at the generated include. In
+/// filter mode there is no include to point at, so the field is cleared.
 pub fn update(
     config: &mut NetworkConfig,
     config_path: &Path,
@@ -214,17 +223,30 @@ pub fn update(
     let compiled = compile_owned(&config.dns.allowlist, &config.dns.blocked_domains, fetched);
     let compiled_len = compiled.len();
 
-    // Stream directly to the temp file instead of allocating one giant ~71 MiB String.
-    let include = compiled_path(config_path);
-    store::write_atomic_with(&include, None, |writer| write_local_zones(&compiled, writer))
-        .map_err(|err| ApiError::internal(format!("cannot write {}: {err}", include.display())))?;
+    // Pack directly from already-sorted, normalised names without duplicating Strings.
+    let set = DomainSet::from_sorted_normalized(&compiled);
     drop(compiled);
+    let include = compiled_path(config_path);
+    dns_filter::write_packed(&include, &set)
+        .map_err(|err| ApiError::internal(format!("cannot write {}: {err}", include.display())))?;
 
-    config.dns.blocklist_file = if compiled_len == 0 {
-        None
+    // The legacy text include is no longer generated. Remove a stale one so a
+    // downgrade cannot silently keep serving the old list from Unbound, then
+    // re-emit it only while the operator has explicitly kept the filter off.
+    let legacy = config_dir(config_path).join(LEGACY_INCLUDE);
+    if config.dns.filter_active() {
+        if legacy.is_file() {
+            let _ = std::fs::remove_file(&legacy);
+        }
+        config.dns.blocklist_file = None;
     } else {
-        Some(include.to_string_lossy().into_owned())
-    };
+        write_legacy_include(&set, &legacy).map_err(|err| {
+            ApiError::internal(format!("cannot write {}: {err}", legacy.display()))
+        })?;
+        config.dns.blocklist_file = (compiled_len > 0).then(|| {
+            legacy.to_string_lossy().into_owned()
+        });
+    }
 
     let stats = BlocklistStats {
         updated_at: Some(now),
@@ -233,33 +255,8 @@ pub fn update(
     };
     stats.save(config_path)?;
 
-    // Reload only when unbound is actually the resolver here.
-    if config.dns.enabled
-        && let Err(err) = reload(runner)
-    {
-        tracing::warn!(%err, "blocklist written but unbound did not reload");
-    }
     trim_heap();
     Ok(stats)
-}
-
-/// Ask unbound to re-read its configuration. `systemctl reload` is the
-/// distribution's own path (Debian's unit defines ExecReload); the control
-/// binary is the fallback for a hand-installed unbound.
-fn reload(runner: &dyn Runner) -> Result<(), String> {
-    let systemctl = runner.call("systemctl", &["reload", "unbound"]);
-    if matches!(&systemctl, Ok(output) if output.success()) {
-        return Ok(());
-    }
-    let control = runner.call("unbound-control", &["reload"]);
-    match (&systemctl, &control) {
-        (_, Ok(output)) if output.success() => Ok(()),
-        (Ok(output), _) => Err(format!(
-            "systemctl reload unbound: {}",
-            output.combined().trim()
-        )),
-        (Err(err), _) => Err(format!("could not reload unbound: {err}")),
-    }
 }
 
 fn fetch(runner: &dyn Runner, url: &str) -> Result<String, String> {
@@ -340,27 +337,23 @@ pub fn is_allowed(domain: &str, allowlist: &[String]) -> bool {
     matches_allowlist(domain, &normalized)
 }
 
-/// Stream the unbound `always_nxdomain` local-zone file to `writer`.
-pub fn write_local_zones<W: Write>(domains: &[String], writer: &mut W) -> std::io::Result<()> {
-    writer.write_all(b"# Generated by stack-stack from the configured blocklists.\n")?;
-    writer.write_all(b"# Manual edits are overwritten on the next refresh.\n")?;
-    for domain in domains {
-        writer.write_all(b"local-zone: \"")?;
-        writer.write_all(domain.as_bytes())?;
-        writer.write_all(b".\" always_nxdomain\n")?;
-    }
-    Ok(())
+/// Mirror a compiled set into a legacy Unbound include, for the shape-only
+/// fallback where the built-in filter is off but a `blocklist_file` is still
+/// pointed at a packed set. Returns the number of zones written.
+pub fn write_legacy_include(set: &DomainSet, path: &Path) -> std::io::Result<usize> {
+    store::write_atomic_with(path, Some(0o644), |writer| {
+        writer.write_all(b"# Generated by stack-stack from the packed rule set.\n")?;
+        writer.write_all(b"# Manual edits are overwritten on the next refresh.\n")?;
+        for domain in set.iter() {
+            writeln!(writer, "local-zone: \"{domain}.\" always_nxdomain")?;
+        }
+        Ok(())
+    })?;
+    Ok(set.len())
 }
 
-/// The unbound include: one `always_nxdomain` local zone per domain.
-pub fn render_local_zones(domains: &[String]) -> String {
-    let mut out = Vec::with_capacity(domains.len() * 48 + 128);
-    let _ = write_local_zones(domains, &mut out);
-    // SAFETY: `domains` only contain validated ASCII host labels plus constant ASCII framing.
-    String::from_utf8(out).unwrap_or_default()
-}
-
-/// `true` when `domain` is in the compiled include.
+/// `true` when `domain` is in the compiled include. Kept for the offline
+/// lookup path; the live filter answers the same question in memory.
 pub fn is_blocked(config_path: &Path, allowlist: &[String], domain: &str) -> bool {
     let Some(domain) = normalize_domain(domain) else {
         return false;
@@ -368,23 +361,29 @@ pub fn is_blocked(config_path: &Path, allowlist: &[String], domain: &str) -> boo
     if is_allowed(&domain, allowlist) {
         return false;
     }
-    let needle = format!("\"{domain}.\"");
-    let Ok(file) = std::fs::File::open(compiled_path(config_path)) else {
-        return false;
-    };
-    let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
-    let mut line = String::with_capacity(128);
-    loop {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) | Err(_) => return false,
-            Ok(_) => {
-                if line.contains(&needle) {
-                    return true;
-                }
-            }
-        }
+    in_compiled_set(config_path, &domain)
+}
+
+/// The compiled packed rule set. A missing or damaged file is an empty set: a
+/// resolver must never fail to start because a blocklist download is truncated.
+pub fn load_filter_set(config_path: &Path) -> Option<DomainSet> {
+    let dir = config_dir(config_path);
+    // Upgrading from the text include: fold it into the packed file once, so
+    // subsequent boots read the compact form.
+    if dns_filter::migrate_legacy_include(&dir) {
+        trim_heap();
     }
+    let set = dns_filter::load_packed(&dir.join(COMPILED_FILE));
+    trim_heap();
+    set
+}
+
+/// `true` when `domain` or a parent is blocked by the compiled set, ignoring
+/// the allowlist. Only used by the offline lookup fallback.
+fn in_compiled_set(config_path: &Path, domain: &str) -> bool {
+    load_filter_set(config_path)
+        .map(|set| set.contains_name_or_parent(domain))
+        .unwrap_or(false)
 }
 
 /// Pull blocking domains out of a hosts file, a plain domain list, or Adblock syntax.
@@ -705,12 +704,26 @@ plain-blocked.com^
     }
 
     #[test]
-    fn rendered_zones_are_unbound_local_zones() {
-        let rendered = render_local_zones(&["ads.example.com".to_string()]);
+    fn legacy_include_renders_one_zone_per_domain() {
+        let dir = std::env::temp_dir().join(format!(
+            "stack-stack-blocklists-{}-legacy",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("unbound-blocklist.conf");
+        let set = DomainSet::build(["ads.example.com", "tracker.example.net"]);
+        assert_eq!(write_legacy_include(&set, &path).expect("write"), 2);
+        let rendered = std::fs::read_to_string(&path).expect("read");
         assert!(rendered.contains("local-zone: \"ads.example.com.\" always_nxdomain"));
-        // Header only when there is nothing to block.
-        let empty = render_local_zones(&[]);
-        assert!(!empty.contains("local-zone"));
+        assert!(rendered.contains("local-zone: \"tracker.example.net.\" always_nxdomain"));
+        // An empty set writes only the header.
+        let empty = dir.join("empty.conf");
+        assert_eq!(
+            write_legacy_include(&DomainSet::default(), &empty).expect("write"),
+            0
+        );
+        assert!(!std::fs::read_to_string(&empty).expect("read").contains("local-zone"));
     }
 
     #[test]
