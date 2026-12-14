@@ -2097,10 +2097,10 @@ export function createNetworkPage(): PageHandle {
       {
         category: "Ads & Trackers",
         items: [
-          { name: "HaGeZi Multi Pro", desc: "Balanced all-in-one ads, trackers, and telemetry blocker (recommended)", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt", essential: true },
           { name: "OISD Big", desc: "Broad ad/tracking filter tuned to minimize false positives", url: "https://big.oisd.nl/", essential: true },
-          { name: "OISD Small", desc: "Lightweight ad/tracking filter for low-RAM devices", url: "https://small.oisd.nl/" },
           { name: "AdGuard DNS Filter", desc: "AdGuard official DNS ad, tracker, and mobile/Android ad filter", url: "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt", essential: true },
+          { name: "HaGeZi Multi Pro", desc: "Optional all-in-one ads, trackers, and telemetry list (~234k domains)", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt" },
+          { name: "OISD Small", desc: "Lightweight ad/tracking filter for low-RAM devices", url: "https://small.oisd.nl/" },
           { name: "StevenBlack Unified", desc: "Unified hosts list covering ads and malware", url: "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts" },
           { name: "SomeoneWhoCares", desc: "Classic zero-address hosts file against trackers and shock sites", url: "https://someonewhocares.org/hosts/zero/hosts" },
         ],
@@ -2127,7 +2127,7 @@ export function createNetworkPage(): PageHandle {
       {
         category: "Malware, Phishing & Threat Intel",
         items: [
-          { name: "HaGeZi Threat Intelligence Feeds", desc: "Blocks malware C2, cryptojacking, scam, and phishing domains", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/tif.txt", essential: true },
+          { name: "HaGeZi Threat Intelligence Feeds", desc: "Huge optional threat-intel feed (~836k domains; high Unbound RAM)", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/tif.txt" },
           { name: "URLhaus Malware Hosts", desc: "abuse.ch malicious payload distribution hostnames", url: "https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-hosts.txt", essential: true },
           { name: "Phishing Army Extended", desc: "Continuously updated phishing domains filter", url: "https://phishing.army/download/phishing_army_blocklist_extended.txt", essential: true },
         ],
@@ -2165,10 +2165,14 @@ export function createNetworkPage(): PageHandle {
             byUrl.set(item.url, { name: item.name, url: item.url, enabled: true, builtin: false });
           }
         }
-        // OISD Small is a subset of OISD Big; turn it off to avoid redundant fetches.
-        const small = byUrl.get("https://small.oisd.nl/");
-        if (small && byUrl.get("https://big.oisd.nl/")?.enabled) {
-          small.enabled = false;
+        // Turn off redundant/heavy lists so essentials stay fast and low-RAM (~400k domains).
+        for (const redundant of [
+          "https://small.oisd.nl/",
+          "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt",
+          "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/tif.txt",
+        ]) {
+          const entry = byUrl.get(redundant);
+          if (entry) entry.enabled = false;
         }
         working = Array.from(byUrl.values());
         await blocklistsApi.saveSources(working);

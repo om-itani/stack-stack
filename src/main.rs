@@ -19,6 +19,7 @@ mod notify;
 mod proc;
 mod proxy;
 mod rand;
+mod relay;
 mod runner;
 mod services;
 mod state;
@@ -32,6 +33,18 @@ use state::AppState;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     init_tracing();
+
+    if matches!(std::env::args().nth(1).as_deref(), Some("relay")) {
+        let target = std::env::args().nth(2);
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .max_blocking_threads(8)
+            .thread_stack_size(1024 * 1024)
+            .thread_name("stack-relay")
+            .enable_all()
+            .build()?;
+        return runtime.block_on(relay::run_cli(target.as_deref()));
+    }
 
     // Explicit runtime sizing. Async workers are capped at 4 (more than enough for
     // an async control plane) with 1 MiB stack size to avoid glibc's 8 MiB per-thread
@@ -84,6 +97,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     web::network::spawn_blocklist_scheduler(app_state.clone());
     web::updates::spawn_scheduler(app_state.clone());
     web::tasks::spawn_scheduler(app_state.clone());
+
+    #[cfg(unix)]
+    services::ssh_guard::spawn_ssh_guard();
 
     // Self-heal Unbound if an earlier blocklist path or stopped daemon left DNS down,
     // and retry any failed/uncompiled enabled blocklist subscriptions on boot.

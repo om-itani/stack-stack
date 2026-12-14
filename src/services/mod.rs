@@ -15,6 +15,7 @@ pub mod remote_access;
 pub mod samba;
 pub mod secrets;
 pub mod smart;
+pub mod ssh_guard;
 pub mod system_backup;
 pub mod systemd;
 pub mod tasks;
