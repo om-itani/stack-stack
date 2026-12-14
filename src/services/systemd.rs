@@ -156,7 +156,7 @@ fn attach_memory_usage(runner: &dyn Runner, units: &mut [ServiceUnit]) {
 
     let mut args = vec![
         "show".to_string(),
-        "--property=Id,MemoryCurrent".to_string(),
+        "--property=Id,MemoryCurrent,ControlGroup".to_string(),
     ];
     args.extend(active_names);
     let Ok(output) = runner.run("systemctl", &args) else {
@@ -170,6 +170,7 @@ fn attach_memory_usage(runner: &dyn Runner, units: &mut [ServiceUnit]) {
     for block in output.stdout.split("\n\n") {
         let mut id = None;
         let mut mem = None;
+        let mut cgroup = None;
         for line in block.lines() {
             if let Some(val) = line.strip_prefix("Id=") {
                 id = Some(val.trim().to_string());
@@ -179,10 +180,16 @@ fn attach_memory_usage(runner: &dyn Runner, units: &mut [ServiceUnit]) {
                 {
                     mem = Some(parsed);
                 }
+            } else if let Some(val) = line.strip_prefix("ControlGroup=") {
+                let path = val.trim();
+                if !path.is_empty() {
+                    cgroup = Some(path.to_string());
+                }
             }
         }
         if let (Some(unit_id), Some(bytes)) = (id, mem) {
-            mem_by_unit.insert(unit_id, bytes);
+            let active = active_memory_for_cgroup(bytes, cgroup.as_deref());
+            mem_by_unit.insert(unit_id, active);
         }
     }
 
@@ -191,6 +198,38 @@ fn attach_memory_usage(runner: &dyn Runner, units: &mut [ServiceUnit]) {
             unit.memory_bytes = Some(*bytes);
         }
     }
+}
+
+/// Subtract reclaimable page cache (`file`) reported in cgroup v2 `memory.stat`
+/// from `MemoryCurrent` so services like `docker.service` reflect active RAM
+/// instead of gigabytes of disk cache.
+fn active_memory_for_cgroup(memory_current: u64, control_group: Option<&str>) -> u64 {
+    #[cfg(target_os = "linux")]
+    if let Some(cg) = control_group {
+        let rel = cg.trim_start_matches('/');
+        if !rel.is_empty() && !rel.contains("..") {
+            let stat_path = std::path::Path::new("/sys/fs/cgroup")
+                .join(rel)
+                .join("memory.stat");
+            if let Ok(stat) = std::fs::read_to_string(stat_path) {
+                return subtract_file_cache(memory_current, &stat);
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = control_group;
+    memory_current
+}
+
+fn subtract_file_cache(memory_current: u64, memory_stat: &str) -> u64 {
+    for line in memory_stat.lines() {
+        if let Some(rest) = line.strip_prefix("file ")
+            && let Ok(file_bytes) = rest.trim().parse::<u64>()
+        {
+            return memory_current.saturating_sub(file_bytes);
+        }
+    }
+    memory_current
 }
 
 /// Perform an action (`start`, `stop`, `restart`, `enable`, `disable`) on a service unit.
@@ -356,5 +395,12 @@ mod tests {
         assert_eq!(units.len(), 2);
         assert_eq!(units[0].memory_bytes, Some(4_194_304));
         assert_eq!(units[1].memory_bytes, None);
+    }
+
+    #[test]
+    fn excludes_reclaimable_file_cache_from_memory_current() {
+        let stat = "anon 118992896\nfile 6111612928\nkernel 456388608\n";
+        let active = subtract_file_cache(6_688_563_200, stat);
+        assert_eq!(active, 576_950_272);
     }
 }

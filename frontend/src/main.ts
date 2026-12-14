@@ -246,7 +246,7 @@ function startShell(): void {
       <button data-ref="collapse" type="button" class="side-toggle hidden md:inline-flex" title="Collapse sidebar" aria-label="Collapse sidebar">
         <svg data-ref="collapse-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="size-4"><path d="m15 18-6-6 6-6"/></svg>
       </button>
-      <button data-ref="mobile-close" type="button" class="side-toggle md:hidden" title="Close menu" aria-label="Close menu">
+      <button data-ref="mobile-close" type="button" class="side-toggle inline-flex md:hidden" title="Close menu" aria-label="Close menu">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="size-4"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
       </button>
     </div>
@@ -255,7 +255,7 @@ function startShell(): void {
   <div class="flex min-w-0 flex-1 flex-col">
     <header class="z-20 flex h-[42px] items-center gap-2 border-b border-neutral-800 bg-neutral-900 px-2.5 sm:px-4">
       <div class="flex min-w-0 flex-1 items-center gap-2">
-        <button data-ref="mobile-menu" type="button" class="side-toggle md:hidden" title="Open menu" aria-label="Open menu">
+        <button data-ref="mobile-menu" type="button" class="side-toggle inline-flex md:hidden" title="Open menu" aria-label="Open menu">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="size-4"><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="18" y2="18"/></svg>
         </button>
         <span data-ref="host" class="truncate text-[12px] font-semibold text-neutral-200">—</span>

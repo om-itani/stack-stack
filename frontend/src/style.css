@@ -961,9 +961,9 @@ select option:checked {
   right: 0;
 }
 
-/* The sidebar collapse control: a chevron that rotates when the rail closes. */
+/* The sidebar collapse control: a chevron that rotates when the rail closes.
+ * Display mode is left to responsive utility classes (`hidden`, `inline-flex`, `md:hidden`). */
 .side-toggle {
-  display: inline-flex;
   align-items: center;
   justify-content: center;
   inline-size: 26px;
