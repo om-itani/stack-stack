@@ -504,7 +504,30 @@ fn apply_unbound(
             return Ok("DNS disabled".to_string());
         }
 
-        let mut rendered = unbound::render(config);
+        let mut effective = config.clone();
+        if let Some(src) = effective
+            .dns
+            .blocklist_file
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let src_path = std::path::Path::new(src);
+            if !src_path.exists() {
+                effective.dns.blocklist_file = None;
+            } else if paths.unbound.starts_with("/etc/unbound") {
+                // Debian's AppArmor profile (usr.sbin.unbound) only permits reads
+                // under /etc/unbound/**, so mirror the compiled include there.
+                let mirror = std::path::Path::new("/etc/unbound/stack-stack-blocklist.inc");
+                let bytes = std::fs::read(src_path)
+                    .map_err(|err| format!("cannot read {src}: {err}"))?;
+                crate::networking::store::write_atomic_mode(mirror, &bytes, Some(0o644))
+                    .map_err(|err| format!("cannot write {}: {err}", mirror.display()))?;
+                effective.dns.blocklist_file = Some(mirror.to_string_lossy().into_owned());
+            }
+        }
+
+        let mut rendered = unbound::render(&effective);
         if !rendered.ends_with('\n') {
             rendered.push('\n');
         }

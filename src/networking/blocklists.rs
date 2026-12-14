@@ -216,24 +216,28 @@ fn reload(runner: &dyn Runner) -> Result<(), String> {
 }
 
 fn fetch(runner: &dyn Runner, url: &str) -> Result<String, String> {
+    let args = vec![
+        "-fsSL".to_string(),
+        "-A".to_string(),
+        "Mozilla/5.0 (compatible; stack-stack/0.1)".to_string(),
+        "--max-time".to_string(),
+        "90".to_string(),
+        url.to_string(),
+    ];
     let output = runner
-        .call(
-            "curl",
-            &[
-                "-fsSL",
-                "-A",
-                "Mozilla/5.0 (compatible; stack-stack/0.1)",
-                "--max-time",
-                "90",
-                url,
-            ],
-        )
+        .run_timeout("curl", &args, std::time::Duration::from_secs(95))
         .map_err(|err| format!("cannot run curl: {err}"))?;
     if output.timed_out {
         return Err("fetch timed out".to_string());
     }
     if !output.success() {
-        return Err(format!("curl failed: {}", output.combined().trim()));
+        let raw = if output.stderr.trim().is_empty() {
+            output.combined()
+        } else {
+            output.stderr
+        };
+        let detail: String = raw.trim().chars().take(300).collect();
+        return Err(format!("curl failed: {detail}"));
     }
     Ok(output.stdout)
 }

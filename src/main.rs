@@ -85,6 +85,40 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     web::updates::spawn_scheduler(app_state.clone());
     web::tasks::spawn_scheduler(app_state.clone());
 
+    // Self-heal Unbound if an earlier blocklist path or stopped daemon left DNS down.
+    #[cfg(unix)]
+    {
+        let heal_state = app_state.clone();
+        tokio::spawn(async move {
+            let path = heal_state.network.config_path.clone();
+            let (net_cfg, err) =
+                tokio::task::spawn_blocking(move || networking::store::load(&path))
+                    .await
+                    .unwrap_or_default();
+            if err.is_none() && net_cfg.dns.enabled {
+                let conf_text =
+                    std::fs::read_to_string("/etc/unbound/unbound.conf.d/stack-stack.conf")
+                        .unwrap_or_default();
+                let stale_include = conf_text.contains("/etc/stack-stack/unbound-blocklist.conf");
+                let runner = heal_state.network.runner.clone();
+                let active = tokio::task::spawn_blocking(move || {
+                    runner
+                        .call("systemctl", &["is-active", "unbound"])
+                        .map(|o| o.success())
+                        .unwrap_or(false)
+                })
+                .await
+                .unwrap_or(false);
+                if stale_include || !active {
+                    match heal_state.network.apply.apply_dns(&net_cfg).await {
+                        Ok(step) => tracing::info!(ok = step.ok, detail = %step.detail, "repaired unbound DNS on boot"),
+                        Err(err) => tracing::warn!(%err, "failed to repair unbound DNS on boot"),
+                    }
+                }
+            }
+        });
+    }
+
     if cfg.tls_enabled {
         // The admin hostname needs a certificate before the first handshake, and
         // the resolver map must be populated before the listener accepts. Any

@@ -17,7 +17,7 @@ use std::{io, thread};
 /// How often the child is polled while waiting for it to exit.
 const POLL_INTERVAL: Duration = Duration::from_millis(40);
 /// Cap captured stdout/stderr per stream so a noisy child cannot exhaust RAM.
-const MAX_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CAPTURE_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Output {
@@ -206,7 +206,7 @@ fn drain(pipe: Option<impl Read>) -> String {
     }
     let mut text = String::from_utf8_lossy(&buffer).into_owned();
     if truncated {
-        text.push_str("\n...[output truncated at 16 MiB]");
+        text.push_str("\n...[output truncated at 64 MiB]");
     }
     text
 }
