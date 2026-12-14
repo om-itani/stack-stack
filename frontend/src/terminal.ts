@@ -58,6 +58,7 @@ export function mountTerminalSession(
 
   let socket: WebSocket | null = null;
   let disposed = false;
+  let fitRaf = 0;
 
   const send = (payload: unknown): void => {
     if (socket && socket.readyState === WebSocket.OPEN) {
@@ -75,6 +76,14 @@ export function mountTerminalSession(
     if (opts.mode === "exec") {
       send({ type: "resize", cols: term.cols, rows: term.rows });
     }
+  };
+
+  const scheduleFit = (): void => {
+    if (disposed || fitRaf) return;
+    fitRaf = window.requestAnimationFrame(() => {
+      fitRaf = 0;
+      doFit();
+    });
   };
 
   const connect = (): void => {
@@ -126,12 +135,12 @@ export function mountTerminalSession(
   const dataDisposable =
     opts.mode === "exec" ? term.onData((data) => send({ type: "data", data })) : null;
 
-  const ro = new ResizeObserver(() => doFit());
+  const ro = new ResizeObserver(() => scheduleFit());
   ro.observe(mount);
-  window.addEventListener("resize", doFit);
+  window.addEventListener("resize", scheduleFit);
 
   connect();
-  window.requestAnimationFrame(doFit);
+  scheduleFit();
 
   return {
     fit: doFit,
@@ -153,8 +162,12 @@ export function mountTerminalSession(
     },
     dispose: () => {
       disposed = true;
+      if (fitRaf) {
+        window.cancelAnimationFrame(fitRaf);
+        fitRaf = 0;
+      }
       ro.disconnect();
-      window.removeEventListener("resize", doFit);
+      window.removeEventListener("resize", scheduleFit);
       dataDisposable?.dispose();
       if (socket) {
         socket.onclose = null;

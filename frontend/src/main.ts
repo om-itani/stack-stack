@@ -611,6 +611,11 @@ function installGlobalErrorHandlers(): void {
     if (!event.error && (!event.message || event.message === "Script error.")) {
       return;
     }
+    // Chromium emits a benign notification when ResizeObserver callbacks
+    // defer across animation frames; never surface it as a crash banner.
+    if (typeof event.message === "string" && event.message.startsWith("ResizeObserver loop")) {
+      return;
+    }
     const detail =
       event.error instanceof Error ? (event.error.stack ?? event.error.message) : event.message;
     console.error("[Frontend Error]", detail);

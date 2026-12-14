@@ -52,6 +52,10 @@ export function openFloatingWindow(opts: FloatingWindowOptions): FloatingWindowH
   const winEl = document.createElement("section");
   winEl.className =
     "panel modal-plate shadow-float fixed flex flex-col overflow-hidden border border-[var(--line-strong)] bg-[var(--surface)] select-none";
+  // `.panel` is defined outside @layer and sets `position: relative`, so force
+  // `fixed` inline so floating windows stay pinned to the viewport.
+  winEl.style.position = "fixed";
+  winEl.style.margin = "0";
   winEl.style.zIndex = String(++topZ);
 
   const applyGeometry = (): void => {
@@ -208,8 +212,13 @@ export function openFloatingWindow(opts: FloatingWindowOptions): FloatingWindowH
     grip.addEventListener("pointerup", onUp);
   });
 
+  let resizeRaf = 0;
   const ro = new ResizeObserver(() => {
-    if (!minimized && !closed) opts.onResize?.();
+    if (minimized || closed || resizeRaf) return;
+    resizeRaf = requestAnimationFrame(() => {
+      resizeRaf = 0;
+      if (!minimized && !closed) opts.onResize?.();
+    });
   });
   ro.observe(body);
 
@@ -221,6 +230,10 @@ export function openFloatingWindow(opts: FloatingWindowOptions): FloatingWindowH
   const close = (): void => {
     if (closed) return;
     closed = true;
+    if (resizeRaf) {
+      cancelAnimationFrame(resizeRaf);
+      resizeRaf = 0;
+    }
     ro.disconnect();
     window.removeEventListener("resize", onWinResize);
     dockPill.remove();
