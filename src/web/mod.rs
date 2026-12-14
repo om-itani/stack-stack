@@ -159,6 +159,10 @@ pub fn router(state: AppState) -> Router {
             post(network::blocklists_allowlist),
         )
         .route(
+            "/api/network/blocklists/blocked",
+            post(network::blocklists_blocked),
+        )
+        .route(
             "/api/network/blocklists/update",
             post(network::blocklists_update),
         )
@@ -250,7 +254,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/vpn/outbound/compose", get(vpn_outbound::compose))
         .route("/api/vpn/outbound/endpoint", get(vpn_outbound::endpoint))
         .route("/api/wireguard", get(wireguard::state))
-        .route("/api/wireguard/config", put(wireguard::save))
+        .route(
+            "/api/wireguard/config",
+            put(wireguard::save).delete(wireguard::reset_config),
+        )
         .route("/api/wireguard/apply", post(wireguard::apply))
         .route("/api/wireguard/key", post(wireguard::generate_key))
         .route("/api/wireguard/key/server", post(wireguard::set_server_key))

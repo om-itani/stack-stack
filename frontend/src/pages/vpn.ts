@@ -5,7 +5,7 @@
  *
  *   "Reach home"    — get into this network from elsewhere. WireGuard (owned
  *                     here, with its server key, peers and client export) plus
- *                     the Tailscale / NetBird / Cloudflare Tunnel overlays.
+ *                     Tailscale and NetBird overlays.
  *   "Route traffic out"— send this machine's traffic out through a VPN
  *                     provider. Backend-only placeholder for now; see the
  *                     SEAM comment on `buildOutbound`.
@@ -60,7 +60,7 @@ export interface PageHandle {
   onHide?: () => void;
 }
 
-type VpnTab = "wireguard" | "tailscale" | "netbird" | "cloudflared" | "outbound";
+type VpnTab = "wireguard" | "tailscale" | "netbird" | "outbound";
 
 type TabDef = {
   id: VpnTab;
@@ -110,10 +110,10 @@ export function createVpnPage(): PageHandle {
 
   // --- shell -------------------------------------------------------------
   const head = pageHead("VPN", "");
-  const refreshButton = btn("refresh", () => void load());
-  const keyButton = btn("generate server key", () => void generateServerKey());
-  const addPeerButton = btn("add peer", () => openPeerWizard());
-  const applyButton = btn("apply", () => void applyConfig(), "primary");
+  const refreshButton = btn("Refresh", () => void load());
+  const keyButton = btn("Generate key", () => void generateServerKey());
+  const addPeerButton = btn("+ Add peer", () => openPeerWizard());
+  const applyButton = btn("Apply", () => void applyConfig(), "primary");
 
   // WireGuard-only actions. They live in the header but are hidden on the
   // overlay tabs, which have nothing to apply.
@@ -154,12 +154,6 @@ export function createVpnPage(): PageHandle {
           label: "NetBird",
           hint: "Connect this host to an open-source NetBird peer-to-peer WireGuard overlay network.",
           build: buildNetBird,
-        },
-        {
-          id: "cloudflared",
-          label: "Cloudflare Tunnel",
-          hint: "Check Cloudflare Tunnel daemon status and jump to ingress hostname configuration.",
-          build: buildCloudflared,
         },
       ],
     },
@@ -238,7 +232,7 @@ export function createVpnPage(): PageHandle {
     keyButton.disabled = busy;
     addPeerButton.disabled = busy;
     applyButton.disabled = busy || !state;
-    applyButton.textContent = state?.config.enabled ? "apply (up)" : "apply (down)";
+    applyButton.textContent = state?.config.enabled ? "Apply (up)" : "Apply (down)";
     wgActions.style.display = activeTab === "wireguard" ? "flex" : "none";
   }
 
@@ -379,7 +373,25 @@ export function createVpnPage(): PageHandle {
           badge(config.enabled ? "enabled" : "disabled", config.enabled ? "ok" : "muted"),
           badge(state!.has_key ? "key present" : "no server key", state!.has_key ? "ok" : "warn"),
         ],
-        actions: [btn("Edit", () => openWgInterfaceWizard(), "ghost", true)],
+        actions: [
+          btn("Edit", () => openWgInterfaceWizard(), "ghost", true),
+          btn("Delete config", async () => {
+            const ok = await confirmDialog({
+              title: "Delete WireGuard configuration",
+              message: `This brings down ${config.interface}, removes /etc/wireguard/${config.interface}.conf, clears the server private key, and removes all peers.`,
+              confirmLabel: "Delete configuration",
+              danger: true,
+            });
+            if (!ok) return;
+            await withBusy(async () => {
+              state = await wireguardApi.resetConfig();
+              steps = null;
+              status = "WireGuard interface configuration deleted";
+              showToast({ tone: "info", title: "WireGuard reset", message: "Interface configuration deleted." });
+            });
+            render();
+          }, "danger", true),
+        ],
       }),
     );
 
@@ -552,6 +564,7 @@ export function createVpnPage(): PageHandle {
       return card;
     }
 
+    const tableWrap = el("div", { class: "min-w-0 overflow-x-auto" });
     const table = dataTable();
     table.append(
       el("thead", {}, [
@@ -607,7 +620,8 @@ export function createVpnPage(): PageHandle {
       );
     });
     table.append(tbody);
-    cardBody.append(table);
+    tableWrap.append(table);
+    cardBody.append(tableWrap);
     return card;
   }
 
@@ -866,40 +880,6 @@ export function createVpnPage(): PageHandle {
     );
 
     return sec.root;
-  }
-
-  // --- tab: Cloudflare Tunnel --------------------------------------------
-
-  function buildCloudflared(): HTMLElement {
-    const cf = remoteOverview?.cloudflared;
-    const { root: card, body: cardBody } = panel("Cloudflare Tunnel");
-    cardBody.className = "flex flex-col gap-3 p-4 text-xs";
-
-    const statusBox = el("div", { class: "flex items-center justify-between rounded-lg border border-white/10 bg-white/[0.02] p-3" });
-    const left = el("div", { class: "flex items-center gap-3" });
-    const dot = el("span", { class: `size-2.5 rounded-full ${cf?.active ? "bg-emerald-400 ring-2 ring-emerald-400/20" : "bg-neutral-600"}` });
-    const info = el("div", { class: "flex flex-col" });
-    info.append(
-      el("span", { class: "font-semibold text-white", text: cf?.active ? "Cloudflare Tunnel Active" : "Tunnel Inactive" }),
-      el("span", { class: "text-[11px] text-neutral-400", text: cf?.installed ? `cloudflared ${cf.version || "installed"}` : "cloudflared binary is not installed" }),
-    );
-    left.append(dot, info);
-    statusBox.append(left);
-
-    const configBtn = btn("Configure tunnel ingress ↗", () => {
-      location.hash = "#/network";
-    });
-    statusBox.append(configBtn);
-
-    cardBody.append(
-      statusBox,
-      el("div", { class: "text-neutral-400 leading-relaxed text-[11.5px]" }, [
-        el("div", { text: "Cloudflare Tunnels create an encrypted, outbound-only connection between your server and Cloudflare's global edge. This allows you to securely access your internal services without opening any router ports or exposing your public home IP." }),
-        el("div", { class: "mt-1.5 text-neutral-500", text: "Configure hostnames, credentials, and ingress routing from the Network → Tunnel page." }),
-      ]),
-    );
-
-    return card;
   }
 
   // --- tab: outbound VPN -------------------------------------------------

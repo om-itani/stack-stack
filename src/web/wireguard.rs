@@ -293,6 +293,16 @@ pub async fn remove_peer(
     finish(&state, config).await
 }
 
+/// Tear down the active WireGuard interface and reset config & server key.
+pub async fn reset_config(State(state): State<AppState>) -> Result<Json<WgState>, ApiError> {
+    let ctx = state.wireguard.clone();
+    tokio::task::spawn_blocking(move || wireguard::reset_sync(&ctx))
+        .await
+        .map_err(|err| ApiError::internal(format!("wireguard reset failed: {err}")))??;
+    state.audit("wireguard.reset", "wg", "interface configuration deleted");
+    Ok(Json(collect(&state, true)))
+}
+
 async fn finish(state: &AppState, config: WgConfig) -> Result<Response, ApiError> {
     let problems = config.validate();
     if !problems.is_empty() {

@@ -148,6 +148,30 @@ pub struct FirewallRule {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirewallPolicy {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    /// `input` (traffic to this machine) or `forward` (routed between interfaces).
+    #[serde(default = "default_policy_direction")]
+    pub direction: String,
+    #[serde(default)]
+    pub action: FirewallAction,
+    #[serde(default)]
+    pub source_interface: Option<String>,
+    #[serde(default)]
+    pub dest_interface: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub destination: Option<String>,
+    #[serde(default)]
+    pub comment: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FirewallConfig {
     #[serde(default = "default_input_policy")]
     pub default_input: FirewallAction,
@@ -170,6 +194,8 @@ pub struct FirewallConfig {
     #[serde(default)]
     pub management_sources: Vec<String>,
     #[serde(default)]
+    pub policies: Vec<FirewallPolicy>,
+    #[serde(default)]
     pub rules: Vec<FirewallRule>,
 }
 
@@ -182,6 +208,7 @@ impl Default for FirewallConfig {
             lan_interface: None,
             management_ports: default_management_ports(),
             management_sources: Vec::new(),
+            policies: Vec::new(),
             rules: Vec::new(),
         }
     }
@@ -868,6 +895,48 @@ impl NetworkConfig {
             }
         }
 
+        let mut policy_ids: Vec<&str> = Vec::new();
+        for (index, policy) in self.firewall.policies.iter().enumerate() {
+            let field = format!("firewall.policies[{index}]");
+            if policy.id.trim().is_empty() {
+                problems.push(Problem::new(format!("{field}.id"), "policy id must not be empty"));
+            }
+            if policy_ids.contains(&policy.id.as_str()) {
+                problems.push(Problem::new(
+                    format!("{field}.id"),
+                    format!("policy id {:?} is used twice", policy.id),
+                ));
+            }
+            policy_ids.push(policy.id.as_str());
+
+            if !matches!(policy.direction.as_str(), "input" | "forward") {
+                problems.push(Problem::new(
+                    format!("{field}.direction"),
+                    "direction must be input or forward",
+                ));
+            }
+            for (name, iface) in [
+                ("source_interface", policy.source_interface.as_deref()),
+                ("dest_interface", policy.dest_interface.as_deref()),
+            ] {
+                if let Some(ifname) = iface.map(str::trim).filter(|s| !s.is_empty())
+                    && let Err(err) = validate_ifname(ifname)
+                {
+                    problems.push(Problem::new(format!("{field}.{name}"), err));
+                }
+            }
+            for (name, cidr) in [
+                ("source", policy.source.as_deref()),
+                ("destination", policy.destination.as_deref()),
+            ] {
+                if let Some(raw) = cidr.map(str::trim).filter(|s| !s.is_empty())
+                    && let Err(err) = Ipv4Net::parse(raw)
+                {
+                    problems.push(Problem::new(format!("{field}.{name}"), err));
+                }
+            }
+        }
+
         let lan_nets = self.lan_networks();
         for (index, forward) in self.port_forwards.iter().enumerate() {
             let field = format!("port_forwards[{index}]");
@@ -1508,6 +1577,10 @@ fn default_security() -> String {
 
 fn default_input_policy() -> FirewallAction {
     FirewallAction::Drop
+}
+
+fn default_policy_direction() -> String {
+    "forward".to_string()
 }
 
 fn default_management_ports() -> Vec<u16> {

@@ -10,12 +10,12 @@
  * therefore survives the browser being closed.
  */
 
-import { containersApi, metricsApi, systemPowerApi } from "../api";
-import type { Container, HistoryRange, HistoryPoint, PowerProfileStatus } from "../api";
+import { containersApi, metricsApi, proxyApi, systemPowerApi } from "../api";
+import type { Container, HistoryRange, HistoryPoint, PowerProfileStatus, ProxyRoute } from "../api";
 import { Sparkline } from "../spark";
 import type { Telemetry } from "../telemetry";
 import type { Disk, Network, Smart, Snapshot } from "../telemetry";
-import { animateNumber, btn, bytes, emptyNote, field, fill, must, openModal, pageHead, percent, rate, textInput } from "../ui";
+import { animateNumber, btn, bytes, confirmDialog, el, emptyNote, field, fill, must, openModal, pageHead, percent, rate, select, textInput } from "../ui";
 import { buildSmartPanel } from "./smartPanel";
 
 const EMERALD = "#34d399";
@@ -29,6 +29,19 @@ interface CustomBookmark {
   /** Optional endpoint to check reachability, when the app page is not a good probe. */
   ping_url?: string;
   category?: string;
+  folderId?: string;
+}
+
+interface ServiceFolder {
+  id: string;
+  name: string;
+  collapsed?: boolean;
+}
+
+interface ServiceOverride {
+  name?: string;
+  url?: string;
+  folderId?: string;
 }
 
 const BADGE_COLORS = [
@@ -82,6 +95,32 @@ function saveHiddenServices(hidden: Set<string>): void {
   localStorage.setItem("stack-stack:hidden-services", JSON.stringify([...hidden]));
 }
 
+function loadServiceFolders(): ServiceFolder[] {
+  try {
+    const raw = localStorage.getItem("stack-stack:service-folders");
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveServiceFolders(folders: ServiceFolder[]): void {
+  localStorage.setItem("stack-stack:service-folders", JSON.stringify(folders));
+}
+
+function loadServiceOverrides(): Record<string, ServiceOverride> {
+  try {
+    const raw = localStorage.getItem("stack-stack:service-overrides");
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveServiceOverrides(overrides: Record<string, ServiceOverride>): void {
+  localStorage.setItem("stack-stack:service-overrides", JSON.stringify(overrides));
+}
+
 /** Live is 1 Hz; a range is the once-a-minute history, so the window is wider. */
 type Range = HistoryRange | "live";
 
@@ -94,20 +133,20 @@ const RANGES: Array<{ id: Range; label: string }> = [
 
 const MARKUP = `
   <section class="panel col-span-full" data-ref="services-section">
-    <div class="panel-title flex items-center justify-between gap-4 border-b border-white/5 px-3 py-1.5 text-[10px]">
+    <div class="panel-title flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] px-3 py-1.5 text-[10px]">
       <div class="flex items-center gap-2">
         <span class="font-semibold text-neutral-300">Services &amp; applications</span>
         <span data-ref="services-count" class="rounded-full bg-emerald-500/10 border border-emerald-500/25 px-1.5 py-0.2 text-[10px] text-emerald-400">0 active</span>
       </div>
-      <div class="flex items-center gap-2">
-        <input data-ref="services-filter" type="search" placeholder="filter…" class="h-5 w-24 rounded border border-white/10 bg-[#141722] px-1.5 text-[10px] text-neutral-200 placeholder-neutral-500 focus:w-36 focus:border-emerald-500/50 focus:outline-none transition-all duration-150"/>
-        <button data-ref="show-hidden-btn" type="button" class="btn btn-ghost btn-sm hidden">show hidden</button>
-        <button data-ref="add-bookmark-btn" type="button" class="btn btn-sm">+ bookmark</button>
+      <div class="flex flex-wrap items-center gap-2">
+        <input data-ref="services-filter" type="search" placeholder="Filter…" class="h-6 w-28 rounded border border-[var(--line)] bg-[var(--bg)] px-2 text-[11px] text-neutral-200 placeholder-neutral-500 focus:w-40 focus:border-emerald-500/50 focus:outline-none transition-all duration-150"/>
+        <button data-ref="show-hidden-btn" type="button" class="btn btn-ghost btn-sm hidden">Show hidden</button>
+        <button data-ref="add-service-btn" type="button" class="btn btn-primary btn-sm">+ Add</button>
       </div>
     </div>
-    <div data-ref="services-grid" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-6 gap-2 p-2.5"></div>
+    <div data-ref="services-grid" class="flex flex-col gap-3 p-2.5"></div>
     <div data-ref="services-empty" class="hidden p-6 text-center text-xs text-neutral-500">
-      No active web services or bookmarks found. Deploy apps from <a href="#/containers" class="text-emerald-400 hover:underline">Containers</a> or click <span class="text-neutral-400 font-medium">+ bookmark</span>.
+      No active web services or folders yet. Deploy apps from <a href="#/containers" class="text-emerald-400 hover:underline">Containers</a> or click <span class="text-neutral-300 font-medium">+ Add</span>.
     </div>
   </section>
 
@@ -472,7 +511,7 @@ export function createSystemPage(telemetry: Telemetry): PageHandle {
         head.append(name, total);
 
         const split = document.createElement("div");
-        split.className = "mt-1 grid grid-cols-2 gap-3";
+        split.className = "mt-1 grid grid-cols-1 gap-3 sm:grid-cols-2";
 
         const rxLabel = document.createElement("div");
         rxLabel.className = "tabular text-[11px] text-neutral-500";
@@ -729,73 +768,316 @@ export function createSystemPage(telemetry: Telemetry): PageHandle {
   const servicesCountEl = ref<HTMLElement>("services-count");
   const servicesFilterEl = ref<HTMLInputElement>("services-filter");
   const showHiddenBtn = ref<HTMLButtonElement>("show-hidden-btn");
-  const addBookmarkBtn = ref<HTMLButtonElement>("add-bookmark-btn");
+  const addServiceBtn = ref<HTMLButtonElement>("add-service-btn");
   const servicesGridEl = ref<HTMLElement>("services-grid");
   let hiddenServices = loadHiddenServices();
+  let serviceFolders = loadServiceFolders();
+  let serviceOverrides = loadServiceOverrides();
   const servicesEmptyEl = ref<HTMLElement>("services-empty");
 
   let containers: Container[] = [];
+  let proxyRoutes: ProxyRoute[] = [];
   let customBookmarks = loadCustomBookmarks();
   let filterText = "";
 
+  interface LauncherTile {
+    key: string;
+    containerName?: string;
+    bookmarkId?: string;
+    name: string;
+    url: string;
+    localUrl?: string;
+    proxyUrl?: string;
+    category: string;
+    running: boolean;
+    ports: string;
+    folderId: string;
+    isCustom: boolean;
+  }
+
+  function containerBaseName(c: Container): string {
+    return (c.app_id || c.name).replace(/^\//, "");
+  }
+
+  function containerLocalUrl(c: Container): string | undefined {
+    if (c.web_urls && c.web_urls.length > 0) return c.web_urls[0];
+    if (c.ports && c.ports.length > 0) {
+      const p = c.ports[0].public ?? c.ports[0].private;
+      return `http://${location.hostname}:${p}`;
+    }
+    return undefined;
+  }
+
+  function matchProxyRoute(c: Container): ProxyRoute | undefined {
+    const base = containerBaseName(c).toLowerCase();
+    const cname = c.name.replace(/^\//, "").toLowerCase();
+    const hostPorts = new Set(c.ports.map((p) => p.public ?? p.private));
+
+    for (const route of proxyRoutes) {
+      if (!route.enabled) continue;
+      if (route.upstream.kind === "container") {
+        const target = route.upstream.id.replace(/^\//, "").toLowerCase();
+        if (target === cname || target === base) return route;
+      } else {
+        try {
+          const parsed = new URL(route.upstream.url);
+          const port = Number.parseInt(parsed.port || (parsed.protocol === "https:" ? "443" : "80"), 10);
+          if (
+            (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost") &&
+            hostPorts.has(port)
+          ) {
+            return route;
+          }
+        } catch {
+          // ignore invalid URL
+        }
+      }
+      if (
+        route.id.toLowerCase() === base ||
+        route.id.toLowerCase() === cname ||
+        route.hostname.toLowerCase().startsWith(`${base}.`)
+      ) {
+        return route;
+      }
+    }
+    return undefined;
+  }
+
+  function proxyUrlFor(route: ProxyRoute): string {
+    return `${route.tls === "off" ? "http" : "https"}://${route.hostname}`;
+  }
+
+  function moveTileToFolder(tile: LauncherTile, folderId: string): void {
+    if (tile.isCustom && tile.bookmarkId) {
+      customBookmarks = customBookmarks.map((b) =>
+        b.id === tile.bookmarkId ? { ...b, folderId: folderId || undefined } : b,
+      );
+      saveCustomBookmarks(customBookmarks);
+    } else if (tile.containerName) {
+      const prev = serviceOverrides[tile.containerName] ?? {};
+      serviceOverrides[tile.containerName] = { ...prev, folderId: folderId || undefined };
+      saveServiceOverrides(serviceOverrides);
+    }
+    renderServices();
+  }
+
+  function openEditTileModal(tile: LauncherTile): void {
+    const modal = openModal(`Edit · ${tile.name}`, "max-w-md");
+    let editName = tile.name;
+    let editUrl = tile.url;
+    let editFolder = tile.folderId;
+    const errorEl = el("div", { class: "text-xs text-rose-400 min-h-4" });
+
+    const nameInput = textInput(editName, (v) => { editName = v; });
+    const urlInput = textInput(editUrl, (v) => { editUrl = v; }, { placeholder: "https://app.example.com or http://192.168.x.x:port" });
+
+    const urlPresets: HTMLElement[] = [];
+    if (tile.proxyUrl) {
+      urlPresets.push(
+        btn(`Use reverse proxy (${tile.proxyUrl.replace(/^https?:\/\//, "")})`, () => {
+          editUrl = tile.proxyUrl!;
+          urlInput.value = tile.proxyUrl!;
+        }, "default", true),
+      );
+    }
+    if (tile.localUrl) {
+      urlPresets.push(
+        btn(`Use local UI (${tile.localUrl.replace(/^https?:\/\//, "")})`, () => {
+          editUrl = tile.localUrl!;
+          urlInput.value = tile.localUrl!;
+        }, "default", true),
+      );
+    }
+
+    const folderOptions: [string, string][] = [
+      ["", "Ungrouped"],
+      ...serviceFolders.map((f): [string, string] => [f.id, f.name]),
+    ];
+
+    modal.body.append(
+      field("Display name", nameInput),
+      field("URL", urlInput, "Choose an auto-detected URL below or enter any URL."),
+      ...(urlPresets.length ? [el("div", { class: "flex flex-wrap gap-1.5" }, urlPresets)] : []),
+      field("Folder group", select(editFolder, folderOptions, (v) => { editFolder = v; })),
+      errorEl,
+      el("div", { class: "flex justify-end gap-2 pt-2 border-t border-[var(--line)]" }, [
+        btn("Cancel", () => modal.close()),
+        btn("Save changes", () => {
+          errorEl.textContent = "";
+          if (!editName.trim() || !editUrl.trim()) {
+            errorEl.textContent = "Name and URL are required.";
+            return;
+          }
+          let formattedUrl = editUrl.trim();
+          if (!/^https?:\/\//i.test(formattedUrl)) {
+            formattedUrl = `http://${formattedUrl}`;
+          }
+          if (tile.isCustom && tile.bookmarkId) {
+            customBookmarks = customBookmarks.map((b) =>
+              b.id === tile.bookmarkId
+                ? { ...b, name: editName.trim(), url: formattedUrl, folderId: editFolder || undefined }
+                : b,
+            );
+            saveCustomBookmarks(customBookmarks);
+          } else if (tile.containerName) {
+            serviceOverrides[tile.containerName] = {
+              name: editName.trim(),
+              url: formattedUrl,
+              folderId: editFolder || undefined,
+            };
+            saveServiceOverrides(serviceOverrides);
+          }
+          modal.close();
+          renderServices();
+        }, "primary"),
+      ]),
+    );
+  }
+
+  function buildTileCard(item: LauncherTile): HTMLElement {
+    const card = document.createElement("div");
+    card.draggable = true;
+    card.className =
+      "group relative flex flex-col justify-between rounded-lg border border-[var(--line)] bg-[var(--surface)] p-2.5 hover:border-[var(--line-strong)] hover:bg-[var(--surface-2)] transition-all duration-150 cursor-grab active:cursor-grabbing";
+
+    card.addEventListener("dragstart", (e) => {
+      e.dataTransfer?.setData("text/plain", item.key);
+      card.classList.add("opacity-60");
+    });
+    card.addEventListener("dragend", () => {
+      card.classList.remove("opacity-60");
+    });
+
+    const top = document.createElement("div");
+    top.className = "flex items-start justify-between gap-2";
+
+    const titleWrap = document.createElement("div");
+    titleWrap.className = "min-w-0 flex-1";
+
+    const nameEl = document.createElement("div");
+    nameEl.className = "truncate text-xs font-semibold text-white tracking-wide";
+    nameEl.textContent = item.name;
+
+    const catBadge = document.createElement("span");
+    catBadge.className = `inline-block mt-0.5 rounded px-1.5 py-0.2 text-[9px] font-medium border ${getCategoryColor(item.category)}`;
+    catBadge.textContent = item.category;
+
+    titleWrap.append(nameEl, catBadge);
+
+    const rightControls = document.createElement("div");
+    rightControls.className = "flex items-center gap-1 shrink-0";
+    const statusDot = document.createElement("span");
+    statusDot.className = `size-2 rounded-full shrink-0 ${item.running ? "bg-emerald-400 ring-2 ring-emerald-400/20" : "bg-neutral-600"}`;
+    statusDot.title = item.running ? "Running" : "Stopped";
+    rightControls.append(statusDot);
+
+    if (item.isCustom) {
+      const remove = btn("×", () => {
+        customBookmarks = customBookmarks.filter((b) => b.id !== item.bookmarkId);
+        saveCustomBookmarks(customBookmarks);
+        renderServices();
+      }, "ghost", true);
+      remove.title = "Remove this bookmark";
+      rightControls.append(remove);
+    } else {
+      const hide = btn("×", () => {
+        hiddenServices.add(item.containerName!);
+        saveHiddenServices(hiddenServices);
+        renderServices();
+      }, "ghost", true);
+      hide.title = "Hide this tile";
+      rightControls.append(hide);
+    }
+
+    top.append(titleWrap, rightControls);
+
+    const hostSub = (() => {
+      try {
+        return new URL(item.url).host;
+      } catch {
+        return item.ports || item.url;
+      }
+    })();
+
+    const bottom = document.createElement("div");
+    bottom.className = "mt-2.5 flex items-center justify-between gap-1.5 border-t border-[var(--line)] pt-1.5 text-[10px]";
+
+    const portEl = document.createElement("span");
+    portEl.className = "truncate text-neutral-400 font-mono text-[9.5px]";
+    portEl.textContent = hostSub;
+    portEl.title = item.url;
+
+    const actionWrap = document.createElement("div");
+    actionWrap.className = "flex items-center gap-1 shrink-0";
+    actionWrap.append(
+      btn("Edit", () => openEditTileModal(item), "ghost", true),
+    );
+
+    const openLink = document.createElement("a");
+    openLink.href = item.url;
+    openLink.target = "_blank";
+    openLink.rel = "noopener noreferrer";
+    openLink.className =
+      "flex items-center gap-1 rounded border border-[var(--line)] bg-[var(--surface-2)] px-2 py-0.5 text-[10px] font-medium text-neutral-200 transition-colors hover:border-emerald-500/40 hover:bg-emerald-500/10 hover:text-emerald-400";
+    openLink.textContent = "Open";
+
+    actionWrap.append(openLink);
+    bottom.append(portEl, actionWrap);
+    card.append(top, bottom);
+    return card;
+  }
+
   function renderServices(): void {
-    const items: Array<{
-      id: string;
-      name: string;
-      url: string;
-      category: string;
-      running: boolean;
-      ports: string;
-      isCustom?: boolean;
-    }> = [];
+    const items: LauncherTile[] = [];
 
     for (const c of containers) {
-      const name = (c.app_id || c.name).replace(/^\//, "");
-      if (hiddenServices.has(name)) {
+      const baseName = containerBaseName(c);
+      if (hiddenServices.has(baseName)) {
         continue;
       }
-      if (c.web_urls && c.web_urls.length > 0) {
-        items.push({
-          id: c.id,
-          name,
-          url: c.web_urls[0],
-          category: c.stack || "app",
-          running: c.state === "running",
-          ports: c.ports.map((p) => `:${p.public ?? p.private}`).join(", "),
-          isCustom: false,
-        });
-      } else if (c.ports && c.ports.length > 0) {
-        const p = c.ports[0].public ?? c.ports[0].private;
-        items.push({
-          id: c.id,
-          name,
-          url: `http://${location.hostname}:${p}`,
-          category: c.stack || "container",
-          running: c.state === "running",
-          ports: c.ports.map((p) => `:${p.public ?? p.private}`).join(", "),
-          isCustom: false,
-        });
-      }
+      const localUrl = containerLocalUrl(c);
+      const matchedProxy = matchProxyRoute(c);
+      const pUrl = matchedProxy ? proxyUrlFor(matchedProxy) : undefined;
+      const override = serviceOverrides[baseName];
+      const defaultUrl = pUrl ?? localUrl;
+      if (!defaultUrl && !override?.url) continue;
+
+      items.push({
+        key: `ct:${baseName}`,
+        containerName: baseName,
+        name: override?.name || baseName,
+        url: override?.url || defaultUrl!,
+        localUrl,
+        proxyUrl: pUrl,
+        category: c.stack || "app",
+        running: c.state === "running",
+        ports: c.ports.map((p) => `:${p.public ?? p.private}`).join(", "),
+        folderId: override?.folderId || "",
+        isCustom: false,
+      });
     }
 
     for (const b of customBookmarks) {
       items.push({
-        id: b.id,
+        key: `bm:${b.id}`,
+        bookmarkId: b.id,
         name: b.name,
         url: b.url,
         category: b.category || "custom",
         running: true,
         ports: "",
+        folderId: b.folderId || "",
         isCustom: true,
       });
     }
 
-    const filtered = filterText.trim()
+    const q = filterText.trim().toLowerCase();
+    const filtered = q
       ? items.filter(
           (item) =>
-            item.name.toLowerCase().includes(filterText.toLowerCase()) ||
-            item.category.toLowerCase().includes(filterText.toLowerCase()) ||
-            item.url.toLowerCase().includes(filterText.toLowerCase()),
+            item.name.toLowerCase().includes(q) ||
+            item.category.toLowerCase().includes(q) ||
+            item.url.toLowerCase().includes(q),
         )
       : items;
 
@@ -804,86 +1086,293 @@ export function createSystemPage(telemetry: Telemetry): PageHandle {
       (hiddenServices.size ? ` · ${hiddenServices.size} hidden` : "");
     showHiddenBtn.classList.toggle("hidden", hiddenServices.size === 0);
 
-    if (filtered.length === 0) {
-      servicesGridEl.innerHTML = "";
+    if (filtered.length === 0 && serviceFolders.length === 0) {
+      servicesGridEl.replaceChildren();
       servicesEmptyEl.classList.remove("hidden");
       return;
     }
 
     servicesEmptyEl.classList.add("hidden");
-    servicesGridEl.innerHTML = "";
+    servicesGridEl.replaceChildren();
 
-    for (const item of filtered) {
-      const card = document.createElement("div");
-      card.className =
-        "group relative flex flex-col justify-between rounded-lg border border-[var(--line)] bg-[var(--surface)] p-2.5 hover:border-[var(--line-strong)] hover:bg-[var(--surface-2)] transition-all duration-150";
+    const tilesByKey = new Map(items.map((t) => [t.key, t]));
 
-      const top = document.createElement("div");
-      top.className = "flex items-start justify-between gap-2";
+    const makeDropZone = (zoneEl: HTMLElement, targetFolderId: string): void => {
+      zoneEl.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        zoneEl.classList.add("border-emerald-500/60", "bg-emerald-500/[0.04]");
+      });
+      zoneEl.addEventListener("dragleave", () => {
+        zoneEl.classList.remove("border-emerald-500/60", "bg-emerald-500/[0.04]");
+      });
+      zoneEl.addEventListener("drop", (e) => {
+        e.preventDefault();
+        zoneEl.classList.remove("border-emerald-500/60", "bg-emerald-500/[0.04]");
+        const key = e.dataTransfer?.getData("text/plain");
+        const tile = key ? tilesByKey.get(key) : undefined;
+        if (tile && tile.folderId !== targetFolderId) {
+          moveTileToFolder(tile, targetFolderId);
+        }
+      });
+    };
 
-      const titleWrap = document.createElement("div");
-      titleWrap.className = "min-w-0 flex-1";
+    const gridCls = "grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-6 gap-2";
 
-      const nameEl = document.createElement("div");
-      nameEl.className = "truncate text-xs font-semibold text-white tracking-wide";
-      nameEl.textContent = item.name;
+    // Render folders first
+    for (const folder of serviceFolders) {
+      const folderItems = filtered.filter((i) => i.folderId === folder.id);
+      const box = el("div", {
+        class: "rounded-lg border border-[var(--line)] bg-[var(--bg)]/60 p-2.5 transition-colors",
+      });
+      makeDropZone(box, folder.id);
 
-      const catBadge = document.createElement("span");
-      catBadge.className = `inline-block mt-0.5 rounded px-1.5 py-0.2 text-[9px] font-medium border ${getCategoryColor(item.category)}`;
-      catBadge.textContent = item.category;
+      const header = el("div", { class: "flex items-center justify-between gap-2 pb-2" }, [
+        el("button", {
+          type: "button",
+          class: "flex items-center gap-2 text-left text-xs font-semibold text-neutral-200 hover:text-white",
+          onclick: () => {
+            folder.collapsed = !folder.collapsed;
+            saveServiceFolders(serviceFolders);
+            renderServices();
+          },
+        }, [
+          el("span", { class: "text-[10px] text-neutral-500", text: folder.collapsed ? "▸" : "▾" }),
+          el("span", { text: folder.name }),
+          el("span", { class: "text-[10px] font-normal text-neutral-500 tabular", text: `${folderItems.length}` }),
+        ]),
+        el("div", { class: "flex items-center gap-1" }, [
+          btn("Rename", () => openFolderModal(folder), "ghost", true),
+          btn("Delete", async () => {
+            const ok = await confirmDialog({
+              title: "Remove folder",
+              message: `Remove folder "${folder.name}"? Services inside return to the main grid.`,
+              confirmLabel: "Remove folder",
+              danger: true,
+            });
+            if (!ok) return;
+            for (const t of items) {
+              if (t.folderId === folder.id) moveTileToFolder(t, "");
+            }
+            serviceFolders = serviceFolders.filter((f) => f.id !== folder.id);
+            saveServiceFolders(serviceFolders);
+            renderServices();
+          }, "ghost", true),
+        ]),
+      ]);
+      box.append(header);
 
-      titleWrap.append(nameEl, catBadge);
-
-      const statusDot = document.createElement("span");
-      statusDot.className = `size-2 rounded-full shrink-0 mt-1 ${item.running ? "bg-emerald-400 ring-2 ring-emerald-400/20" : "bg-neutral-600"}`;
-      statusDot.title = item.running ? "Running" : "Stopped";
-
-      top.append(titleWrap, statusDot);
-
-      const bottom = document.createElement("div");
-      bottom.className = "mt-2.5 flex items-center justify-between gap-2 border-t border-white/5 pt-1.5 text-[10px]";
-
-      const portEl = document.createElement("span");
-      portEl.className = "truncate text-neutral-500 font-mono text-[9.5px]";
-      portEl.textContent = item.ports;
-
-      const actionWrap = document.createElement("div");
-      actionWrap.className = "flex items-center gap-1.5 shrink-0";
-
-      const openLink = document.createElement("a");
-      openLink.href = item.url;
-      openLink.target = "_blank";
-      openLink.rel = "noopener noreferrer";
-      openLink.className =
-        "flex items-center gap-1 rounded border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] font-medium text-neutral-300 transition-colors group-hover:border-emerald-500/40 group-hover:bg-emerald-500/10 group-hover:text-emerald-400";
-      openLink.textContent = "Open";
-
-      actionWrap.append(openLink);
-      bottom.append(portEl, actionWrap);
-
-      // One dismiss control per tile. A bookmark removes itself; a container is
-      // only hidden from the grid, since the container itself is managed
-      // elsewhere and hiding here just means "I don't want a tile for this".
-      if (item.isCustom) {
-        const remove = btn("×", () => {
-          customBookmarks = customBookmarks.filter((b) => b.id !== item.id);
-          saveCustomBookmarks(customBookmarks);
-          renderServices();
-        }, "ghost", true);
-        remove.title = "Remove this bookmark";
-        top.append(remove);
-      } else {
-        const hide = btn("×", () => {
-          hiddenServices.add(item.name);
-          saveHiddenServices(hiddenServices);
-          renderServices();
-        }, "ghost", true);
-        hide.title = "Hide this tile";
-        top.append(hide);
+      if (!folder.collapsed) {
+        if (folderItems.length === 0) {
+          box.append(el("div", { class: "py-2 text-center text-[11px] text-neutral-500 italic", text: "Drag services here or use Edit → Folder group." }));
+        } else {
+          const inner = el("div", { class: gridCls });
+          for (const item of folderItems) inner.append(buildTileCard(item));
+          box.append(inner);
+        }
       }
-      card.append(top, bottom);
-      servicesGridEl.append(card);
+      servicesGridEl.append(box);
     }
+
+    // Ungrouped services
+    const validFolderIds = new Set(serviceFolders.map((f) => f.id));
+    const ungrouped = filtered.filter((i) => !i.folderId || !validFolderIds.has(i.folderId));
+    const ungroupedHost = el("div", {
+      class: serviceFolders.length > 0
+        ? "rounded-lg border border-dashed border-[var(--line)]/60 p-2 transition-colors"
+        : "",
+    });
+    if (serviceFolders.length > 0) {
+      makeDropZone(ungroupedHost, "");
+    }
+    if (ungrouped.length > 0) {
+      const inner = el("div", { class: gridCls });
+      for (const item of ungrouped) inner.append(buildTileCard(item));
+      ungroupedHost.append(inner);
+      servicesGridEl.append(ungroupedHost);
+    } else if (serviceFolders.length > 0) {
+      ungroupedHost.append(el("div", { class: "py-1.5 text-center text-[11px] text-neutral-600", text: "Drop here to ungroup" }));
+      servicesGridEl.append(ungroupedHost);
+    }
+  }
+
+  function openFolderModal(existing?: ServiceFolder): void {
+    const modal = openModal(existing ? `Rename folder · ${existing.name}` : "Create folder group", "max-w-sm");
+    let name = existing?.name ?? "";
+    const errorEl = el("div", { class: "text-xs text-rose-400 min-h-4" });
+    const nameInput = textInput(name, (v) => { name = v; }, { placeholder: "e.g. Media, Infrastructure, Monitoring" });
+    modal.body.append(
+      field("Folder name", nameInput),
+      errorEl,
+      el("div", { class: "flex justify-end gap-2 pt-2 border-t border-[var(--line)]" }, [
+        btn("Cancel", () => modal.close()),
+        btn(existing ? "Save name" : "Create folder", () => {
+          if (!name.trim()) {
+            errorEl.textContent = "Folder name is required.";
+            return;
+          }
+          if (existing) {
+            serviceFolders = serviceFolders.map((f) => f.id === existing.id ? { ...f, name: name.trim() } : f);
+          } else {
+            serviceFolders.push({ id: `fld-${Date.now()}`, name: name.trim() });
+          }
+          saveServiceFolders(serviceFolders);
+          modal.close();
+          renderServices();
+        }, "primary"),
+      ]),
+    );
+  }
+
+  function openCustomBookmarkModal(): void {
+    let name = "";
+    let url = "";
+    let category = "custom";
+    let folderId = "";
+
+    const modal = openModal("Add custom URL", "max-w-md");
+    const errorEl = el("div", { class: "text-xs text-rose-400 min-h-4" });
+    const nameInput = textInput("", (v) => (name = v), { placeholder: "e.g. Router Admin, Proxmox" });
+    const urlInput = textInput("", (v) => (url = v), { placeholder: "e.g. https://sonarr.omaritani.dev" });
+    const catInput = textInput("", (v) => (category = v), { placeholder: "e.g. Media, Network" });
+
+    modal.body.append(
+      field("Name", nameInput),
+      field("Link URL", urlInput),
+      field("Category tag", catInput),
+      field("Folder group", select("", [["", "Ungrouped"], ...serviceFolders.map((f): [string, string] => [f.id, f.name])], (v) => { folderId = v; })),
+      errorEl,
+      el("div", { class: "flex justify-end gap-2 pt-2 border-t border-[var(--line)]" }, [
+        btn("Cancel", () => modal.close()),
+        btn("Add link", () => {
+          errorEl.textContent = "";
+          if (!name.trim() || !url.trim()) {
+            errorEl.textContent = "Name and URL are required.";
+            return;
+          }
+          let formattedUrl = url.trim();
+          if (!/^https?:\/\//i.test(formattedUrl)) {
+            formattedUrl = `http://${formattedUrl}`;
+          }
+          customBookmarks.push({
+            id: `bm-${Date.now()}`,
+            name: name.trim(),
+            url: formattedUrl,
+            category: category.trim() || "custom",
+            folderId: folderId || undefined,
+          });
+          saveCustomBookmarks(customBookmarks);
+          modal.close();
+          renderServices();
+        }, "primary"),
+      ]),
+    );
+  }
+
+  function openLiveContainerPicker(): void {
+    const modal = openModal("Add service from containers", "max-w-xl");
+    let query = "";
+    const searchInput = textInput("", (v) => { query = v.toLowerCase(); paintList(); }, { placeholder: "Search Docker containers or hostnames…" });
+    const listHost = el("div", { class: "flex max-h-80 flex-col gap-1.5 overflow-y-auto pr-1" });
+
+    function paintList(): void {
+      listHost.replaceChildren();
+      const matches = containers.filter((c) => {
+        const name = containerBaseName(c).toLowerCase();
+        return !query || name.includes(query) || (c.stack || "").toLowerCase().includes(query);
+      });
+      if (matches.length === 0) {
+        listHost.append(emptyNote("No matching containers found."));
+        return;
+      }
+      for (const c of matches) {
+        const baseName = containerBaseName(c);
+        const matchedProxy = matchProxyRoute(c);
+        const pUrl = matchedProxy ? proxyUrlFor(matchedProxy) : undefined;
+        const lUrl = containerLocalUrl(c);
+        const resolvedUrl = serviceOverrides[baseName]?.url || pUrl || lUrl || `http://${location.hostname}`;
+        const isHidden = hiddenServices.has(baseName);
+
+        const row = el("div", { class: "flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--line)] bg-[var(--bg)] px-3 py-2" }, [
+          el("div", { class: "min-w-0 flex-1" }, [
+            el("div", { class: "flex items-center gap-2" }, [
+              el("span", { class: `size-2 rounded-full ${c.state === "running" ? "bg-emerald-400" : "bg-neutral-600"}` }),
+              el("span", { class: "text-xs font-medium text-neutral-100 truncate", text: baseName }),
+              el("span", { class: "text-[10px] text-neutral-500", text: c.state }),
+            ]),
+            el("div", { class: "mt-0.5 truncate font-mono text-[10.5px] text-neutral-400", text: resolvedUrl }),
+          ]),
+          el("div", { class: "flex items-center gap-1.5 shrink-0" }, [
+            isHidden
+              ? btn("+ Add", () => {
+                  hiddenServices.delete(baseName);
+                  saveHiddenServices(hiddenServices);
+                  if (pUrl && !serviceOverrides[baseName]?.url) {
+                    serviceOverrides[baseName] = { ...(serviceOverrides[baseName] ?? {}), url: pUrl };
+                    saveServiceOverrides(serviceOverrides);
+                  }
+                  paintList();
+                  renderServices();
+                }, "primary", true)
+              : btn("Edit URL", () => {
+                  modal.close();
+                  openEditTileModal({
+                    key: `ct:${baseName}`,
+                    containerName: baseName,
+                    name: serviceOverrides[baseName]?.name || baseName,
+                    url: resolvedUrl,
+                    localUrl: lUrl,
+                    proxyUrl: pUrl,
+                    category: c.stack || "app",
+                    running: c.state === "running",
+                    ports: c.ports.map((p) => `:${p.public ?? p.private}`).join(", "),
+                    folderId: serviceOverrides[baseName]?.folderId || "",
+                    isCustom: false,
+                  });
+                }, "ghost", true),
+          ]),
+        ]);
+        listHost.append(row);
+      }
+    }
+
+    paintList();
+    modal.body.append(
+      searchInput,
+      listHost,
+      el("div", { class: "flex items-center justify-between gap-2 border-t border-[var(--line)] pt-2" }, [
+        btn("+ Custom URL instead", () => { modal.close(); openCustomBookmarkModal(); }, "default", true),
+        btn("Done", () => modal.close()),
+      ]),
+    );
+  }
+
+  function openAddChooser(): void {
+    const modal = openModal("Add to Services & applications", "max-w-md");
+    const makeChoice = (title: string, desc: string, onPick: () => void): HTMLElement =>
+      el("button", {
+        type: "button",
+        class: "flex flex-col items-start gap-1 rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-3 text-left transition-colors hover:border-[var(--line-strong)] hover:bg-[var(--surface-3)]",
+        onclick: () => {
+          modal.close();
+          onPick();
+        },
+      }, [
+        el("span", { class: "text-xs font-semibold text-neutral-100", text: title }),
+        el("span", { class: "text-[11px] text-neutral-400 leading-relaxed", text: desc }),
+      ]);
+
+    modal.body.append(
+      makeChoice(
+        "Add service / container",
+        "Pick from your live Docker containers with auto-detected Reverse Proxy URLs, or add a custom URL.",
+        () => openLiveContainerPicker(),
+      ),
+      makeChoice(
+        "Create folder group",
+        "Organize related service tiles into named collapsible folders you can drag and drop into.",
+        () => openFolderModal(),
+      ),
+    );
   }
 
   showHiddenBtn.addEventListener("click", () => {
@@ -897,67 +1386,16 @@ export function createSystemPage(telemetry: Telemetry): PageHandle {
     renderServices();
   });
 
-  addBookmarkBtn.addEventListener("click", () => {
-    let name = "";
-    let url = "";
-    let pingUrl = "";
-    let category = "custom";
-
-    const modal = openModal("Add Application Bookmark");
-    const errorEl = document.createElement("div");
-    errorEl.className = "text-xs text-rose-400 min-h-4";
-
-    const nameInput = textInput("", (v) => (name = v), { placeholder: "e.g. Router Admin, Proxmox, Home Assistant" });
-    const urlInput = textInput("", (v) => (url = v), { placeholder: "e.g. http://192.168.1.1:8080" });
-    const catInput = textInput("", (v) => (category = v), { placeholder: "e.g. Network, Smart Home, Storage" });
-    const pingInput = textInput("", (v) => (pingUrl = v), { placeholder: "optional, defaults to the URL" });
-
-    const saveBtn = btn("add bookmark", () => {
-      errorEl.textContent = "";
-      if (!name.trim()) {
-        errorEl.textContent = "Please enter an application name.";
-        return;
-      }
-      if (!url.trim()) {
-        errorEl.textContent = "Please enter a valid URL.";
-        return;
-      }
-      let formattedUrl = url.trim();
-      if (!/^https?:\/\//i.test(formattedUrl)) {
-        formattedUrl = `http://${formattedUrl}`;
-      }
-
-      customBookmarks.push({
-        id: `bm-${Date.now()}`,
-        name: name.trim(),
-        url: formattedUrl,
-        ping_url: pingUrl.trim() || undefined,
-        category: category.trim() || "custom",
-      });
-      saveCustomBookmarks(customBookmarks);
-      renderServices();
-      modal.close();
-    }, "primary");
-
-    const cancelBtn = btn("cancel", () => modal.close());
-
-    modal.body.append(
-      field("Name", nameInput, "What the tile is called."),
-      field("Link", urlInput, "Where the tile goes when clicked."),
-      field("Health check", pingInput,
-        "Optional address used to decide whether the service is up. Leave blank to check the link itself."),
-      field("Group", catInput, "A label to group tiles by, for example Network or Media."),
-      errorEl,
-    );
-    const actions = document.createElement("div");
-    actions.className = "flex justify-end gap-2 mt-2";
-    actions.append(cancelBtn, saveBtn);
-    modal.body.append(actions);
-  });
+  addServiceBtn.addEventListener("click", () => openAddChooser());
 
   async function loadServices(): Promise<void> {
     try {
-      containers = await containersApi.containers();
+      const [ctList, proxyState] = await Promise.all([
+        containersApi.containers(),
+        proxyApi.state().catch(() => null),
+      ]);
+      containers = ctList;
+      proxyRoutes = proxyState?.config.routes ?? [];
       renderServices();
     } catch {
       renderServices();

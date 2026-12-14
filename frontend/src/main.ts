@@ -253,29 +253,40 @@ function startShell(): void {
   shellStarted = true;
 
   app.innerHTML = `
-<div class="flex h-screen bg-neutral-950">
-  <aside data-ref="sidebar" class="flex w-56 shrink-0 flex-col border-r border-neutral-800 bg-neutral-900 transition-[width] duration-200 ease-out">
+<div class="relative flex h-[100dvh] bg-neutral-950 overflow-hidden">
+  <div data-ref="backdrop" class="fixed inset-0 z-30 hidden bg-black/60 backdrop-blur-[1px] md:hidden"></div>
+  <aside data-ref="sidebar" class="fixed inset-y-0 left-0 z-40 flex w-56 -translate-x-full shrink-0 flex-col border-r border-neutral-800 bg-neutral-900 transition-[width,transform] duration-200 ease-out md:static md:translate-x-0">
     <div data-ref="sidehead" class="flex h-[42px] items-center gap-2 border-b border-neutral-800 px-3">
       <span data-ref="brand" class="flex min-w-0 flex-1 items-center gap-2 truncate text-[11px] font-semibold uppercase tracking-[0.18em] text-neutral-100">${brandMark(17)}<span class="truncate">stack<span class="text-emerald-400">·</span>stack</span></span>
-      <button data-ref="collapse" type="button" class="side-toggle" title="Collapse sidebar" aria-label="Collapse sidebar">
+      <button data-ref="collapse" type="button" class="side-toggle hidden md:inline-flex" title="Collapse sidebar" aria-label="Collapse sidebar">
         <svg data-ref="collapse-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="size-4"><path d="m15 18-6-6 6-6"/></svg>
+      </button>
+      <button data-ref="mobile-close" type="button" class="side-toggle md:hidden" title="Close menu" aria-label="Close menu">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="size-4"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
       </button>
     </div>
     <nav data-ref="nav" class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-1.5 py-3"></nav>
   </aside>
   <div class="flex min-w-0 flex-1 flex-col">
-    <header class="z-20 flex h-[42px] items-center gap-x-3 border-b border-neutral-800 bg-neutral-900 px-4">
-      <span data-ref="host" class="text-[12px] font-semibold text-neutral-200">—</span>
-      <span data-ref="uptime" class="tabular hidden text-[11px] text-neutral-500 md:inline">up —</span>
-      <span data-ref="actions" class="ml-auto flex shrink-0 items-center gap-3">
-        <span data-ref="clock" class="tabular hidden text-[11px] text-neutral-500 sm:inline"></span>
-        <span data-ref="version" class="hidden text-[11px] text-neutral-600 md:inline"></span>
-        <span class="flex items-center gap-1.5 rounded-md border border-neutral-800 bg-neutral-950/60 px-2 py-0.5">
+    <header class="z-20 flex h-[42px] items-center gap-2 border-b border-neutral-800 bg-neutral-900 px-2.5 sm:px-4">
+      <div class="flex min-w-0 items-center gap-2">
+        <button data-ref="mobile-menu" type="button" class="side-toggle md:hidden" title="Open menu" aria-label="Open menu">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="size-4"><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="18" y2="18"/></svg>
+        </button>
+        <span data-ref="host" class="truncate text-[12px] font-semibold text-neutral-200">—</span>
+        <span class="flex shrink-0 items-center gap-1.5 rounded-md border border-neutral-800 bg-neutral-950/60 px-2 py-0.5">
           <span data-ref="dot" class="lamp"></span>
           <span data-ref="link" class="text-[11px] font-medium text-neutral-400">connecting</span>
         </span>
-        <span data-ref="userbadge" class="hidden items-center rounded-md border border-neutral-800 px-1.5 py-0.5 text-[10px] text-neutral-400 tabular"></span>
-        <button data-ref="logout" type="button" class="rounded-md border border-neutral-800 px-2 py-0.5 text-[11px] font-medium text-neutral-400 transition-colors duration-150 hover:border-rose-900 hover:bg-rose-950/40 hover:text-rose-400">sign out</button>
+      </div>
+      <div class="flex min-w-0 flex-1 justify-center px-1">
+        <span data-ref="uptime" class="tabular hidden truncate text-[11px] text-neutral-400 sm:inline">up —</span>
+      </div>
+      <span data-ref="actions" class="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
+        <span data-ref="clock" class="tabular hidden text-[11px] text-neutral-500 lg:inline"></span>
+        <span data-ref="version" class="hidden text-[11px] text-neutral-600 lg:inline"></span>
+        <span data-ref="userbadge" class="hidden items-center rounded-md border border-neutral-800 px-1.5 py-0.5 text-[10px] text-neutral-400 tabular sm:inline-flex"></span>
+        <button data-ref="logout" type="button" class="rounded-md border border-neutral-800 px-2 py-0.5 text-[11px] font-medium text-neutral-400 transition-colors duration-150 hover:border-rose-900 hover:bg-rose-950/40 hover:text-rose-400">Sign out</button>
       </span>
     </header>
     <main data-ref="view" class="min-h-0 flex-1 overflow-auto bg-neutral-950"></main>
@@ -298,10 +309,24 @@ function startShell(): void {
   const userbadgeEl = ref<HTMLElement>("userbadge");
   const actionsEl = ref<HTMLElement>("actions");
   const sidebarEl = ref<HTMLElement>("sidebar");
+  const backdropEl = ref<HTMLElement>("backdrop");
+  const mobileMenuEl = ref<HTMLButtonElement>("mobile-menu");
+  const mobileCloseEl = ref<HTMLButtonElement>("mobile-close");
   const brandEl = ref<HTMLElement>("brand");
   const headEl = ref<HTMLElement>("sidehead");
   const collapseEl = ref<HTMLButtonElement>("collapse");
   const collapseIconEl = ref<SVGElement>("collapse-icon");
+
+  let mobileDrawerOpen = false;
+  const setMobileDrawer = (open: boolean): void => {
+    mobileDrawerOpen = open;
+    sidebarEl.classList.toggle("-translate-x-full", !open);
+    sidebarEl.classList.toggle("translate-x-0", open);
+    backdropEl.classList.toggle("hidden", !open);
+  };
+  mobileMenuEl.addEventListener("click", () => setMobileDrawer(!mobileDrawerOpen));
+  mobileCloseEl.addEventListener("click", () => setMobileDrawer(false));
+  backdropEl.addEventListener("click", () => setMobileDrawer(false));
 
   // A wall clock in the global header, the way an OS menu bar has one.
   const clockEl = ref<HTMLElement>("clock");
@@ -338,7 +363,6 @@ function startShell(): void {
     if (sess.username) {
       userbadgeEl.textContent = `${sess.username} (${sess.role || "admin"})`;
       userbadgeEl.classList.remove("hidden");
-      userbadgeEl.classList.add("inline-flex");
     }
   });
 
@@ -406,34 +430,39 @@ function startShell(): void {
     navEl.append(section);
   }
 
-  // Collapse to a rail of icons; the choice survives a reload. The rail keeps
-  // a two-letter mark so the sidebar is still identifiable when closed.
+  // Collapse to a rail of icons on desktop; mobile always uses full drawer width.
   let collapsed = localStorage.getItem("stack-stack:sidebar") === "collapsed";
   const applyCollapse = (): void => {
-    sidebarEl.classList.toggle("w-56", !collapsed);
-    sidebarEl.classList.toggle("w-14", collapsed);
+    const narrow = window.innerWidth < 768;
+    const iconOnly = !narrow && collapsed;
+    sidebarEl.classList.toggle("w-56", !iconOnly);
+    sidebarEl.classList.toggle("w-14", iconOnly);
     for (const node of navEl.querySelectorAll<HTMLElement>("[data-group-header]")) {
-      node.style.display = collapsed ? "none" : "";
+      node.style.display = iconOnly ? "none" : "";
     }
     for (const node of navEl.querySelectorAll<HTMLElement>("[data-nav-label]")) {
-      node.style.display = collapsed ? "none" : "";
+      node.style.display = iconOnly ? "none" : "";
     }
     for (const [id, btn] of navButtons.entries()) {
       const isActive = id === activeId;
-      btn.className = `${isActive ? NAV_ACTIVE : NAV_IDLE}${collapsed ? " justify-center px-0" : ""}`;
+      btn.className = `${isActive ? NAV_ACTIVE : NAV_IDLE}${iconOnly ? " justify-center px-0" : ""}`;
     }
     for (const node of navEl.querySelectorAll<HTMLElement>("[data-nav-icon]")) {
-      node.classList.toggle("size-4", !collapsed);
-      node.classList.toggle("size-[18px]", collapsed);
+      node.classList.toggle("size-4", !iconOnly);
+      node.classList.toggle("size-[18px]", iconOnly);
     }
-    // The wordmark is removed rather than abbreviated: "s·s" was unreadable,
-    // and a closed rail should show icons only.
-    brandEl.style.display = collapsed ? "none" : "";
-    collapseIconEl.style.transform = collapsed ? "rotate(180deg)" : "";
-    collapseEl.title = collapsed ? "Expand sidebar" : "Collapse sidebar";
+    brandEl.style.display = iconOnly ? "none" : "";
+    collapseIconEl.style.transform = iconOnly ? "rotate(180deg)" : "";
+    collapseEl.title = iconOnly ? "Expand sidebar" : "Collapse sidebar";
     collapseEl.setAttribute("aria-label", collapseEl.title);
-    headEl.classList.toggle("justify-center", collapsed);
+    headEl.classList.toggle("justify-center", iconOnly);
   };
+  window.addEventListener("resize", () => {
+    if (window.innerWidth >= 768 && mobileDrawerOpen) {
+      setMobileDrawer(false);
+    }
+    applyCollapse();
+  });
   collapseEl.addEventListener("click", () => {
     collapsed = !collapsed;
     localStorage.setItem("stack-stack:sidebar", collapsed ? "collapsed" : "expanded");
@@ -443,6 +472,9 @@ function startShell(): void {
 
   function show(id: string, updateHash = true): void {
     const resolved = pages.some((page) => page.id === id) ? id : pages[0].id;
+    if (mobileDrawerOpen) {
+      setMobileDrawer(false);
+    }
     if (resolved === activeId) {
       return;
     }
@@ -477,9 +509,10 @@ function startShell(): void {
     }
 
     // 4. Update sidebar navigation state
+    const iconOnly = window.innerWidth >= 768 && collapsed;
     for (const [navId, navButton] of navButtons.entries()) {
       const isActive = navId === resolved;
-      navButton.className = `${isActive ? NAV_ACTIVE : NAV_IDLE}${collapsed ? " justify-center px-0" : ""}`;
+      navButton.className = `${isActive ? NAV_ACTIVE : NAV_IDLE}${iconOnly ? " justify-center px-0" : ""}`;
     }
     // The page names itself in its own header; the top bar only carries the
     // machine identity. Showing the page name in both places read as a bug.

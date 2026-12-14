@@ -48,8 +48,11 @@ export class Sparkline {
    */
   private readonly samples: { value: number; at: number }[] = [];
   private rafId: number | null = null;
+  private headValue = 0;
+  private scalePeak = 1;
+  private lastFrameAt = 0;
 
-  /** Largest reading in the buffer; the vertical scale, held steady per push. */
+  /** Largest reading in the buffer; the vertical scale, smoothed cleanly across frames. */
   private get peak(): number {
     let max = 0;
     for (const sample of this.samples) {
@@ -114,13 +117,17 @@ export class Sparkline {
   push(value: number): void {
     const safe = Number.isFinite(value) ? value : 0;
     const now = performance.now();
+    if (this.samples.length === 0) {
+      this.headValue = safe;
+      this.scalePeak = Math.max(1, safe);
+    }
     this.samples.push({ value: safe, at: now });
     // Drop anything older than the visible window, plus one so the curve always
-    // reaches the left edge.
+    // reaches the left edge cleanly.
     const cutoff = now - WINDOW_MS;
     while (
-      this.samples.length > 1 &&
-      (this.samples[0].at < cutoff || this.samples.length > this.capacity)
+      this.samples.length > 2 &&
+      (this.samples[1].at < cutoff || this.samples.length > this.capacity)
     ) {
       this.samples.shift();
     }
@@ -128,18 +135,19 @@ export class Sparkline {
   }
 
   /**
-   * Redraw on every animation frame.
-   *
-   * The graph is not "animated" in the sense of easing toward a target; it is
-   * simply re-plotted against a moving time window, so the curve scrolls and
-   * the head advances at exactly the rate time passes. There is nothing to
-   * overshoot, stall or snap back.
+   * Redraw on every animation frame, gliding timestamps left continuously and
+   * easing the newest sample and vertical scale so 1 Hz spikes never chunk.
    */
   private startAnimation(): void {
     if (this.rafId !== null) {
       return;
     }
+    this.lastFrameAt = performance.now();
     const tick = (now: number): void => {
+      if (!this.svg.isConnected || document.hidden) {
+        this.rafId = null;
+        return;
+      }
       this.draw(now);
       this.rafId = requestAnimationFrame(tick);
     };
@@ -166,44 +174,64 @@ export class Sparkline {
         at: now - WINDOW_MS + index * step,
       });
     });
-    this.draw(now);
+    if (this.samples.length > 0) {
+      this.headValue = this.samples[this.samples.length - 1].value;
+      this.scalePeak = Math.max(1, this.peak);
+    }
+    this.draw(now, true);
   }
 
   /** Drop the series, e.g. when returning to the live view. */
   clear(): void {
     this.dispose();
     this.samples.length = 0;
+    this.headValue = 0;
+    this.scalePeak = 1;
     this.line.removeAttribute("d");
     this.area.removeAttribute("d");
   }
 
-  private draw(now: number): void {
+  private draw(now: number, immediate = false): void {
     const count = this.samples.length;
     if (count === 0) {
       return;
     }
 
-    // The visible window is the last WINDOW_MS, ending at `now`. Every point's x
-    // is derived from its timestamp against that window, so the curve slides
-    // left smoothly and continuously instead of stepping per sample.
-    // Before there is a full window of history, the left edge tracks the oldest
-    // sample and the newest sits at the right, so the curve grows in from the
-    // left. Once history fills the window, the left edge is pinned to
-    // `now - WINDOW_MS` and the whole curve scrolls.
-    const oldestAt = this.samples[0].at;
-    const newestAt = this.samples[count - 1].at;
-    const full = newestAt - oldestAt >= WINDOW_MS;
-    const start = full ? now - WINDOW_MS : oldestAt;
-    const span = full ? WINDOW_MS : Math.max(1, newestAt - oldestAt);
+    const dt = this.lastFrameAt ? Math.min(0.1, Math.max(0.001, (now - this.lastFrameAt) / 1000)) : 0.016;
+    this.lastFrameAt = now;
 
-    // A fixed scale per push, not per frame: recomputing the max from the
-    // animating values rescaled the whole graph vertically every frame, which
-    // read as vertical shimmer.
-    const max = this.options.max ?? Math.max(1, this.peak);
-    const points: Point[] = this.samples.map((sample) => ({
-      x: Math.max(0, Math.min(VIEW_W, ((sample.at - start) / span) * VIEW_W)),
-      y: VIEW_H - Math.min(1, Math.max(0, sample.value / max)) * VIEW_H,
-    }));
+    const latest = this.samples[count - 1].value;
+    const targetPeak = this.options.max ?? Math.max(1, this.peak);
+    if (immediate) {
+      this.headValue = latest;
+      this.scalePeak = targetPeak;
+    } else {
+      const alpha = 1 - Math.exp(-dt * 8);
+      this.headValue += (latest - this.headValue) * alpha;
+      const scaleAlpha = 1 - Math.exp(-dt * 5);
+      this.scalePeak += (targetPeak - this.scalePeak) * scaleAlpha;
+    }
+
+    // Continuous time horizon: always anchor the right edge at `now` so the
+    // curve glides left on every frame even during the initial 60s ramp-up.
+    const oldestAt = this.samples[0].at;
+    const span = immediate
+      ? WINDOW_MS
+      : Math.max(12_000, Math.min(WINDOW_MS, Math.max(now - oldestAt, 12_000)));
+    const start = now - span;
+    const max = Math.max(1, this.options.max ?? this.scalePeak);
+
+    const points: Point[] = this.samples.map((sample, index) => {
+      const val = index === count - 1 ? this.headValue : sample.value;
+      return {
+        x: Math.max(0, Math.min(VIEW_W, ((sample.at - start) / span) * VIEW_W)),
+        y: VIEW_H - Math.min(1, Math.max(0, val / max)) * VIEW_H,
+      };
+    });
+
+    if (!immediate && count >= 1 && points[count - 1].x < VIEW_W) {
+      points.push({ x: VIEW_W, y: points[count - 1].y });
+    }
 
     // Nothing to draw before the curve reaches the right edge; the head would
     // sit pinned to the border otherwise.

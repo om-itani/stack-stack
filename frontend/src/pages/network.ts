@@ -17,6 +17,7 @@ import type {
   CertInfo,
   CertMode,
   FirewallAction,
+  FirewallPolicy,
   InterfaceInfo,
   InterfaceRole,
   NetworkConfig,
@@ -1324,11 +1325,8 @@ export function createNetworkPage(): PageHandle {
         [
           {
             title: "Radio",
-            description: "Turn a wireless adapter into an access point other devices can join.",
+            description: "Select the wireless adapter to serve this access point.",
             render: (host) => {
-              host.append(
-                checkbox(draftWifi.enabled, (v) => { draftWifi.enabled = v; }, "Broadcast a Wi-Fi network"),
-              );
               if (wifiInterfaces.length > 0) {
                 host.append(
                   field("Wireless adapter", select(draftWifi.interface, [
@@ -1350,7 +1348,7 @@ export function createNetworkPage(): PageHandle {
                 host.append(el("p", { class: "text-[11px] leading-relaxed text-amber-400", text: hostapdNote }));
               }
             },
-            isValid: () => !draftWifi.enabled || draftWifi.interface.trim().length > 0,
+            isValid: () => draftWifi.interface.trim().length > 0,
           },
           {
             title: "Network name & security",
@@ -1395,6 +1393,18 @@ export function createNetworkPage(): PageHandle {
       );
     }
 
+    const toggleWifiBtn = el("button", {
+      type: "button",
+      class: `badge ${wifi.enabled ? "badge-ok" : "badge-muted"} cursor-pointer transition-opacity hover:opacity-85`,
+      title: wifi.enabled ? "Click to turn Wi-Fi hotspot off" : "Click to turn Wi-Fi hotspot on",
+      text: wifi.enabled ? "on" : "off",
+      onclick: () => {
+        config.wifi.enabled = !config.wifi.enabled;
+        markDirty();
+        rerender();
+      },
+    });
+
     wifiSec.body.append(
       rowLine({
         name: wifi.ssid || "No network name set",
@@ -1402,7 +1412,7 @@ export function createNetworkPage(): PageHandle {
           ? `${wifi.interface || "no adapter"} · ${wifi.band === "5g" ? "5 GHz" : "2.4 GHz"}${wifi.channel ? ` · ch ${wifi.channel}` : " · auto channel"}`
           : "Hotspot is disabled",
         tags: [
-          badge(wifi.enabled ? "on" : "off", wifi.enabled ? "ok" : "muted"),
+          toggleWifiBtn,
           badge(wifi.security, "muted"),
         ],
         actions: [btn("Edit", () => openWifiWizard(), "ghost", true)],
@@ -1482,7 +1492,13 @@ export function createNetworkPage(): PageHandle {
     const layout = el("div", { class: "flex flex-col gap-2" });
 
     // --- Policy ---
-    const policy = section("fw-policy", "Policy", firewall.default_input, true);
+    const customPolicies = firewall.policies ?? (firewall.policies = []);
+    const policy = section(
+      "fw-policy",
+      "Policies",
+      `${firewall.default_input}${customPolicies.length ? ` · ${customPolicies.length} custom` : ""}`,
+      true,
+    );
 
     function openPolicyWizard(): void {
       const fwDraft = structuredClone(firewall);
@@ -1551,18 +1567,137 @@ export function createNetworkPage(): PageHandle {
       );
     }
 
+    function openFirewallPolicyModal(existing?: FirewallPolicy, idx?: number): void {
+      if (!draft) return;
+      const isNew = existing === undefined;
+      const row: FirewallPolicy = existing
+        ? structuredClone(existing)
+        : {
+            id: `policy-${Date.now().toString(36)}`,
+            name: "",
+            direction: "forward",
+            action: "drop",
+            source_interface: null,
+            dest_interface: null,
+            source: null,
+            destination: null,
+            comment: "",
+            enabled: true,
+          };
+
+      const modal = openModal(isNew ? "Add firewall policy" : `Edit policy · ${row.name || row.id}`, "max-w-lg");
+      const ifaceOpts = [
+        { value: "", label: "Any interface" },
+        ...discovered
+          .filter((i) => i.kind !== "loopback")
+          .map((i) => ({ value: i.name, label: i.name, hint: i.kind })),
+      ];
+
+      const errEl = el("div", { class: "text-xs text-rose-400 min-h-4" });
+      const destIfaceField = field(
+        "Destination interface (for forward)",
+        dropdown(row.dest_interface ?? "", ifaceOpts, (v) => { row.dest_interface = v || null; }, "Any interface").root,
+      );
+      const syncDirectionUI = (): void => {
+        destIfaceField.style.display = row.direction === "forward" ? "" : "none";
+      };
+      syncDirectionUI();
+
+      modal.body.append(
+        field("Policy name", textInput(row.name, (v) => { row.name = v; }, { placeholder: "e.g. Isolate guest VLAN" })),
+        el("div", { class: "grid grid-cols-1 gap-3 sm:grid-cols-2" }, [
+          field("Direction", select(row.direction, [
+            ["forward", "Forward (between interfaces)"],
+            ["input", "Input (to this machine)"],
+          ], (v) => { row.direction = v as "input" | "forward"; syncDirectionUI(); })),
+          field("Action", select(row.action, [
+            ["drop", "Drop silently"],
+            ["reject", "Reject"],
+            ["accept", "Allow / Accept"],
+          ], (v) => { row.action = v as FirewallAction; })),
+        ]),
+        field("Source interface", dropdown(row.source_interface ?? "", ifaceOpts, (v) => { row.source_interface = v || null; }, "Any interface").root),
+        destIfaceField,
+        el("div", { class: "grid grid-cols-1 gap-3 sm:grid-cols-2" }, [
+          field("Source CIDR (optional)", textInput(row.source ?? "", (v) => { row.source = v.trim() || null; }, { placeholder: "e.g. 192.168.50.0/24" })),
+          field("Destination CIDR (optional)", textInput(row.destination ?? "", (v) => { row.destination = v.trim() || null; }, { placeholder: "e.g. 192.168.1.0/24" })),
+        ]),
+        field("Comment (optional)", textInput(row.comment, (v) => { row.comment = v; }, { placeholder: "Why this policy exists" })),
+        checkbox(row.enabled, (v) => { row.enabled = v; }, "Enable this policy"),
+        errEl,
+        el("div", { class: "flex justify-end gap-2 pt-2 border-t border-[var(--line)]" }, [
+          btn("Cancel", () => modal.close()),
+          btn(isNew ? "Add policy" : "Save changes", () => {
+            if (!row.name.trim()) {
+              errEl.textContent = "Policy name is required.";
+              return;
+            }
+            if (isNew) {
+              row.id = row.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || row.id;
+              customPolicies.push(row);
+            } else if (idx !== undefined) {
+              customPolicies[idx] = row;
+            }
+            modal.close();
+            markDirty();
+            rerender();
+          }, "primary"),
+        ]),
+      );
+    }
+
     policy.body.append(
       rowLine({
         name: firewall.default_input === "accept"
-          ? "Open — unmatched traffic is allowed"
+          ? "Default policy: open — unmatched traffic is allowed"
           : firewall.default_input === "reject"
-            ? "Closed — unmatched traffic is rejected"
-            : "Closed — unmatched traffic is dropped",
+            ? "Default policy: closed — unmatched traffic is rejected"
+            : "Default policy: closed — unmatched traffic is dropped",
         sub: (firewall.lan_interface ? `Trusted: ${firewall.lan_interface}` : "No trusted network") +
           ` · Admin ports: ${firewall.management_ports.join(", ") || "none"}`,
         tags: [badge(firewall.default_input, firewall.default_input === "accept" ? "warn" : "ok")],
         actions: [btn("Edit", () => openPolicyWizard(), "ghost", true)],
       }),
+    );
+
+    for (let i = 0; i < customPolicies.length; i++) {
+      const p = customPolicies[i];
+      const scopeParts = [
+        p.direction === "forward" ? "Forward" : "Input",
+        p.source_interface ? `from ${p.source_interface}` : null,
+        p.dest_interface && p.direction === "forward" ? `to ${p.dest_interface}` : null,
+        p.source ? `src ${p.source}` : null,
+        p.destination ? `dst ${p.destination}` : null,
+      ].filter(Boolean);
+      policy.body.append(
+        rowLine({
+          name: p.name || p.id,
+          sub: `${scopeParts.join(" · ")}${p.comment ? ` · ${p.comment}` : ""}`,
+          tags: [
+            p.action === "accept" ? badge("allow", "ok") : p.action === "reject" ? badge("reject", "warn") : badge("drop", "err"),
+            p.enabled ? badge("on", "muted") : badge("off", "muted"),
+          ],
+          actions: [
+            btn(p.enabled ? "Disable" : "Enable", () => {
+              p.enabled = !p.enabled;
+              markDirty();
+              rerender();
+            }, "ghost", true),
+            btn("Edit", () => openFirewallPolicyModal(p, i), "ghost", true),
+            btn("Delete", () => {
+              customPolicies.splice(i, 1);
+              markDirty();
+              rerender();
+            }, "ghost", true),
+          ],
+        }),
+      );
+    }
+
+    policy.body.append(
+      el("div", { class: "pt-2.5 mt-1 border-t border-[var(--line)] flex items-center justify-between gap-2" }, [
+        btn("+ Add policy", () => openFirewallPolicyModal(), "default", true),
+      ]),
     );
     layout.append(policy.root);
 
@@ -2003,15 +2138,150 @@ export function createNetworkPage(): PageHandle {
       });
     });
 
+    const ADBLOCK_CATALOG: Array<{
+      category: string;
+      items: Array<{ name: string; desc: string; url: string }>;
+    }> = [
+      {
+        category: "Ads & Trackers",
+        items: [
+          { name: "HaGeZi Multi Pro", desc: "Balanced all-in-one ads, trackers, and telemetry blocker (recommended)", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/pro.txt" },
+          { name: "OISD Big", desc: "Broad ad/tracking filter tuned to minimize false positives", url: "https://big.oisd.nl/" },
+          { name: "OISD Small", desc: "Lightweight ad/tracking filter for low-RAM devices", url: "https://small.oisd.nl/" },
+          { name: "AdGuard DNS Filter", desc: "AdGuard official DNS ad, tracker, and mobile ad filter", url: "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt" },
+          { name: "StevenBlack Unified", desc: "Unified hosts list covering ads and malware", url: "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts" },
+          { name: "SomeoneWhoCares", desc: "Classic zero-address hosts file against trackers and shock sites", url: "https://someonewhocares.org/hosts/zero/hosts" },
+        ],
+      },
+      {
+        category: "OS & Device Telemetry",
+        items: [
+          { name: "Windows / Office Telemetry (HaGeZi)", desc: "Blocks Microsoft Windows diagnostic, Cortana, and Xbox tracking", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/native.winoffice.txt" },
+          { name: "Apple Native Telemetry (HaGeZi)", desc: "Blocks iOS/macOS diagnostic metrics and Siri analytics", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/native.apple.txt" },
+          { name: "Samsung Smart Devices (HaGeZi)", desc: "Blocks Samsung Smart TV, phone ACR, and telemetry endpoints", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/native.samsung.txt" },
+          { name: "Xiaomi / MIUI Telemetry (HaGeZi)", desc: "Blocks Xiaomi/MIUI analytics and phone telemetry beacons", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/native.xiaomi.txt" },
+          { name: "Amazon / Fire / Alexa Telemetry (HaGeZi)", desc: "Blocks Amazon device & Fire TV diagnostics", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/native.amazon.txt" },
+          { name: "LG webOS Telemetry (HaGeZi)", desc: "Blocks LG Smart TV tracking and ACR beacons", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/native.lgwebos.txt" },
+        ],
+      },
+      {
+        category: "Video, Social & Gaming",
+        items: [
+          { name: "TikTok / ByteDance (HaGeZi)", desc: "Blocks TikTok app, web, and tracker domains", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/native.tiktok.extended.txt" },
+          { name: "Vivo / OPPO Telemetry (HaGeZi)", desc: "Blocks Vivo and OPPO mobile tracking domains", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/native.vivo.txt" },
+          { name: "OPPO / Realme Telemetry (HaGeZi)", desc: "Blocks OPPO & ColorOS telemetry endpoints", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/native.oppo-realme.txt" },
+        ],
+      },
+      {
+        category: "Malware, Phishing & Threat Intel",
+        items: [
+          { name: "HaGeZi Threat Intelligence Feeds", desc: "Blocks malware C2, cryptojacking, scam, and phishing domains", url: "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/tif.txt" },
+          { name: "URLhaus Malware Hosts", desc: "abuse.ch malicious payload distribution hostnames", url: "https://urlhaus.abuse.ch/downloads/hostfile/" },
+          { name: "Phishing Army Extended", desc: "Continuously updated phishing domains filter", url: "https://phishing.army/download/phishing_army_blocklist_extended.txt" },
+        ],
+      },
+    ];
+
+    function openProviderCatalogModal(): void {
+      const modal = openModal("Adblock provider directory", "max-w-2xl");
+      const contentHost = el("div", { class: "flex max-h-[70vh] flex-col gap-3 overflow-y-auto pr-1" });
+
+      const paintCatalog = (): void => {
+        contentHost.replaceChildren();
+        for (const group of ADBLOCK_CATALOG) {
+          const groupBox = el("div", { class: "flex flex-col gap-1.5" }, [
+            el("div", { class: "text-[11px] font-semibold uppercase tracking-wider text-neutral-400 pt-1", text: group.category }),
+          ]);
+          for (const item of group.items) {
+            const existing = working.find((s) => s.url === item.url);
+            const active = Boolean(existing?.enabled);
+            groupBox.append(
+              el("div", { class: "flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--line)] bg-[var(--bg)] px-3 py-2" }, [
+                el("div", { class: "min-w-0 flex-1" }, [
+                  el("div", { class: "flex items-center gap-2" }, [
+                    el("span", { class: "text-xs font-medium text-neutral-100", text: item.name }),
+                    active ? badge("enabled", "ok") : badge("off", "muted"),
+                  ]),
+                  el("div", { class: "text-[11px] text-neutral-400", text: item.desc }),
+                ]),
+                btn(active ? "Disable" : existing ? "Enable" : "+ Add & enable", async () => {
+                  if (existing) {
+                    working = working.map((entry) => entry.url === item.url ? { ...entry, enabled: !active } : entry);
+                  } else {
+                    working = [...working, { name: item.name, url: item.url, enabled: true, builtin: false }];
+                  }
+                  await saveSources(`${item.name} ${active ? "disabled" : "enabled"}`);
+                  paintCatalog();
+                }, active ? "ghost" : "primary", true),
+              ]),
+            );
+          }
+          contentHost.append(groupBox);
+        }
+      };
+
+      paintCatalog();
+      modal.body.append(
+        el("p", {
+          class: "text-xs text-neutral-400 leading-relaxed",
+          text: "Enable curated filter lists by OS telemetry, ads/trackers, or security — Unbound compiles enabled feeds into NXDOMAIN rules. Click \"Update lists now\" when done.",
+        }),
+        contentHost,
+        el("div", { class: "flex justify-end gap-2 pt-2 border-t border-[var(--line)]" }, [
+          btn("Done", () => modal.close()),
+        ]),
+      );
+    }
+
     subsSec.body.append(
-      sectionList(
-        sourceRows,
-        "Add source",
-        () => openAddSourceModal(),
-        "No blocklist subscriptions configured.",
-      ),
+      ...(sourceRows.length > 0 ? sourceRows : [emptyNote("No blocklist subscriptions configured.")]),
+      el("div", { class: "flex flex-wrap items-center gap-2 pt-3 mt-1 border-t border-[var(--line)]" }, [
+        btn("Browse providers (OS, Telemetry, Malware…)", () => openProviderCatalogModal(), "primary", true),
+        btn("+ Add custom source", () => openAddSourceModal(), "default", true),
+      ]),
     );
     host.append(subsSec.root);
+
+    // --- Custom block rules (Unbound local-zone NXDOMAIN) ---
+    const customBlocked = state.blocked_domains ?? [];
+    const customSec = section("adblock-custom", "Custom block rules", `${customBlocked.length} rules`);
+
+    function openCustomBlockModal(): void {
+      let blockDraft = [...customBlocked];
+      const modal = openModal("Edit custom blocked domains", "max-w-md");
+      const errorEl = el("div", { class: "text-xs text-rose-400 min-h-4" });
+      modal.body.append(
+        el("p", {
+          class: "text-xs text-neutral-400 leading-relaxed",
+          text: "Any domain listed here (plus all of its subdomains) is blocked immediately via Unbound NXDOMAIN without waiting for an external list.",
+        }),
+        field("Blocked domains", listInput(blockDraft, (vals) => { blockDraft = vals; }, { placeholder: "telemetry.example.com, ads.vendor.net" })),
+        errorEl,
+        el("div", { class: "flex justify-end gap-2 pt-2 border-t border-[var(--line)]" }, [
+          btn("Cancel", () => modal.close()),
+          btn("Save & apply", async () => {
+            try {
+              const next = await blocklistsApi.saveBlockedDomains(blockDraft);
+              showToast({ tone: "ok", title: "Custom block rules saved", message: `${(next.blocked_domains ?? []).length} domain(s) blocked.` });
+              modal.close();
+              renderBlocklists(host, next);
+            } catch (err) {
+              errorEl.textContent = errorText(err);
+            }
+          }, "primary"),
+        ]),
+      );
+    }
+
+    customSec.body.append(
+      rowLine({
+        name: "Custom domain blocks",
+        sub: customBlocked.length > 0 ? customBlocked.join(", ") : "No custom blocked domains",
+        tags: [badge(`${customBlocked.length} domains`, customBlocked.length > 0 ? "warn" : "muted")],
+        actions: [btn("Edit", () => openCustomBlockModal(), "ghost", true)],
+      }),
+    );
+    host.append(customSec.root);
 
     function openAddSourceModal(): void {
       const modal = openModal("Add blocklist source", "max-w-md");
@@ -2508,10 +2778,19 @@ export function createNetworkPage(): PageHandle {
       );
     }
 
+    const totalProxyCertRoutes = certificates.reduce(
+      (sum, cert) => sum + (cert.used_by_routes?.length ?? 0),
+      0,
+    );
+    const certModeTitle =
+      certs.mode === "none" && totalProxyCertRoutes > 0
+        ? `Per-route TLS (${totalProxyCertRoutes} reverse-proxy route${totalProxyCertRoutes === 1 ? "" : "s"})`
+        : CERT_MODE_OPTIONS.find(([v]) => v === certs.mode)?.[1] ?? certs.mode;
+
     configSec.body.append(
       rowLine({
-        name: CERT_MODE_OPTIONS.find(([v]) => v === certs.mode)?.[1] ?? certs.mode,
-        sub: `${certs.domains.length ? certs.domains.join(", ") : "no domains set"} · ${certs.directory}`,
+        name: certModeTitle,
+        sub: `${certs.domains.length ? certs.domains.join(", ") : "wildcard & reverse-proxy routes"} · ${certs.directory}`,
         tags: [badge(`${certificates.length} installed`, certificates.length ? "ok" : "muted")],
         actions: [btn("Edit", () => openCertWizard(), "ghost", true)],
       }),
@@ -2523,8 +2802,16 @@ export function createNetworkPage(): PageHandle {
       listSec.body.append(emptyNote("No certificates installed yet."));
     } else {
       for (const cert of certificates) {
+        const routes = cert.used_by_routes ?? [];
+        const inUse = cert.active || routes.length > 0;
+        const activeLabel =
+          routes.length > 0
+            ? `active · ${routes.length} route${routes.length === 1 ? "" : "s"}`
+            : cert.active
+              ? "active"
+              : "unused";
         const tags: (Node | string)[] = [
-          cert.active ? badge("active", "ok") : badge("inactive", "muted"),
+          badge(activeLabel, inUse ? "ok" : "muted"),
         ];
         if (cert.key_matches === false) {
           tags.push(badge("key mismatch", "err"));
@@ -2535,10 +2822,12 @@ export function createNetworkPage(): PageHandle {
             text: cert.days_remaining === null ? "expiry unknown" : `${cert.days_remaining}d left`,
           }),
         );
+        const sanSummary = cert.sans.join(", ") || cert.subject || "No SANs listed";
+        const routeSummary = routes.length > 0 ? ` · used by ${routes.slice(0, 3).join(", ")}${routes.length > 3 ? ` +${routes.length - 3}` : ""}` : "";
         listSec.body.append(
           rowLine({
             name: cert.name,
-            sub: cert.sans.join(", ") || cert.subject || "No SANs listed",
+            sub: `${sanSummary}${routeSummary}`,
             tags,
             actions: [
               btn("Renew", () => openAcmeModal(cert.name), "ghost", true),

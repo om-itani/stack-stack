@@ -60,7 +60,8 @@ pub struct SelfSignedRequest {
 }
 
 pub async fn state(State(state): State<AppState>) -> Result<Json<NetworkState>, ApiError> {
-    Ok(Json(collect(state.network.clone()).await?))
+    let proxy_path = std::path::PathBuf::from(&state.config.proxy_path);
+    Ok(Json(collect(state.network.clone(), proxy_path).await?))
 }
 
 /// Persist the document. Rejects an invalid configuration before it can be
@@ -80,10 +81,12 @@ pub async fn update_config(
     // unrelated network change cannot revert a blocklist edit made in between.
     preserve_blocklists(&ctx, &mut config).await;
     persist(&ctx, &config).await?;
-    Ok(Json(collect(ctx).await?).into_response())
+    let proxy_path = std::path::PathBuf::from(&state.config.proxy_path);
+    Ok(Json(collect(ctx, proxy_path).await?).into_response())
 }
 
-/// Copy the stored `dns.blocklists` / `dns.allowlist` onto an incoming document.
+/// Copy the stored `dns.blocklists`, `dns.allowlist` and `dns.blocked_domains`
+/// onto an incoming document.
 async fn preserve_blocklists(ctx: &NetworkContext, config: &mut NetworkConfig) {
     let path = ctx.config_path.clone();
     let Ok(stored) = tokio::task::spawn_blocking(move || store::load(&path).0).await else {
@@ -91,6 +94,7 @@ async fn preserve_blocklists(ctx: &NetworkContext, config: &mut NetworkConfig) {
     };
     config.dns.blocklists = stored.dns.blocklists;
     config.dns.allowlist = stored.dns.allowlist;
+    config.dns.blocked_domains = stored.dns.blocked_domains;
 }
 
 /// Render every subsystem's config without touching the system.
@@ -136,9 +140,12 @@ pub async fn certificate_list(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<CertInfo>>, ApiError> {
     let ctx = state.network.clone();
+    let proxy_path = std::path::PathBuf::from(&state.config.proxy_path);
     let certificates = tokio::task::spawn_blocking(move || {
         let (config, _) = store::load(&ctx.config_path);
-        certs::list(&config, ctx.runner.as_ref())
+        let mut list = certs::list(&config, ctx.runner.as_ref());
+        annotate_cert_usage(&mut list, &proxy_path);
+        list
     })
     .await
     .map_err(|err| ApiError::internal(format!("certificate task failed: {err}")))?;
@@ -228,6 +235,7 @@ pub struct BlocklistRow {
 pub struct BlocklistState {
     pub sources: Vec<BlocklistRow>,
     pub allowlist: Vec<String>,
+    pub blocked_domains: Vec<String>,
     pub total: usize,
     pub updated_at: Option<u64>,
     /// Path of the generated unbound include.
@@ -251,6 +259,11 @@ pub struct SourcesRequest {
 #[derive(Deserialize)]
 pub struct AllowlistRequest {
     pub allowlist: Vec<String>,
+}
+
+#[derive(Deserialize)]
+pub struct BlockedDomainsRequest {
+    pub domains: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -292,6 +305,7 @@ fn blocklist_state(config: &NetworkConfig, config_path: &std::path::Path) -> Blo
     BlocklistState {
         sources,
         allowlist: config.dns.allowlist.clone(),
+        blocked_domains: config.dns.blocked_domains.clone(),
         total: stats.total,
         updated_at: stats.updated_at,
         compiled_file: blocklists::compiled_path(config_path)
@@ -385,6 +399,46 @@ pub async fn blocklists_allowlist(
     .await
     .map_err(|err| ApiError::internal(format!("blocklist task failed: {err}")))??;
     Ok(Json(result))
+}
+
+/// Replace custom blocked domains (`always_nxdomain` in Unbound) and reload DNS
+/// when Unbound is active on Unix.
+pub async fn blocklists_blocked(
+    State(state): State<AppState>,
+    Json(request): Json<BlockedDomainsRequest>,
+) -> Result<Json<BlocklistState>, ApiError> {
+    if request.domains.len() > 4096 {
+        return Err(ApiError::bad_request("at most 4096 custom blocked domains"));
+    }
+    let mut cleaned = Vec::with_capacity(request.domains.len());
+    for entry in request.domains {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let domain = blocklists::normalize_domain(entry).ok_or_else(|| {
+            ApiError::bad_request(format!("{entry:?} is not a valid domain name"))
+        })?;
+        cleaned.push(domain);
+    }
+    cleaned.sort();
+    cleaned.dedup();
+
+    let path = state.network.config_path.clone();
+    let (blocklist, config) = tokio::task::spawn_blocking(move || {
+        let (mut config, _) = store::load(&path);
+        config.dns.blocked_domains = cleaned;
+        store::save(&path, &config)?;
+        Ok::<_, ApiError>((blocklist_state(&config, &path), config))
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("blocklist task failed: {err}")))??;
+
+    if cfg!(unix) && config.dns.enabled {
+        let _ = state.network.apply.apply_dns(&config).await;
+    }
+
+    Ok(Json(blocklist))
 }
 
 /// Fetch every enabled list, compile, write the include, reload unbound.
@@ -520,7 +574,23 @@ async fn persist(ctx: &NetworkContext, config: &NetworkConfig) -> Result<(), Api
         .map_err(|err| ApiError::internal(format!("config save task failed: {err}")))?
 }
 
-async fn collect(ctx: NetworkContext) -> Result<NetworkState, ApiError> {
+fn annotate_cert_usage(certificates: &mut [CertInfo], proxy_path: &std::path::Path) {
+    let (proxy_cfg, _) = crate::proxy::load(proxy_path);
+    for cert in certificates.iter_mut() {
+        cert.used_by_routes = proxy_cfg
+            .routes
+            .iter()
+            .filter(|r| {
+                r.enabled
+                    && r.tls == crate::proxy::ProxyTls::Cert
+                    && r.tls_cert.as_deref().map(str::trim) == Some(cert.name.as_str())
+            })
+            .map(|r| r.hostname.clone())
+            .collect();
+    }
+}
+
+async fn collect(ctx: NetworkContext, proxy_path: std::path::PathBuf) -> Result<NetworkState, ApiError> {
     // Take the pending firewall window before moving the context into the task.
     let pending = ctx.apply.pending().await;
 
@@ -529,7 +599,8 @@ async fn collect(ctx: NetworkContext) -> Result<NetworkState, ApiError> {
         let problems = config.validate();
         let interfaces = interfaces::discover(ctx.runner.as_ref());
         let status = status::probe(&config, ctx.runner.as_ref());
-        let certificates = certs::list(&config, ctx.runner.as_ref());
+        let mut certificates = certs::list(&config, ctx.runner.as_ref());
+        annotate_cert_usage(&mut certificates, &proxy_path);
         NetworkState {
             config,
             problems,

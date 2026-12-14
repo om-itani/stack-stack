@@ -552,6 +552,26 @@ fn apply_sync(context: &WgContext, config: &WgConfig) -> Vec<StepResult> {
     steps
 }
 
+/// Tear down the running interface, remove its generated `.conf`, clear the
+/// stored server key, and reset `wireguard.json` back to defaults.
+pub fn reset_sync(context: &WgContext) -> Result<(), ApiError> {
+    let (current, _) = load(&context.config_path);
+    if !current.interface.trim().is_empty() {
+        let _ = context.runner.run_timeout(
+            "wg-quick",
+            &["down".to_string(), current.interface.clone()],
+            Duration::from_secs(30),
+        );
+        let conf = context.conf_path(&current.interface);
+        if conf.exists() {
+            let _ = std::fs::remove_file(&conf);
+        }
+    }
+    save(&context.config_path, &WgConfig::default())?;
+    save_secrets(&context.secrets_path, &WgSecrets::default())?;
+    Ok(())
+}
+
 #[cfg(unix)]
 fn restrict_600(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
@@ -768,5 +788,29 @@ mod tests {
         let runner = FakeRunner::new().respond("qrencode", Some(0), "█▀▀", "");
         let qr = qr_text(&runner, "data").expect("qr");
         assert!(qr.contains("█"));
+    }
+
+    #[test]
+    fn reset_clears_config_secrets_and_conf_file() {
+        let dir = std::env::temp_dir().join(format!("ss-wg-reset-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let conf_dir = dir.join("wireguard");
+        std::fs::create_dir_all(&conf_dir).expect("mkdir");
+        let cfg_path = dir.join("wg.json");
+        let sec_path = dir.join("wg.secrets.json");
+        save(&cfg_path, &config()).expect("save cfg");
+        save_secrets(&sec_path, &WgSecrets { private_key: PRIVATE.to_string() }).expect("save sec");
+        std::fs::write(conf_dir.join("wg0.conf"), "dummy").expect("write conf");
+
+        let runner = Arc::new(FakeRunner::new().respond("wg-quick", Some(0), "", ""));
+        let context = WgContext::new(cfg_path.clone(), sec_path.clone(), runner.clone() as Arc<dyn Runner>)
+            .with_conf_dir(conf_dir.clone());
+        reset_sync(&context).expect("reset");
+
+        assert!(runner.ran_with("wg-quick", &["down", "wg0"]));
+        assert!(!conf_dir.join("wg0.conf").exists());
+        assert!(!load(&cfg_path).0.enabled);
+        assert!(load(&cfg_path).0.peers.is_empty());
+        assert!(load_secrets(&sec_path).private_key.is_empty());
     }
 }

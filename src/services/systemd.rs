@@ -21,6 +21,8 @@ pub struct ServiceUnit {
     pub active_state: String,
     pub sub_state: String,
     pub enabled: String,
+    #[serde(default)]
+    pub memory_bytes: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -132,10 +134,63 @@ pub fn list_services(runner: &dyn Runner) -> Result<Vec<ServiceUnit>, ApiError> 
             active_state,
             sub_state,
             enabled: "unknown".to_string(),
+            memory_bytes: None,
         });
     }
 
+    attach_memory_usage(runner, &mut units);
+
     Ok(units)
+}
+
+/// Populate per-service RAM usage in one batched `systemctl show` call.
+fn attach_memory_usage(runner: &dyn Runner, units: &mut [ServiceUnit]) {
+    let active_names: Vec<String> = units
+        .iter()
+        .filter(|u| u.active_state == "active")
+        .map(|u| u.name.clone())
+        .collect();
+    if active_names.is_empty() {
+        return;
+    }
+
+    let mut args = vec![
+        "show".to_string(),
+        "--property=Id,MemoryCurrent".to_string(),
+    ];
+    args.extend(active_names);
+    let Ok(output) = runner.run("systemctl", &args) else {
+        return;
+    };
+    if !output.success() {
+        return;
+    }
+
+    let mut mem_by_unit = std::collections::HashMap::new();
+    for block in output.stdout.split("\n\n") {
+        let mut id = None;
+        let mut mem = None;
+        for line in block.lines() {
+            if let Some(val) = line.strip_prefix("Id=") {
+                id = Some(val.trim().to_string());
+            } else if let Some(val) = line.strip_prefix("MemoryCurrent=") {
+                if let Ok(parsed) = val.trim().parse::<u64>()
+                    && parsed < u64::MAX
+                {
+                    mem = Some(parsed);
+                }
+            }
+        }
+        if let (Some(unit_id), Some(bytes)) = (id, mem) {
+            mem_by_unit.insert(unit_id, bytes);
+        }
+    }
+
+    for unit in units.iter_mut() {
+        if let Some(bytes) = mem_by_unit.get(&unit.name) {
+            unit.memory_bytes = Some(*bytes);
+        }
+    }
 }
 
 /// Perform an action (`start`, `stop`, `restart`, `enable`, `disable`) on a service unit.
@@ -264,5 +319,30 @@ mod tests {
 
         let res = service_action(&runner, "docker", "restart").unwrap();
         assert!(res.contains("restart"));
+    }
+
+    #[test]
+    fn list_services_reads_memory_current() {
+        let runner = FakeRunner::new()
+            .respond("systemctl", Some(0), "systemd 252\n", "")
+            .respond_when(
+                "systemctl",
+                "list-units",
+                Some(0),
+                "cron.service loaded active running Regular background processing\ndocker.service loaded inactive dead Docker Engine\n",
+                "",
+            )
+            .respond_when(
+                "systemctl",
+                "show",
+                Some(0),
+                "Id=cron.service\nMemoryCurrent=4194304\n",
+                "",
+            );
+
+        let units = list_services(&runner).unwrap();
+        assert_eq!(units.len(), 2);
+        assert_eq!(units[0].memory_bytes, Some(4_194_304));
+        assert_eq!(units[1].memory_bytes, None);
     }
 }

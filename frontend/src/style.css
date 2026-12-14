@@ -494,16 +494,21 @@ select option:checked {
 }
 
 /*
- * Tabs are a single line of underlined words, not a row of buttons. Buttons in
- * a tab bar compete with the real actions in the header; an underline says
- * "this is navigation" and leaves the buttons to say "this does something".
+ * Segmented tab strip: crisp pills inside a subtle track rather than an
+ * underlined button row with inherited border-radius quirks.
  */
 .tabbar {
-  display: flex;
-  gap: 0.1rem;
+  display: inline-flex;
+  align-self: flex-start;
+  max-width: 100%;
+  flex-wrap: nowrap;
+  gap: 0.2rem;
   overflow-x: auto;
   scrollbar-width: none;
-  border-bottom: 1px solid var(--line);
+  padding: 0.22rem;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--line);
+  background: var(--surface);
 }
 
 .tabbar::-webkit-scrollbar {
@@ -512,9 +517,10 @@ select option:checked {
 
 .tab {
   position: relative;
-  padding: 0.45rem 0.7rem;
-  border: 0;
-  border-bottom: 2px solid transparent;
+  flex-shrink: 0;
+  padding: 0.34rem 0.78rem;
+  border: 1px solid transparent;
+  border-radius: calc(var(--radius-control) - 2px);
   background: transparent;
   font-size: 12px;
   font-weight: 500;
@@ -524,32 +530,27 @@ select option:checked {
 
 .tab:hover:not(:disabled) {
   color: var(--text-dim);
-  background: transparent;
+  background: var(--surface-2);
 }
 
 .tab[aria-selected="true"] {
+  background: var(--surface-3);
+  border-color: var(--line);
   color: var(--text);
-  border-bottom-color: var(--line-strong);
+  font-weight: 600;
 }
 
 /*
- * Two-level navigation for pages with too many tabs to scan in one line.
- *
- * The network page had ten flat tabs — interfaces, firewall, dhcp, dns, sqm,
- * tunnel, certs, proxy, preview, status — with no indication of which belonged
- * together or what any of them did. Reading it meant trying each one.
- *
- * Now the first row is the *group* (a noun: Routing, Firewall & DNS), and the
- * second row only appears when a group has more than one tab. A group with one
- * tab renders no second row at all, so the page never shows a bar with a single
- * lonely item in it.
+ * Two-level navigation for pages with many views.
  */
 .tabgroup {
   display: flex;
-  gap: 0.15rem;
+  flex-wrap: nowrap;
+  gap: 0.2rem;
   overflow-x: auto;
   scrollbar-width: none;
-  padding-bottom: 0.5rem;
+  padding: 0.25rem 0 0.35rem;
+  border-bottom: 1px solid var(--line);
 }
 
 .tabgroup::-webkit-scrollbar {
@@ -1368,6 +1369,32 @@ select option:checked {
   background-size: 200% 100%;
   animation: shimmer 1.6s linear infinite;
   border-radius: var(--radius-control);
+}
+
+@media (max-width: 767px) {
+  .page-head-actions {
+    margin-left: 0;
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .collapsible-head {
+    padding: 0.65rem 0.75rem;
+  }
+
+  .collapsible-body {
+    padding: 0.65rem 0.75rem;
+  }
+
+  .row-line {
+    padding: 0.55rem 0;
+    gap: 0.5rem;
+  }
+
+  .dtable th,
+  .dtable td {
+    padding: 0.45rem 0.55rem;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

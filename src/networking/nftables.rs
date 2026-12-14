@@ -13,7 +13,7 @@
 use std::fmt::Write;
 
 use crate::networking::ipmath::Ipv4Net;
-use crate::networking::model::{FirewallRule, NetworkConfig};
+use crate::networking::model::{FirewallPolicy, FirewallRule, NetworkConfig};
 
 /// Name of the single generated table; `nft -f` replaces its contents wholesale.
 pub const TABLE: &str = "stackstack";
@@ -74,6 +74,15 @@ fn render_input(
 
     if firewall.allow_established {
         let _ = writeln!(out, "    ct state established,related accept");
+
+    for policy in config
+        .firewall
+        .policies
+        .iter()
+        .filter(|p| p.enabled && p.direction == "forward")
+    {
+        let _ = writeln!(out, "    {}", render_policy(policy));
+    }
         let _ = writeln!(out, "    ct state invalid drop");
     }
     if firewall.allow_icmp {
@@ -158,6 +167,13 @@ fn render_input(
     for rule in firewall.rules.iter().filter(|rule| rule.enabled) {
         let _ = writeln!(out, "    {}", render_rule(rule, lan_set));
     }
+    for policy in firewall
+        .policies
+        .iter()
+        .filter(|p| p.enabled && p.direction == "input")
+    {
+        let _ = writeln!(out, "    {}", render_policy(policy));
+    }
 
     let _ = writeln!(out, "  }}");
 }
@@ -174,6 +190,15 @@ fn render_forward(
         "    type filter hook forward priority filter; policy drop;"
     );
     let _ = writeln!(out, "    ct state established,related accept");
+
+    for policy in config
+        .firewall
+        .policies
+        .iter()
+        .filter(|p| p.enabled && p.direction == "forward")
+    {
+        let _ = writeln!(out, "    {}", render_policy(policy));
+    }
 
     // LAN -> anywhere. Expressed with the address set when one exists so the
     // rule does not depend on interface naming.
@@ -308,6 +333,39 @@ fn render_rule(rule: &FirewallRule, lan_set: Option<&str>) -> String {
     parts.push(rule.action.as_verdict().to_string());
     let mut rendered = parts.join(" ");
     if let Some(comment) = sanitize_comment(&rule.comment) {
+        let _ = write!(rendered, " comment \"{comment}\"");
+    }
+    rendered
+}
+
+fn render_policy(policy: &FirewallPolicy) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(iif) = policy.source_interface.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!("iifname \"{iif}\""));
+    }
+    if policy.direction == "forward"
+        && let Some(oif) = policy.dest_interface.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    {
+        parts.push(format!("oifname \"{oif}\""));
+    }
+    if let Some(src) = policy.source.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        && let Ok(net) = Ipv4Net::parse(src)
+    {
+        parts.push(format!("ip saddr {}", net.network_cidr()));
+    }
+    if let Some(dst) = policy.destination.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        && let Ok(net) = Ipv4Net::parse(dst)
+    {
+        parts.push(format!("ip daddr {}", net.network_cidr()));
+    }
+    parts.push(policy.action.as_verdict().to_string());
+    let mut rendered = parts.join(" ");
+    let note = if !policy.comment.trim().is_empty() {
+        policy.comment.as_str()
+    } else {
+        policy.name.as_str()
+    };
+    if let Some(comment) = sanitize_comment(note) {
         let _ = write!(rendered, " comment \"{comment}\"");
     }
     rendered

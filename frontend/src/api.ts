@@ -285,12 +285,26 @@ export interface FirewallRule {
   enabled: boolean;
 }
 
+export interface FirewallPolicy {
+  id: string;
+  name: string;
+  direction: "input" | "forward";
+  action: FirewallAction;
+  source_interface: string | null;
+  dest_interface: string | null;
+  source: string | null;
+  destination: string | null;
+  comment: string;
+  enabled: boolean;
+}
+
 export interface FirewallConfig {
   default_input: FirewallAction;
   allow_established: boolean;
   allow_icmp: boolean;
   lan_interface: string | null;
   management_ports: number[];
+  policies?: FirewallPolicy[];
   rules: FirewallRule[];
 }
 
@@ -450,6 +464,7 @@ export interface CertInfo {
   not_after: string | null;
   days_remaining: number | null;
   key_matches: boolean | null;
+  used_by_routes?: string[];
 }
 
 export interface PendingInfo {
@@ -657,6 +672,7 @@ export const wireguardApi = {
   addPeer: (peer: WgPeer) => jsonRequest<WgState>("/api/wireguard/peers", "POST", peer),
   removePeer: (name: string) =>
     request<WgState>(`/api/wireguard/peers/${encodeURIComponent(name)}`, { method: "DELETE" }),
+  resetConfig: () => request<WgState>("/api/wireguard/config", { method: "DELETE" }),
 };
 
 // ---------------------------------------------------------------------------
@@ -1929,6 +1945,7 @@ export interface BlocklistRow {
 export interface BlocklistState {
   sources: BlocklistRow[];
   allowlist: string[];
+  blocked_domains?: string[];
   total: number;
   updated_at: number | null;
   compiled_file: string;
@@ -1954,6 +1971,8 @@ export const blocklistsApi = {
   ) => jsonRequest<BlocklistState>("/api/network/blocklists/sources", "POST", { sources }),
   saveAllowlist: (allowlist: string[]) =>
     jsonRequest<BlocklistState>("/api/network/blocklists/allowlist", "POST", { allowlist }),
+  saveBlockedDomains: (domains: string[]) =>
+    jsonRequest<BlocklistState>("/api/network/blocklists/blocked", "POST", { domains }),
   update: () =>
     request<BlocklistUpdateResult>("/api/network/blocklists/update", { method: "POST" }),
   lookup: (domain: string) =>
@@ -2318,6 +2337,7 @@ export interface ServiceUnit {
   active_state: string;
   sub_state: string;
   enabled: string;
+  memory_bytes?: number | null;
 }
 
 export interface CreateServiceRequest {

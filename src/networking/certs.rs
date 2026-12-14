@@ -38,6 +38,9 @@ pub struct CertInfo {
     pub days_remaining: Option<i64>,
     /// `None` when `openssl` is not available to compare public keys.
     pub key_matches: Option<bool>,
+    /// Enabled reverse-proxy hostnames actively using this certificate.
+    #[serde(default)]
+    pub used_by_routes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -103,6 +106,7 @@ fn inspect(cert_path: &Path, config: &NetworkConfig, runner: &dyn Runner) -> Cer
         not_after: None,
         days_remaining: None,
         key_matches: None,
+        used_by_routes: Vec::new(),
     };
 
     if let Ok(output) = runner.call(

@@ -13,6 +13,7 @@ import { showToast } from "../toast";
 import {
   badge,
   btn,
+  bytes,
   dataTable,
   el,
   emptyNote,
@@ -28,7 +29,8 @@ export interface PageHandle {
   onShow?: () => void;
 }
 
-type FilterKind = "all" | "active" | "inactive" | "failed";
+type FilterKind = "all" | "active" | "inactive" | "failed" | "memory";
+type SortKind = "name" | "memory_desc" | "state";
 
 const RESTART_OPTIONS: [string, string][] = [
   ["always", "always (restart automatically on exit or crash)"],
@@ -43,13 +45,14 @@ export function createServicesPage(): PageHandle {
   const head = pageHead("Services", "");
   const status = head.sub;
 
-  const reloadBtn = btn("refresh", () => void load(), "ghost");
-  const createBtn = btn("+ create service", () => openCreateWizard(), "primary");
+  const reloadBtn = btn("Refresh", () => void load(), "ghost");
+  const createBtn = btn("+ Create service", () => openCreateWizard(), "primary");
   head.actions.append(reloadBtn, createBtn);
 
   // --- filters -----------------------------------------------------------
   let searchQuery = "";
   let activeFilter: FilterKind = "all";
+  let sortBy: SortKind = "name";
 
   const searchBox = textInput(
     "",
@@ -57,13 +60,27 @@ export function createServicesPage(): PageHandle {
       searchQuery = val.toLowerCase().trim();
       renderServices();
     },
-    { placeholder: "Filter service name or description…", class: "w-64" },
+    { placeholder: "Filter service name or description…", class: "w-full sm:w-64" },
   );
 
-  const filterButtonsContainer = el("div", { class: "flex items-center gap-1.5" });
+  const sortSelect = select(
+    sortBy,
+    [
+      ["name", "Name (A–Z)"],
+      ["memory_desc", "Memory (high → low)"],
+      ["state", "State (active first)"],
+    ],
+    (val) => {
+      sortBy = val as SortKind;
+      renderServices();
+    },
+  );
+
+  const filterButtonsContainer = el("div", { class: "flex flex-wrap items-center gap-1.5" });
   const filterTabs: Array<{ id: FilterKind; label: string }> = [
     { id: "all", label: "All" },
     { id: "active", label: "Active" },
+    { id: "memory", label: "Memory usage" },
     { id: "inactive", label: "Inactive" },
     { id: "failed", label: "Failed" },
   ];
@@ -74,11 +91,9 @@ export function createServicesPage(): PageHandle {
       if (!button) {
         return;
       }
-      // The selected filter is a quiet, filled neutral — never the primary
-      // action, which is reserved for "create service".
       button.className =
         activeFilter === tab.id
-          ? "btn btn-sm border-white/20 bg-white/10 text-neutral-100"
+          ? "btn btn-sm border-[var(--line-strong)] bg-[var(--surface-3)] text-neutral-100"
           : "btn btn-ghost btn-sm";
     });
   };
@@ -86,6 +101,10 @@ export function createServicesPage(): PageHandle {
   filterTabs.forEach((tab) => {
     const button = btn(tab.label, () => {
       activeFilter = tab.id;
+      if (tab.id === "memory") {
+        sortBy = "memory_desc";
+        sortSelect.value = "memory_desc";
+      }
       updateFilterStyles();
       renderServices();
     }, "ghost", true);
@@ -94,13 +113,16 @@ export function createServicesPage(): PageHandle {
   });
   updateFilterStyles();
 
-  const filterRow = el("div", { class: "flex flex-wrap items-center gap-3 text-xs" }, [
+  const filterRow = el("div", { class: "flex flex-wrap items-end gap-3 text-xs" }, [
     field("Search", searchBox),
-    el("span", { class: "ml-2" }),
-    filterButtonsContainer,
+    field("Sort by", sortSelect),
+    el("div", { class: "flex flex-col gap-1" }, [
+      el("span", { class: "text-[11px] font-medium text-neutral-500", text: "Filter" }),
+      filterButtonsContainer,
+    ]),
   ]);
 
-  const tableContainer = el("section", { class: "panel flex flex-col p-4" });
+  const tableContainer = el("section", { class: "panel flex min-w-0 flex-col p-3 sm:p-4" });
   root.append(head.root, filterRow, tableContainer);
 
   let servicesList: ServiceUnit[] = [];
@@ -118,18 +140,32 @@ export function createServicesPage(): PageHandle {
   function renderServices(): void {
     tableContainer.replaceChildren();
 
-    const filtered = servicesList.filter((service) => {
-      const matchesSearch =
-        searchQuery === "" ||
-        service.name.toLowerCase().includes(searchQuery) ||
-        service.description.toLowerCase().includes(searchQuery);
+    const filtered = servicesList
+      .filter((service) => {
+        const matchesSearch =
+          searchQuery === "" ||
+          service.name.toLowerCase().includes(searchQuery) ||
+          service.description.toLowerCase().includes(searchQuery);
 
-      if (!matchesSearch) return false;
-      if (activeFilter === "active") return service.active_state === "active";
-      if (activeFilter === "inactive") return service.active_state === "inactive";
-      if (activeFilter === "failed") return service.active_state === "failed";
-      return true;
-    });
+        if (!matchesSearch) return false;
+        if (activeFilter === "active") return service.active_state === "active";
+        if (activeFilter === "inactive") return service.active_state === "inactive";
+        if (activeFilter === "failed") return service.active_state === "failed";
+        if (activeFilter === "memory") return (service.memory_bytes ?? 0) > 0;
+        return true;
+      })
+      .sort((a, b) => {
+        if (sortBy === "memory_desc") {
+          const diff = (b.memory_bytes ?? -1) - (a.memory_bytes ?? -1);
+          if (diff !== 0) return diff;
+        } else if (sortBy === "state") {
+          const rank = (s: ServiceUnit): number =>
+            s.active_state === "failed" ? 0 : s.active_state === "active" ? 1 : 2;
+          const diff = rank(a) - rank(b);
+          if (diff !== 0) return diff;
+        }
+        return a.name.localeCompare(b.name);
+      });
 
     if (filtered.length === 0) {
       tableContainer.append(
@@ -138,12 +174,14 @@ export function createServicesPage(): PageHandle {
       return;
     }
 
+    const tableWrap = el("div", { class: "min-w-0 overflow-x-auto" });
     const table = dataTable();
     const thead = el("thead");
     thead.append(
       el("tr", {}, [
         el("th", { text: "Unit" }),
-        el("th", { text: "Description" }),
+        el("th", { class: "hidden md:table-cell", text: "Description" }),
+        el("th", { text: "Memory" }),
         el("th", { text: "State" }),
         el("th", { class: "text-right", text: "Actions" }),
       ]),
@@ -151,32 +189,39 @@ export function createServicesPage(): PageHandle {
 
     const tbody = document.createElement("tbody");
     for (const unit of filtered) {
-      const nameCell = el("td", { class: "font-mono text-neutral-200", text: unit.name });
+      const nameCell = el("td", { class: "font-mono text-neutral-200 max-w-[14rem] truncate", text: unit.name });
+      nameCell.title = unit.description ? `${unit.name} — ${unit.description}` : unit.name;
 
-      const descCell = el("td", { class: "max-w-xs truncate text-neutral-300", text: unit.description || "—" });
+      const descCell = el("td", { class: "hidden md:table-cell max-w-[16rem] truncate text-neutral-300", text: unit.description || "—" });
       descCell.title = unit.description;
 
-      const stateCell = el("td", {}, [
+      const memBytes = unit.memory_bytes;
+      const memCell = el("td", {
+        class: "tabular whitespace-nowrap text-neutral-300",
+        text: memBytes && memBytes > 0 ? bytes(memBytes) : "—",
+      });
+
+      const stateCell = el("td", { class: "whitespace-nowrap" }, [
         badge(
           `${unit.active_state} (${unit.sub_state})`,
           unit.active_state === "active" ? "ok" : unit.active_state === "failed" ? "err" : "muted",
         ),
       ]);
 
-      const actionsCell = el("td", { class: "text-right" });
+      const actionsCell = el("td", { class: "text-right whitespace-nowrap" });
       const group = el("div", { class: "inline-flex items-center gap-1" });
 
       if (unit.active_state === "active") {
         group.append(
-          btn("restart", () => void act(unit, "restart"), "ghost", true),
-          btn("stop", () => void act(unit, "stop"), "ghost", true),
+          btn("Restart", () => void act(unit, "restart"), "ghost", true),
+          btn("Stop", () => void act(unit, "stop"), "ghost", true),
         );
       } else {
-        group.append(btn("start", () => void act(unit, "start"), "ghost", true));
+        group.append(btn("Start", () => void act(unit, "start"), "ghost", true));
       }
 
       group.append(
-        btn("journal logs", () => {
+        btn("Logs", () => {
           window.dispatchEvent(
             new CustomEvent("stack-stack:logs-unit", {
               detail: { unit: unit.name },
@@ -187,11 +232,12 @@ export function createServicesPage(): PageHandle {
       );
 
       actionsCell.append(group);
-      tbody.append(el("tr", {}, [nameCell, descCell, stateCell, actionsCell]));
+      tbody.append(el("tr", {}, [nameCell, descCell, memCell, stateCell, actionsCell]));
     }
 
     table.append(thead, tbody);
-    tableContainer.append(table);
+    tableWrap.append(table);
+    tableContainer.append(tableWrap);
   }
 
   async function act(unit: ServiceUnit, action: "start" | "stop" | "restart"): Promise<void> {
@@ -276,7 +322,9 @@ export function createServicesPage(): PageHandle {
     try {
       servicesList = await servicesApi.list();
       renderServices();
-      setStatus(`${servicesList.length} service${servicesList.length === 1 ? "" : "s"}`);
+      const totalMem = servicesList.reduce((sum, u) => sum + (u.memory_bytes ?? 0), 0);
+      const memNote = totalMem > 0 ? ` · ${bytes(totalMem)} RAM` : "";
+      setStatus(`${servicesList.length} service${servicesList.length === 1 ? "" : "s"}${memNote}`);
     } catch (err) {
       setStatus("Error loading services", "error");
       tableContainer.replaceChildren(emptyNote(errorText(err)));
