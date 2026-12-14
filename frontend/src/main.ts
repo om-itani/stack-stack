@@ -269,7 +269,7 @@ function startShell(): void {
   </aside>
   <div class="flex min-w-0 flex-1 flex-col">
     <header class="z-20 flex h-[42px] items-center gap-2 border-b border-neutral-800 bg-neutral-900 px-2.5 sm:px-4">
-      <div class="flex min-w-0 items-center gap-2">
+      <div class="flex min-w-0 flex-1 items-center gap-2">
         <button data-ref="mobile-menu" type="button" class="side-toggle md:hidden" title="Open menu" aria-label="Open menu">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="size-4"><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="18" y2="18"/></svg>
         </button>
@@ -278,9 +278,7 @@ function startShell(): void {
           <span data-ref="dot" class="lamp"></span>
           <span data-ref="link" class="text-[11px] font-medium text-neutral-400">connecting</span>
         </span>
-      </div>
-      <div class="flex min-w-0 flex-1 justify-center px-1">
-        <span data-ref="uptime" class="tabular hidden truncate text-[11px] text-neutral-400 sm:inline">up —</span>
+        <span data-ref="uptime" class="tabular hidden shrink-0 text-[11px] text-neutral-400 sm:inline">up —</span>
       </div>
       <span data-ref="actions" class="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
         <span data-ref="clock" class="tabular hidden text-[11px] text-neutral-500 lg:inline"></span>

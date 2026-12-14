@@ -524,6 +524,9 @@ fn apply_sync(context: &WgContext, config: &WgConfig) -> Vec<StepResult> {
     steps.push(step("config", write));
 
     let quick = (|| -> Result<String, String> {
+        if !config.enabled && !conf.exists() {
+            return Ok(format!("{} is already down (no config file)", config.interface));
+        }
         let action = if config.enabled { "up" } else { "down" };
         let output = context
             .runner
@@ -533,12 +536,14 @@ fn apply_sync(context: &WgContext, config: &WgConfig) -> Vec<StepResult> {
                 Duration::from_secs(60),
             )
             .map_err(|err| format!("wg-quick is not available: {err}"))?;
-        let already = output.combined().contains("already exists")
-            || output.combined().contains("is not present");
+        let combined = output.combined();
+        let already = combined.contains("already exists")
+            || combined.contains("is not present")
+            || combined.contains("does not exist");
         if !output.success() && !already {
             return Err(format!(
                 "wg-quick {action}: {}",
-                trimmed(&output.combined())
+                trimmed(&combined)
             ));
         }
         if config.enabled {

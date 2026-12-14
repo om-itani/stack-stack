@@ -1039,7 +1039,7 @@ pub fn restic_restore(
     Ok(format!("restored into {target}"))
 }
 
-/// Next run time (unix seconds) for a job at or after `from`.
+/// Next run time (unix seconds) for a job at or after `from` (interpreting `HH:MM` as UTC).
 pub fn next_run(schedule: &Schedule, from: u64) -> u64 {
     let day = 86_400;
     match schedule.cadence {
@@ -1065,6 +1065,63 @@ pub fn next_run(schedule: &Schedule, from: u64) -> u64 {
             candidate
         }
     }
+}
+
+/// Host local UTC offset in seconds (e.g. `+39600` for AEDT / UTC+11).
+#[cfg(unix)]
+pub fn local_tz_info() -> (i32, String) {
+    // SAFETY: `time` and `localtime_r` receive valid pointers; `tm` is zeroed
+    // before use and only read after a non-null return.
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&now, &mut tm).is_null() {
+            return (0, "UTC".to_string());
+        }
+        let offset_min = (tm.tm_gmtoff / 60) as i32;
+        let zone = if !tm.tm_zone.is_null() {
+            std::ffi::CStr::from_ptr(tm.tm_zone)
+                .to_string_lossy()
+                .trim()
+                .to_string()
+        } else {
+            String::new()
+        };
+        let label = if zone.is_empty() {
+            format_utc_offset(offset_min)
+        } else {
+            zone
+        };
+        (offset_min, label)
+    }
+}
+
+#[cfg(not(unix))]
+pub fn local_tz_info() -> (i32, String) {
+    (0, "UTC".to_string())
+}
+
+#[cfg(unix)]
+fn format_utc_offset(minutes: i32) -> String {
+    let sign = if minutes >= 0 { "+" } else { "-" };
+    let abs = minutes.abs();
+    format!("UTC{}{:02}:{:02}", sign, abs / 60, abs % 60)
+}
+
+/// Next run time (unix seconds) interpreting `HH:MM` against a fixed UTC offset in seconds.
+pub fn next_run_with_offset(schedule: &Schedule, from: u64, utc_offset_secs: i64) -> u64 {
+    if matches!(schedule.cadence, Cadence::Hourly) {
+        return next_run(schedule, from);
+    }
+    let shifted = (from as i64 + utc_offset_secs).max(0) as u64;
+    let next_local = next_run(schedule, shifted);
+    (next_local as i64 - utc_offset_secs).max(0) as u64
+}
+
+/// Next run time (unix seconds) interpreting `HH:MM` in the server host's local timezone.
+pub fn next_run_local(schedule: &Schedule, from: u64) -> u64 {
+    let (offset_min, _) = local_tz_info();
+    next_run_with_offset(schedule, from, offset_min as i64 * 60)
 }
 
 #[cfg(unix)]
@@ -1260,6 +1317,11 @@ mod tests {
         );
         assert!(weekly > from && weekly - from <= 7 * 86_400);
         assert_eq!(((weekly / 86_400 + 4) % 7) as u8, 1);
+
+        // 2026-01-01T15:00:00Z == 2026-01-02T02:00:00+11:00; 03:00+11:00 is 1h later (16:00Z).
+        let aest_from = 1_767_279_600;
+        let aest_daily = next_run_with_offset(&Schedule::default(), aest_from, 11 * 3600);
+        assert_eq!(aest_daily, aest_from + 3600);
     }
 
     #[test]

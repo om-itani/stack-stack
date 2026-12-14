@@ -1,10 +1,9 @@
 /**
- * Terminal / log viewer modal.
+ * Interactive xterm.js terminal and streaming log pop-out windows.
  *
- * One overlay is built lazily and reused; opening a second session disposes the
- * first. `exec` mode is bidirectional (keystrokes go back over JSON frames and
- * resize events are forwarded to the container's PTY); `logs` mode is a
- * read-only stream of text frames.
+ * Uses `windows.ts` so multiple Host shells, Container consoles, and Container
+ * log streams can stay open simultaneously in draggable, resizable, minimizable
+ * floating windows across any page navigation.
  */
 
 import { Terminal } from "@xterm/xterm";
@@ -12,199 +11,265 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 
 import { wsUrl } from "./api";
+import { openFloatingWindow } from "./windows";
 
-type Mode = "exec" | "logs";
+export type TerminalMode = "exec" | "logs";
+export type SessionState = "connecting" | "connected" | "closed" | "error";
 
 const THEME = {
-  background: "#0b0f14",
-  foreground: "#c9d1d9",
-  cursor: "#34d399",
-  selectionBackground: "#1e2733",
+  background: "#12151a",
+  foreground: "#eaecef",
+  cursor: "#5fb37a",
+  selectionBackground: "#292f37",
 };
 
-interface Shell {
-  overlay: HTMLElement;
-  title: HTMLElement;
-  subtitle: HTMLElement;
-  mount: HTMLElement;
-}
-
-interface Session {
+export interface TerminalSessionHandle {
+  fit(): void;
+  focus(): void;
+  clear(): void;
+  reconnect(): void;
+  setFontSize(size: number): void;
+  sendCommand(cmd: string): void;
   dispose(): void;
 }
 
-let shell: Shell | null = null;
-let current: Session | null = null;
-
-function buildShell(): Shell {
-  const overlay = document.createElement("div");
-  overlay.className = "fixed inset-0 z-50 items-center justify-center bg-black/75 backdrop-blur-sm p-4";
-  overlay.style.display = "none";
-
-  const panel = document.createElement("div");
-  panel.className = "panel modal-plate shadow-float flex h-[74vh] w-full max-w-4xl flex-col overflow-hidden border border-[var(--line-strong)] bg-[var(--surface)]";
-
-  const bar = document.createElement("div");
-  bar.className = "flex items-center gap-3 border-b border-[var(--line)] px-3.5 py-2";
-
-  const title = document.createElement("span");
-  title.className = "text-xs font-semibold text-emerald-400";
-  const subtitle = document.createElement("span");
-  subtitle.className = "truncate font-mono text-[11px] text-neutral-400";
-  const spacer = document.createElement("span");
-  spacer.className = "ml-auto";
-  const close = document.createElement("button");
-  close.type = "button";
-  close.textContent = "Close";
-  close.className = "btn btn-sm";
-  bar.append(title, subtitle, spacer, close);
-
-  const mount = document.createElement("div");
-  mount.className = "min-h-0 flex-1 overflow-hidden bg-[var(--bg)] p-1.5";
-
-  panel.append(bar, mount);
-  overlay.append(panel);
-  document.body.append(overlay);
-
-  close.addEventListener("click", closeModal);
-  overlay.addEventListener("mousedown", (event) => {
-    if (event.target === overlay) {
-      closeModal();
-    }
-  });
-
-  return { overlay, title, subtitle, mount };
+export interface MountTerminalOptions {
+  mode: TerminalMode;
+  path: string;
+  fontSize?: number;
+  onStatus?: (state: SessionState) => void;
 }
 
-function closeModal(): void {
-  current?.dispose();
-  current = null;
-  if (shell) {
-    shell.mount.replaceChildren();
-    shell.overlay.style.display = "none";
-  }
-}
-
-function open(mode: Mode, path: string, title: string, subtitle: string): void {
-  const view = (shell ??= buildShell());
-  current?.dispose();
-  current = null;
-
-  view.title.textContent = title;
-  view.subtitle.textContent = subtitle;
-  view.mount.replaceChildren();
-  view.overlay.style.display = "flex";
-
+export function mountTerminalSession(
+  mount: HTMLElement,
+  opts: MountTerminalOptions,
+): TerminalSessionHandle {
   const term = new Terminal({
     convertEol: true,
-    cursorBlink: mode === "exec",
-    fontSize: 12,
-    fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+    cursorBlink: opts.mode === "exec",
+    fontSize: opts.fontSize ?? 13,
+    fontFamily: "var(--mono-font), ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
     theme: THEME,
-    scrollback: 5000,
+    scrollback: 8000,
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
-  term.open(view.mount);
+  term.open(mount);
 
-  const socket = new WebSocket(wsUrl(path));
+  let socket: WebSocket | null = null;
+  let disposed = false;
 
   const send = (payload: unknown): void => {
-    if (socket.readyState === WebSocket.OPEN) {
+    if (socket && socket.readyState === WebSocket.OPEN) {
       socket.send(JSON.stringify(payload));
     }
   };
 
-  const resize = (): void => {
+  const doFit = (): void => {
+    if (disposed || mount.offsetParent === null) return;
     try {
       fit.fit();
     } catch {
-      // The panel can be display:none mid-close; fitting then is meaningless.
       return;
     }
-    if (mode === "exec") {
+    if (opts.mode === "exec") {
       send({ type: "resize", cols: term.cols, rows: term.rows });
     }
   };
 
-  // Layout must settle before the first fit, or xterm measures a zero box.
-  const raf = window.requestAnimationFrame(resize);
+  const connect = (): void => {
+    if (disposed) return;
+    socket?.close();
+    opts.onStatus?.("connecting");
+    const ws = new WebSocket(wsUrl(opts.path));
+    socket = ws;
 
-  socket.onopen = () => {
-    resize();
-  };
+    ws.onopen = () => {
+      if (disposed) return;
+      opts.onStatus?.("connected");
+      doFit();
+      if (opts.mode === "exec") term.focus();
+    };
 
-  socket.onmessage = (event: MessageEvent<string>) => {
-    if (typeof event.data !== "string") {
-      return;
-    }
-    if (mode === "logs") {
-      term.write(event.data);
-      return;
-    }
-    let parsed: unknown = null;
-    try {
-      parsed = JSON.parse(event.data);
-    } catch {
-      return;
-    }
-    if (typeof parsed !== "object" || parsed === null) {
-      return;
-    }
-    const frame = parsed as { type?: unknown; data?: unknown };
-    if (frame.type === "data" && typeof frame.data === "string") {
-      term.write(frame.data);
-    } else if (frame.type === "exit") {
-      term.write("\r\n\x1b[2m[session ended]\x1b[0m\r\n");
-    }
-  };
+    ws.onmessage = (event: MessageEvent<string>) => {
+      if (disposed || typeof event.data !== "string") return;
+      if (opts.mode === "logs") {
+        term.write(event.data);
+        return;
+      }
+      try {
+        const frame = JSON.parse(event.data) as { type?: unknown; data?: unknown };
+        if (frame.type === "data" && typeof frame.data === "string") {
+          term.write(frame.data);
+        } else if (frame.type === "exit") {
+          term.write("\r\n\x1b[2m[session ended]\x1b[0m\r\n");
+          opts.onStatus?.("closed");
+        }
+      } catch {
+        // ignore malformed frames
+      }
+    };
 
-  socket.onclose = () => {
-    term.write("\r\n\x1b[2m[disconnected]\x1b[0m\r\n");
-  };
+    ws.onclose = () => {
+      if (disposed) return;
+      term.write("\r\n\x1b[2m[disconnected]\x1b[0m\r\n");
+      opts.onStatus?.("closed");
+    };
 
-  socket.onerror = () => {
-    term.write("\r\n\x1b[31m[connection error]\x1b[0m\r\n");
+    ws.onerror = () => {
+      if (disposed) return;
+      term.write("\r\n\x1b[31m[connection error]\x1b[0m\r\n");
+      opts.onStatus?.("error");
+    };
   };
 
   const dataDisposable =
-    mode === "exec" ? term.onData((data) => send({ type: "data", data })) : null;
+    opts.mode === "exec" ? term.onData((data) => send({ type: "data", data })) : null;
 
-  window.addEventListener("resize", resize);
+  const ro = new ResizeObserver(() => doFit());
+  ro.observe(mount);
+  window.addEventListener("resize", doFit);
 
-  current = {
-    dispose() {
-      window.cancelAnimationFrame(raf);
-      window.removeEventListener("resize", resize);
+  connect();
+  window.requestAnimationFrame(doFit);
+
+  return {
+    fit: doFit,
+    focus: () => term.focus(),
+    clear: () => term.clear(),
+    reconnect: () => {
+      term.write("\r\n\x1b[2m[reconnecting…]\x1b[0m\r\n");
+      connect();
+    },
+    setFontSize: (size: number) => {
+      term.options.fontSize = Math.max(10, Math.min(20, size));
+      doFit();
+    },
+    sendCommand: (cmd: string) => {
+      if (opts.mode === "exec") {
+        send({ type: "data", data: cmd.endsWith("\n") ? cmd : `${cmd}\n` });
+        term.focus();
+      }
+    },
+    dispose: () => {
+      disposed = true;
+      ro.disconnect();
+      window.removeEventListener("resize", doFit);
       dataDisposable?.dispose();
-      socket.onclose = null;
-      socket.onerror = null;
-      socket.onmessage = null;
-      socket.close();
+      if (socket) {
+        socket.onclose = null;
+        socket.onerror = null;
+        socket.onmessage = null;
+        socket.close();
+      }
       term.dispose();
     },
   };
 }
 
+function openFloatingSession(
+  mode: TerminalMode,
+  path: string,
+  title: string,
+  subtitle: string,
+): void {
+  let session: TerminalSessionHandle | null = null;
+  let fontSize = 13;
+
+  const statusPill = document.createElement("span");
+  statusPill.className = "badge badge-warn";
+  statusPill.textContent = "connecting";
+
+  const clearBtn = document.createElement("button");
+  clearBtn.type = "button";
+  clearBtn.className = "btn btn-ghost btn-sm";
+  clearBtn.textContent = "Clear";
+  clearBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+  clearBtn.addEventListener("click", () => session?.clear());
+
+  const smallerBtn = document.createElement("button");
+  smallerBtn.type = "button";
+  smallerBtn.className = "btn btn-ghost btn-sm";
+  smallerBtn.textContent = "A-";
+  smallerBtn.title = "Smaller font";
+  smallerBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+  smallerBtn.addEventListener("click", () => {
+    fontSize = Math.max(10, fontSize - 1);
+    session?.setFontSize(fontSize);
+  });
+
+  const largerBtn = document.createElement("button");
+  largerBtn.type = "button";
+  largerBtn.className = "btn btn-ghost btn-sm";
+  largerBtn.textContent = "A+";
+  largerBtn.title = "Larger font";
+  largerBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+  largerBtn.addEventListener("click", () => {
+    fontSize = Math.min(20, fontSize + 1);
+    session?.setFontSize(fontSize);
+  });
+
+  const reconnectBtn = document.createElement("button");
+  reconnectBtn.type = "button";
+  reconnectBtn.className = "btn btn-ghost btn-sm";
+  reconnectBtn.textContent = "Reconnect";
+  reconnectBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+  reconnectBtn.addEventListener("click", () => session?.reconnect());
+
+  openFloatingWindow({
+    title,
+    subtitle,
+    width: 820,
+    height: 500,
+    headerActions: [statusPill, clearBtn, smallerBtn, largerBtn, reconnectBtn],
+    onResize: () => session?.fit(),
+    onClose: () => {
+      session?.dispose();
+      session = null;
+    },
+    build: (body) => {
+      const mount = document.createElement("div");
+      mount.className = "min-h-0 flex-1 overflow-hidden p-1.5";
+      body.append(mount);
+      session = mountTerminalSession(mount, {
+        mode,
+        path,
+        fontSize,
+        onStatus: (state) => {
+          statusPill.textContent = state;
+          statusPill.className =
+            state === "connected"
+              ? "badge badge-ok"
+              : state === "error"
+                ? "badge badge-err"
+                : state === "closed"
+                  ? "badge badge-muted"
+                  : "badge badge-warn";
+        },
+      });
+    },
+  });
+}
+
 export function openTerminal(containerId: string, containerName: string): void {
-  open(
+  openFloatingSession(
     "exec",
     `/api/containers/${encodeURIComponent(containerId)}/exec/ws`,
-    "terminal",
+    "Container shell",
     containerName,
   );
 }
 
 export function openLogs(containerId: string, containerName: string): void {
-  open(
+  openFloatingSession(
     "logs",
     `/api/containers/${encodeURIComponent(containerId)}/logs/ws?tail=500`,
-    "logs",
+    "Container logs",
     containerName,
   );
 }
 
-/** Open a bidirectional console at an arbitrary WebSocket path (guests). */
+/** Open a floating bidirectional console at an arbitrary WebSocket path (host shell / VM guests). */
 export function openConsole(path: string, title: string, subtitle: string): void {
-  open("exec", path, title, subtitle);
+  openFloatingSession("exec", path, title, subtitle);
 }

@@ -29,8 +29,7 @@ export interface PageHandle {
   onShow?: () => void;
 }
 
-type FilterKind = "all" | "active" | "inactive" | "failed" | "memory";
-type SortKind = "name" | "memory_desc" | "state";
+type SortKey = "name" | "description" | "memory" | "state";
 
 const RESTART_OPTIONS: [string, string][] = [
   ["always", "always (restart automatically on exit or crash)"],
@@ -49,10 +48,10 @@ export function createServicesPage(): PageHandle {
   const createBtn = btn("+ Create service", () => openCreateWizard(), "primary");
   head.actions.append(reloadBtn, createBtn);
 
-  // --- filters -----------------------------------------------------------
+  // --- search + column header sort ---------------------------------------
   let searchQuery = "";
-  let activeFilter: FilterKind = "all";
-  let sortBy: SortKind = "name";
+  let sortKey: SortKey = "name";
+  let sortAsc = true;
 
   const searchBox = textInput(
     "",
@@ -60,66 +59,11 @@ export function createServicesPage(): PageHandle {
       searchQuery = val.toLowerCase().trim();
       renderServices();
     },
-    { placeholder: "Filter service name or description…", class: "w-full sm:w-64" },
+    { placeholder: "Filter service name or description…", class: "w-full sm:w-72" },
   );
 
-  const sortSelect = select(
-    sortBy,
-    [
-      ["name", "Name (A–Z)"],
-      ["memory_desc", "Memory (high → low)"],
-      ["state", "State (active first)"],
-    ],
-    (val) => {
-      sortBy = val as SortKind;
-      renderServices();
-    },
-  );
-
-  const filterButtonsContainer = el("div", { class: "flex flex-wrap items-center gap-1.5" });
-  const filterTabs: Array<{ id: FilterKind; label: string }> = [
-    { id: "all", label: "All" },
-    { id: "active", label: "Active" },
-    { id: "memory", label: "Memory usage" },
-    { id: "inactive", label: "Inactive" },
-    { id: "failed", label: "Failed" },
-  ];
-  const filterTabBtns: HTMLButtonElement[] = [];
-  const updateFilterStyles = (): void => {
-    filterTabs.forEach((tab, i) => {
-      const button = filterTabBtns[i];
-      if (!button) {
-        return;
-      }
-      button.className =
-        activeFilter === tab.id
-          ? "btn btn-sm border-[var(--line-strong)] bg-[var(--surface-3)] text-neutral-100"
-          : "btn btn-ghost btn-sm";
-    });
-  };
-
-  filterTabs.forEach((tab) => {
-    const button = btn(tab.label, () => {
-      activeFilter = tab.id;
-      if (tab.id === "memory") {
-        sortBy = "memory_desc";
-        sortSelect.value = "memory_desc";
-      }
-      updateFilterStyles();
-      renderServices();
-    }, "ghost", true);
-    filterTabBtns.push(button);
-    filterButtonsContainer.append(button);
-  });
-  updateFilterStyles();
-
-  const filterRow = el("div", { class: "flex flex-wrap items-end gap-3 text-xs" }, [
+  const filterRow = el("div", { class: "flex flex-wrap items-center gap-3 text-xs" }, [
     field("Search", searchBox),
-    field("Sort by", sortSelect),
-    el("div", { class: "flex flex-col gap-1" }, [
-      el("span", { class: "text-[11px] font-medium text-neutral-500", text: "Filter" }),
-      filterButtonsContainer,
-    ]),
   ]);
 
   const tableContainer = el("section", { class: "panel flex min-w-0 flex-col p-3 sm:p-4" });
@@ -137,53 +81,75 @@ export function createServicesPage(): PageHandle {
           : "page-head-sub tabular truncate text-neutral-500";
   }
 
+  function toggleSort(key: SortKey): void {
+    if (sortKey === key) {
+      sortAsc = !sortAsc;
+    } else {
+      sortKey = key;
+      sortAsc = key === "memory" ? false : true;
+    }
+    renderServices();
+  }
+
   function renderServices(): void {
     tableContainer.replaceChildren();
 
     const filtered = servicesList
       .filter((service) => {
-        const matchesSearch =
-          searchQuery === "" ||
+        if (!searchQuery) return true;
+        return (
           service.name.toLowerCase().includes(searchQuery) ||
-          service.description.toLowerCase().includes(searchQuery);
-
-        if (!matchesSearch) return false;
-        if (activeFilter === "active") return service.active_state === "active";
-        if (activeFilter === "inactive") return service.active_state === "inactive";
-        if (activeFilter === "failed") return service.active_state === "failed";
-        if (activeFilter === "memory") return (service.memory_bytes ?? 0) > 0;
-        return true;
+          service.description.toLowerCase().includes(searchQuery) ||
+          service.active_state.toLowerCase().includes(searchQuery)
+        );
       })
       .sort((a, b) => {
-        if (sortBy === "memory_desc") {
-          const diff = (b.memory_bytes ?? -1) - (a.memory_bytes ?? -1);
-          if (diff !== 0) return diff;
-        } else if (sortBy === "state") {
-          const rank = (s: ServiceUnit): number =>
-            s.active_state === "failed" ? 0 : s.active_state === "active" ? 1 : 2;
-          const diff = rank(a) - rank(b);
-          if (diff !== 0) return diff;
+        let cmp = 0;
+        if (sortKey === "memory") {
+          cmp = (a.memory_bytes ?? -1) - (b.memory_bytes ?? -1);
+        } else if (sortKey === "description") {
+          cmp = a.description.localeCompare(b.description);
+        } else if (sortKey === "state") {
+          cmp = `${a.active_state} ${a.sub_state}`.localeCompare(`${b.active_state} ${b.sub_state}`);
+        } else {
+          cmp = a.name.localeCompare(b.name);
         }
-        return a.name.localeCompare(b.name);
+        if (cmp === 0) cmp = a.name.localeCompare(b.name);
+        return sortAsc ? cmp : -cmp;
       });
 
     if (filtered.length === 0) {
       tableContainer.append(
-        emptyNote(searchQuery || activeFilter !== "all" ? "No matching services found." : "No services available."),
+        emptyNote(searchQuery ? "No matching services found." : "No services available."),
       );
       return;
     }
+
+    const sortTh = (label: string, key: SortKey, extraClass = ""): HTMLElement => {
+      const active = sortKey === key;
+      const arrow = active ? (sortAsc ? "▲" : "▼") : "↕";
+      return el("th", { class: extraClass }, [
+        el("button", {
+          type: "button",
+          class: `inline-flex items-center gap-1 font-semibold hover:text-neutral-200 ${active ? "text-neutral-100" : "text-neutral-500"}`,
+          onclick: () => toggleSort(key),
+        }, [
+          el("span", { text: label }),
+          el("span", { class: "text-[9px] opacity-80", text: arrow }),
+        ]),
+      ]);
+    };
 
     const tableWrap = el("div", { class: "min-w-0 overflow-x-auto" });
     const table = dataTable();
     const thead = el("thead");
     thead.append(
       el("tr", {}, [
-        el("th", { text: "Unit" }),
-        el("th", { class: "hidden md:table-cell", text: "Description" }),
-        el("th", { text: "Memory" }),
-        el("th", { text: "State" }),
-        el("th", { class: "text-right", text: "Actions" }),
+        sortTh("Unit", "name"),
+        sortTh("Description", "description", "hidden md:table-cell"),
+        sortTh("Memory", "memory"),
+        sortTh("State", "state"),
+        el("th", { class: "text-center", text: "Actions" }),
       ]),
     );
 
@@ -208,8 +174,8 @@ export function createServicesPage(): PageHandle {
         ),
       ]);
 
-      const actionsCell = el("td", { class: "text-right whitespace-nowrap" });
-      const group = el("div", { class: "inline-flex items-center gap-1" });
+      const actionsCell = el("td", { class: "text-center whitespace-nowrap" });
+      const group = el("div", { class: "inline-flex items-center justify-center gap-1" });
 
       if (unit.active_state === "active") {
         group.append(

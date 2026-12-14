@@ -8,7 +8,7 @@
  * never displayed back.
  */
 
-import { backupApi, filesApi } from "../api";
+import { backupApi } from "../api";
 import type { BackupJob, BackupRun, BackupState, Snapshot } from "../api";
 import { showToast } from "../toast";
 import {
@@ -25,6 +25,7 @@ import {
   field,
   numberInput,
   openModal,
+  openPathPicker,
   pageHead,
   rowLine,
   textInput,
@@ -235,77 +236,7 @@ export function createBackupsPage(): PageHandle {
   }
 
   function openFolderPicker(title: string, onSelect: (path: string) => void): void {
-    const modal = openModal(title, "max-w-md");
-    modal.body.className = "flex flex-col gap-2 p-1";
-    let currentDir = "";
-    const dirTitle = el("div", {
-      class: "font-mono text-xs text-emerald-400 break-all p-1.5 bg-[var(--bg)] rounded border border-[var(--line)]",
-      text: "/srv",
-    });
-    const dirList = el("div", {
-      class: "flex max-h-60 min-h-36 flex-col gap-0.5 overflow-y-auto border border-[var(--line)] p-1 rounded bg-[var(--bg)]",
-    });
-
-    const selectBtn = btn(
-      "Select directory",
-      () => {
-        if (currentDir) {
-          onSelect(currentDir);
-          modal.close();
-        }
-      },
-      "primary",
-      true,
-    );
-
-    modal.body.append(
-      dirTitle,
-      dirList,
-      el("div", { class: "flex justify-end gap-2 pt-2 border-t border-white/10" }, [selectBtn]),
-    );
-
-    async function navigateTo(target: string): Promise<void> {
-      dirList.replaceChildren(el("span", { class: "p-2 text-neutral-500 text-xs", text: "loading…" }));
-      try {
-        const fileState = await filesApi.state(target);
-        currentDir = fileState.listing.path;
-        dirTitle.textContent = currentDir;
-        dirList.replaceChildren();
-
-        if (fileState.listing.parent) {
-          const parentBtn = el("button", {
-            type: "button",
-            class: "w-full text-left text-neutral-400 hover:text-white text-xs py-1 px-1.5 rounded hover:bg-white/[0.04]",
-            text: ".. (parent directory)",
-            onclick: () => {
-              void navigateTo(fileState.listing.parent!);
-            },
-          });
-          dirList.append(parentBtn);
-        }
-
-        const dirs = fileState.listing.entries.filter((e) => e.kind === "dir");
-        if (dirs.length === 0) {
-          dirList.append(el("span", { class: "p-2 italic text-neutral-500 text-xs", text: "no subdirectories" }));
-        } else {
-          for (const d of dirs) {
-            const dirBtn = el("button", {
-              type: "button",
-              class: "w-full text-left text-emerald-400 hover:underline text-xs py-1 px-1.5 rounded hover:bg-white/[0.04]",
-              text: `${d.name}/`,
-              onclick: () => {
-                void navigateTo(d.path);
-              },
-            });
-            dirList.append(dirBtn);
-          }
-        }
-      } catch (err) {
-        dirList.replaceChildren(el("span", { class: "p-2 text-rose-400 text-xs", text: errorText(err) }));
-      }
-    }
-
-    void navigateTo("/srv");
+    openPathPicker({ title, mode: "dir", startPath: "/srv", onSelect });
   }
 
   function openCredentialsModal(job: BackupJob): void {
@@ -589,13 +520,65 @@ export function createBackupsPage(): PageHandle {
     let s3SecretKey = "";
 
     function renderGeneralStep(host: HTMLElement): void {
+      const serverOffsetMin = state?.server_tz_offset_minutes ?? -new Date().getTimezoneOffset();
+      const serverTzName = state?.server_tz_name || "server local";
+      const browserOffsetMin = -new Date().getTimezoneOffset();
+      const browserTzName = Intl.DateTimeFormat().resolvedOptions().timeZone || "your browser";
+
+      const fmtOffset = (mins: number): string => {
+        const sign = mins >= 0 ? "+" : "-";
+        const abs = Math.abs(mins);
+        return `UTC${sign}${String(Math.floor(abs / 60)).padStart(2, "0")}:${String(abs % 60).padStart(2, "0")}`;
+      };
+      const shiftHhMm = (hhmm: string, deltaMinutes: number): { hhmm: string; dayShift: string } | null => {
+        const parts = hhmm.trim().split(":");
+        if (parts.length !== 2) return null;
+        const h = Number.parseInt(parts[0], 10);
+        const m = Number.parseInt(parts[1], 10);
+        if (!Number.isFinite(h) || !Number.isFinite(m) || h < 0 || h > 23 || m < 0 || m > 59) return null;
+        const raw = h * 60 + m + deltaMinutes;
+        const dayMod = ((raw % 1440) + 1440) % 1440;
+        const dayDiff = Math.floor(raw / 1440);
+        const dayShift = dayDiff > 0 ? " (+1 day)" : dayDiff < 0 ? " (prev day)" : "";
+        const hh = String(Math.floor(dayMod / 60)).padStart(2, "0");
+        const mm = String(dayMod % 60).padStart(2, "0");
+        return { hhmm: `${hh}:${mm}`, dayShift };
+      };
+
       const nameInput = textInput(job.name, (v) => {
         job.name = v;
-      }, { placeholder: "e.g. Daily Homelab Backup, Cloud Storage Mirror" });
+      }, { placeholder: "e.g. Daily Homelab Backup" });
 
       const idInput = textInput(job.id, (v) => {
         job.id = v;
-      }, { placeholder: "e.g. daily-homelab (auto-generated if empty)" });
+      }, { placeholder: "Auto-generated if blank" });
+
+      const tzHint = el("div", { class: "text-[11px] text-neutral-400" });
+      const syncTzHint = (): void => {
+        const diff = browserOffsetMin - serverOffsetMin;
+        const converted = shiftHhMm(job.schedule.at, diff);
+        if (job.schedule.cadence === "hourly") {
+          tzHint.textContent = `Runs automatically at the top of every hour (${serverTzName}, ${fmtOffset(serverOffsetMin)}).`;
+          return;
+        }
+        if (!converted) {
+          tzHint.textContent = `Enter 24-hour HH:MM in server local time (${serverTzName}, ${fmtOffset(serverOffsetMin)}).`;
+          return;
+        }
+        if (diff === 0) {
+          tzHint.textContent = `Runs at ${job.schedule.at} ${serverTzName} (${fmtOffset(serverOffsetMin)}) — matches your browser timezone.`;
+        } else {
+          tzHint.textContent = `Server runs at ${job.schedule.at} ${serverTzName} (${fmtOffset(serverOffsetMin)}) = ${converted.hhmm}${converted.dayShift} in ${browserTzName}.`;
+        }
+      };
+
+      const timeInput = textInput(job.schedule.at, (v) => {
+        job.schedule.at = v;
+        syncTzHint();
+      }, { placeholder: "03:00" });
+
+      let myLocalTime = "";
+      const browserTimeInput = textInput("", (v) => { myLocalTime = v; }, { placeholder: "09:00", class: "w-28" });
 
       const cadencePicker = dropdown(
         job.schedule.cadence,
@@ -606,13 +589,10 @@ export function createBackupsPage(): PageHandle {
         ],
         (v) => {
           job.schedule.cadence = v as typeof job.schedule.cadence;
+          syncTzHint();
         },
         "Choose a cadence",
       );
-
-      const timeInput = textInput(job.schedule.at, (v) => {
-        job.schedule.at = v;
-      }, { placeholder: "03:00" });
 
       const weekdayPicker = dropdown(
         String(job.schedule.weekday),
@@ -631,21 +611,44 @@ export function createBackupsPage(): PageHandle {
         "Choose a day",
       );
 
+      syncTzHint();
+
       host.append(
-        el("div", { class: "grid grid-cols-2 gap-3" }, [
+        el("div", { class: "grid grid-cols-1 gap-3 sm:grid-cols-2" }, [
           field("Job Name", nameInput, "Human-friendly label for this backup task."),
-          field("Job Identifier", idInput, "Unique alphanumeric identifier."),
+          field("Job Identifier", idInput, "Optional ID slug (auto-generated from name if blank)."),
         ]),
-        el("div", { class: "p-2.5 bg-black/30 rounded border border-white/5" }, [
+        el("div", { class: "rounded-lg border border-[var(--line)] bg-[var(--bg)] p-3 flex flex-col gap-1" }, [
           checkbox(job.enabled, (v) => {
             job.enabled = v;
           }, "Enable automated scheduled execution"),
+          el("span", {
+            class: "pl-6 text-[11px] text-neutral-500 leading-relaxed",
+            text: "When enabled, stack-stack triggers this backup automatically on the cadence below while running — no system crontab needed.",
+          }),
         ]),
-        el("div", { class: "grid grid-cols-3 gap-3" }, [
+        el("div", { class: "grid grid-cols-1 gap-3 sm:grid-cols-3" }, [
           field("Cadence", cadencePicker.root),
-          field("Execution Time (HH:MM)", timeInput, "24-hour time format (UTC or local host time)"),
-          field("Day of Week", weekdayPicker.root, "Used when cadence is set to weekly"),
+          field(`Execution Time (${serverTzName})`, timeInput, "24h server local clock."),
+          field("Day of Week", weekdayPicker.root, "For Weekly schedules."),
         ]),
+        tzHint,
+        ...(browserOffsetMin !== serverOffsetMin
+          ? [
+              el("div", { class: "flex flex-wrap items-center gap-2 rounded-md border border-[var(--line)] bg-[var(--bg)] px-3 py-2 text-[11px]" }, [
+                el("span", { class: "text-neutral-400", text: `Convert from ${browserTzName}:` }),
+                browserTimeInput,
+                btn("Set as server time", () => {
+                  const res = shiftHhMm(myLocalTime, serverOffsetMin - browserOffsetMin);
+                  if (res) {
+                    job.schedule.at = res.hhmm;
+                    timeInput.value = res.hhmm;
+                    syncTzHint();
+                  }
+                }, "default", true),
+              ]),
+            ]
+          : []),
       );
     }
 

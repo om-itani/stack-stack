@@ -10,6 +10,7 @@ import { logsApi } from "../api";
 import type { LogEntry, LogsState } from "../api";
 import { showToast } from "../toast";
 import { btn, debounce, dropdown, el, emptyNote, field, pageHead, textInput } from "../ui";
+import { openFloatingWindow } from "../windows";
 
 export interface PageHandle {
   root: HTMLElement;
@@ -140,6 +141,7 @@ export function createLogsPage(): PageHandle {
   }, "primary");
 
   const refreshButton = btn("Refresh", () => void tail());
+  const popOutButton = btn("Pop out", () => openPopOutLogs(unit, priority));
 
   const autoScrollBtn = btn("Auto-scroll: on", () => {
     autoScroll = !autoScroll;
@@ -165,7 +167,7 @@ export function createLogsPage(): PageHandle {
     });
   }, "default", true);
 
-  head.actions.append(followButton, autoScrollBtn, clearBtn, copyBtn, refreshButton);
+  head.actions.append(followButton, autoScrollBtn, clearBtn, copyBtn, popOutButton, refreshButton);
 
   const filters = el("div", {
     class: "flex flex-wrap items-end gap-3 border-b border-[var(--line)] px-1 pb-2.5",
@@ -514,6 +516,131 @@ export function createLogsPage(): PageHandle {
     }
   };
   window.addEventListener("stack-stack:logs-unit", onUnitJump);
+
+  function openPopOutLogs(initialUnit: string, initialPriority: string): void {
+    let popSocket: WebSocket | null = null;
+    let popFollowing = true;
+    let popFilter = "";
+    let popEntries: LogEntry[] = [];
+
+    const streamPill = el("span", { class: "badge badge-ok", text: "live" });
+    const pauseBtn = btn("Pause", () => {
+      if (popFollowing) {
+        popFollowing = false;
+        popSocket?.close();
+        popSocket = null;
+        pauseBtn.textContent = "Resume";
+        streamPill.textContent = "paused";
+        streamPill.className = "badge badge-muted";
+      } else {
+        popFollowing = true;
+        pauseBtn.textContent = "Pause";
+        startPopStream();
+      }
+    }, "ghost", true);
+
+    const tbodyEl = el("tbody");
+    const scroller = el("div", { class: "min-h-0 flex-1 overflow-auto font-mono text-[11px] bg-[var(--surface)]" }, [
+      el("table", { class: "w-full border-collapse text-left" }, [
+        el("thead", { class: "sticky top-0 z-10 border-b border-[var(--line)] bg-[var(--surface-2)] text-[10px] uppercase tracking-wider text-neutral-400" }, [
+          el("tr", {}, [
+            el("th", { class: "w-20 px-2 py-1", text: "Time" }),
+            el("th", { class: "w-14 px-2 py-1", text: "Lvl" }),
+            el("th", { class: "w-36 px-2 py-1", text: "Unit" }),
+            el("th", { class: "px-2 py-1", text: "Message" }),
+          ]),
+        ]),
+        tbodyEl,
+      ]),
+    ]);
+
+    const paintPopRows = (): void => {
+      tbodyEl.replaceChildren();
+      const visible = popFilter
+        ? popEntries.filter((e) => e.message.toLowerCase().includes(popFilter) || e.unit.toLowerCase().includes(popFilter))
+        : popEntries;
+      if (visible.length === 0) {
+        tbodyEl.append(el("tr", {}, [el("td", { colspan: "4", class: "px-3 py-4 text-center text-neutral-500", text: "Waiting for log lines…" })]));
+        return;
+      }
+      for (const entry of visible.slice(0, 300)) {
+        tbodyEl.append(renderLogRow(entry));
+      }
+    };
+
+    const startPopStream = (): void => {
+      popSocket?.close();
+      streamPill.textContent = "connecting";
+      streamPill.className = "badge badge-warn";
+      try {
+        popSocket = new WebSocket(logsApi.followUrl(initialUnit, initialPriority));
+      } catch {
+        streamPill.textContent = "error";
+        streamPill.className = "badge badge-err";
+        return;
+      }
+      popSocket.onopen = () => {
+        streamPill.textContent = "live";
+        streamPill.className = "badge badge-ok";
+      };
+      popSocket.onmessage = (ev) => {
+        if (typeof ev.data !== "string") return;
+        try {
+          const parsed = JSON.parse(ev.data) as { type?: string; line?: string };
+          if (parsed.type === "line" && typeof parsed.line === "string") {
+            const val = JSON.parse(parsed.line) as Record<string, unknown>;
+            const entry: LogEntry = {
+              ts_ms: Number(val.__REALTIME_TIMESTAMP ?? 0) / 1000,
+              priority: Number(val.PRIORITY ?? 6),
+              unit: String(val._SYSTEMD_UNIT ?? val.SYSLOG_IDENTIFIER ?? val._COMM ?? "kernel"),
+              message: String(val.MESSAGE ?? ""),
+            };
+            if (initialUnit && !matchesUnit(entry.unit, initialUnit)) return;
+            popEntries.unshift(entry);
+            if (popEntries.length > 500) popEntries.pop();
+            paintPopRows();
+          }
+        } catch {
+          // ignore
+        }
+      };
+      popSocket.onclose = () => {
+        if (popFollowing) {
+          streamPill.textContent = "closed";
+          streamPill.className = "badge badge-muted";
+        }
+      };
+    };
+
+    const filterInput = textInput("", (v) => {
+      popFilter = v.toLowerCase();
+      paintPopRows();
+    }, { placeholder: "Filter lines…", class: "text-xs" });
+
+    openFloatingWindow({
+      title: "Journal logs",
+      subtitle: initialUnit || "all units",
+      width: 820,
+      height: 460,
+      headerActions: [streamPill, pauseBtn],
+      onClose: () => {
+        popFollowing = false;
+        popSocket?.close();
+        popSocket = null;
+      },
+      build: (body) => {
+        body.append(
+          el("div", { class: "border-b border-[var(--line)] bg-[var(--surface)] px-2.5 py-1.5" }, [filterInput]),
+          scroller,
+        );
+        void logsApi.state(initialUnit, 100, initialPriority).then((s) => {
+          popEntries = [...s.entries];
+          paintPopRows();
+        }).catch(() => {});
+        startPopStream();
+      },
+    });
+  }
 
   return {
     root,

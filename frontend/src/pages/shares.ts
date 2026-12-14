@@ -6,8 +6,8 @@
  * per-step result. The Samba tab also manages Samba accounts.
  */
 
-import { filesApi, nfsApi, sambaApi } from "../api";
-import type { NfsState, SambaState, SmbConfig, SmbShare, StepResult } from "../api";
+import { networkApi, nfsApi, sambaApi } from "../api";
+import type { NetworkState, NfsState, SambaState, SmbConfig, SmbShare, StepResult } from "../api";
 import { showToast } from "../toast";
 import {
   badge,
@@ -19,6 +19,7 @@ import {
   emptyNote,
   field,
   openModal,
+  openPathPicker,
   pageHead,
   rowLine,
   sectionList,
@@ -60,6 +61,7 @@ export function createSharesPage(): PageHandle {
   let activeTab: "samba" | "nfs" = "samba";
   let samba: SambaState | null = null;
   let nfs: NfsState | null = null;
+  let networkInfo: NetworkState | null = null;
   let draft: SmbConfig | null = null;
   let steps: StepResult[] | null = null;
   let busy = false;
@@ -127,8 +129,14 @@ export function createSharesPage(): PageHandle {
     status = "loading…";
     render();
     try {
-      samba = await sambaApi.state();
-      nfs = await nfsApi.state();
+      const [sRes, nRes, netRes] = await Promise.all([
+        sambaApi.state(),
+        nfsApi.state(),
+        networkApi.state().catch(() => null),
+      ]);
+      samba = sRes;
+      nfs = nRes;
+      networkInfo = netRes;
       draft = structuredClone(samba.config);
       syncDraftUsers();
       dirty = false;
@@ -317,6 +325,27 @@ export function createSharesPage(): PageHandle {
     return box;
   }
 
+  function describeAdapter(ifaceName: string): string {
+    const live = networkInfo?.interfaces.find((i) => i.name === ifaceName);
+    const decl = networkInfo?.config.interfaces.find((i) => i.name === ifaceName);
+    const bridge = networkInfo?.config.bridges.find((b) => b.name === ifaceName);
+    const vlan = networkInfo?.config.vlans.find((v) => v.name === ifaceName);
+
+    const role = bridge
+      ? `LAN bridge (${bridge.address || "no IP"})`
+      : vlan
+        ? `VLAN ${vlan.id} on ${vlan.parent}`
+        : decl?.role === "lan"
+          ? "LAN"
+          : decl?.role === "wan"
+            ? "WAN"
+            : live?.kind === "wifi"
+              ? "Wi-Fi"
+              : live?.kind || "adapter";
+    const ip = live?.addresses?.[0]?.cidr;
+    return ip && !role.includes(ip) ? `${ifaceName} — ${role} · ${ip}` : `${ifaceName} — ${role}`;
+  }
+
   function openSambaSettingsWizard(): void {
     if (!draft) return;
     const copy = structuredClone(draft);
@@ -327,52 +356,76 @@ export function createSharesPage(): PageHandle {
       [
         {
           title: "Identity",
-          description: "Enable SMB file sharing and set the workgroup and server name shown on the network.",
+          description: "Set how this server appears when you browse network shares from Windows, macOS, or Linux.",
           render: (host) => {
             host.append(
-              checkbox(copy.enabled, (value) => { copy.enabled = value; }, "Run Samba service (smbd)"),
-              field("Workgroup", textInput(copy.workgroup, (value) => { copy.workgroup = value; })),
-              field("Server string", textInput(copy.server_string, (value) => { copy.server_string = value; })),
+              field(
+                "Friendly server name",
+                textInput(copy.server_string, (value) => { copy.server_string = value; }, { placeholder: "e.g. Fujitsu Homelab" }),
+                "Display name shown in Windows Network & macOS Finder.",
+              ),
+              field(
+                "Windows workgroup",
+                textInput(copy.workgroup, (value) => { copy.workgroup = value; }, { placeholder: "WORKGROUP" }),
+                "Keep WORKGROUP unless your PCs use a custom Windows workgroup name.",
+              ),
             );
           },
         },
         {
           title: "Network binding",
-          description: "Restrict which client subnets and local adapters Samba listens on.",
+          description: "Choose which client IP ranges and network adapters can reach your shared folders.",
           render: (host) => {
             const hostsInput = textInput(copy.hosts_allow || "", (v) => {
               copy.hosts_allow = v.trim() ? v.trim() : null;
-            }, { placeholder: "e.g. 192.168.0.0/16 10.0.0.0/8 (blank = all private subnets)" });
+            }, { placeholder: "Blank = all private home subnets" });
 
-            const ifacePills = el("div", { class: "flex flex-wrap gap-2 pt-1" });
+            const presetRow = el("div", { class: "flex flex-wrap items-center gap-1.5 pt-1" }, [
+              ...(samba?.lan_cidr
+                ? [btn(`Use LAN (${samba.lan_cidr})`, () => {
+                    copy.hosts_allow = samba!.lan_cidr;
+                    hostsInput.value = samba!.lan_cidr || "";
+                  }, "default", true)]
+                : []),
+              btn("All private networks", () => {
+                copy.hosts_allow = "192.168.0.0/16 10.0.0.0/8 172.16.0.0/12";
+                hostsInput.value = copy.hosts_allow;
+              }, "default", true),
+              btn("Clear (default)", () => {
+                copy.hosts_allow = null;
+                hostsInput.value = "";
+              }, "ghost", true),
+            ]);
+
+            const ifaceList = el("div", { class: "flex flex-col gap-1.5 pt-1" });
             if (samba?.available_interfaces && samba.available_interfaces.length > 0) {
               for (const iface of samba.available_interfaces) {
-                ifacePills.append(
+                ifaceList.append(
                   checkbox(copy.interfaces!.includes(iface), (checked) => {
                     if (checked) {
                       if (!copy.interfaces!.includes(iface)) copy.interfaces!.push(iface);
                     } else {
                       copy.interfaces = copy.interfaces!.filter((i) => i !== iface);
                     }
-                  }, iface),
+                  }, describeAdapter(iface)),
                 );
               }
             } else {
-              ifacePills.append(el("span", { class: "text-xs text-neutral-500 italic", text: "All network interfaces (default)" }));
+              ifaceList.append(el("span", { class: "text-xs text-neutral-500 italic", text: "All network adapters (default)" }));
             }
 
             host.append(
               field(
                 "Allowed client networks",
-                hostsInput,
+                el("div", { class: "flex flex-col gap-1.5" }, [hostsInput, presetRow]),
                 samba?.lan_cidr
-                  ? `Active auto-detected networks: ${samba.lan_cidr}`
+                  ? `Auto-detected home subnet: ${samba.lan_cidr}. Leave blank to allow all private networks.`
                   : "Leave blank to allow all private LAN/VPN clients.",
               ),
               el("div", { class: "flex flex-col gap-1.5 rounded-lg border border-[var(--line)] bg-[var(--bg)] p-3" }, [
                 el("span", { class: "text-xs font-semibold text-neutral-300", text: "Network adapters (optional)" }),
-                el("span", { class: "text-[11px] text-neutral-500", text: "If none selected, Samba listens on all adapters." }),
-                ifacePills,
+                el("span", { class: "text-[11px] text-neutral-500", text: "Leave all unchecked to listen on every LAN/VPN adapter automatically." }),
+                ifaceList,
               ]),
             );
           },
@@ -389,80 +442,33 @@ export function createSharesPage(): PageHandle {
 
   function sambaSettingsBody(): HTMLElement {
     if (!draft) return el("div");
-    const ifaceSummary = draft.interfaces?.length ? draft.interfaces.join(", ") : "all adapters";
+    const ifaceSummary = draft.interfaces?.length
+      ? draft.interfaces.map((i) => describeAdapter(i)).join(", ")
+      : "all adapters";
     const hostsSummary = draft.hosts_allow ? `allow ${draft.hosts_allow}` : "all private subnets";
+
+    const toggleBtn = el("button", {
+      type: "button",
+      class: `badge ${draft.enabled ? "badge-ok" : "badge-muted"} cursor-pointer transition-opacity hover:opacity-85`,
+      title: draft.enabled ? "Click to turn Samba off" : "Click to turn Samba on",
+      text: draft.enabled ? "on" : "off",
+      onclick: () => {
+        draft!.enabled = !draft!.enabled;
+        dirty = true;
+        render();
+      },
+    });
+
     return rowLine({
       name: draft.enabled ? `${draft.server_string || "Samba server"} (${draft.workgroup})` : "Samba service is disabled",
       sub: `${ifaceSummary} · ${hostsSummary}`,
-      tags: [badge(draft.enabled ? "on" : "off", draft.enabled ? "ok" : "muted")],
+      tags: [toggleBtn],
       actions: [btn("Edit", () => openSambaSettingsWizard(), "ghost", true)],
     });
   }
 
   function openFolderPicker(title: string, onSelect: (path: string) => void): void {
-    const modal = openModal(title, "max-w-md");
-    modal.body.className = "flex flex-col gap-2 p-1";
-    let currentDir = "";
-    const dirTitle = el("div", {
-      class: "font-mono text-xs text-emerald-400 break-all p-1.5 bg-[var(--bg)] rounded border border-[var(--line)]",
-      text: "/srv",
-    });
-    const dirList = el("div", {
-      class: "flex max-h-60 min-h-36 flex-col gap-0.5 overflow-y-auto border border-[var(--line)] p-1 rounded bg-[var(--bg)]",
-    });
-
-    const selectBtn = btn(
-      "Select this directory",
-      () => {
-        if (currentDir) {
-          onSelect(currentDir);
-          modal.close();
-        }
-      },
-      "primary",
-      true,
-    );
-
-    modal.body.append(
-      dirTitle,
-      dirList,
-      el("div", { class: "flex justify-end gap-2 pt-2 border-t border-[var(--line)]" }, [selectBtn]),
-    );
-
-    async function navigateTo(target: string): Promise<void> {
-      dirList.replaceChildren(el("span", { class: "p-2 text-neutral-500 text-xs", text: "loading…" }));
-      try {
-        const fileState = await filesApi.state(target);
-        currentDir = fileState.listing.path;
-        dirTitle.textContent = currentDir;
-        dirList.replaceChildren();
-
-        if (fileState.listing.parent) {
-          const parentBtn = btn(".. (parent directory)", () => {
-            void navigateTo(fileState.listing.parent!);
-          }, "ghost", true);
-          parentBtn.classList.add("w-full", "justify-start");
-          dirList.append(parentBtn);
-        }
-
-        const dirs = fileState.listing.entries.filter((e) => e.kind === "dir");
-        if (dirs.length === 0) {
-          dirList.append(el("span", { class: "p-2 italic text-neutral-500 text-xs", text: "no subdirectories" }));
-        } else {
-          for (const d of dirs) {
-            const itemBtn = btn(`${d.name}/`, () => {
-              void navigateTo(d.path);
-            }, "ghost", true);
-            itemBtn.classList.add("w-full", "justify-start", "text-emerald-400");
-            dirList.append(itemBtn);
-          }
-        }
-      } catch (err) {
-        dirList.replaceChildren(el("span", { class: "p-2 text-rose-400 text-xs", text: errorText(err) }));
-      }
-    }
-
-    void navigateTo("/srv");
+    openPathPicker({ title, mode: "dir", startPath: "/srv", onSelect });
   }
 
   function openAddUserModal(): void {

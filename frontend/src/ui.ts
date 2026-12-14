@@ -1,5 +1,7 @@
 /** Small DOM + formatting helpers shared by the pages. */
 
+import { filesApi } from "./api";
+
 const BYTE_UNITS = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
 
 export function bytes(value: number): string {
@@ -412,10 +414,10 @@ export function confirmDialog(options: {
 export function openModal(title: string, width = "max-w-lg"): Modal {
   const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const overlay = el("div", {
-    class: "fixed inset-0 z-50 flex items-start justify-center overflow-auto bg-black/75 backdrop-blur-sm p-4",
+    class: "fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/75 backdrop-blur-sm p-4",
   });
   const modal = el("div", {
-    class: `panel modal-plate shadow-float mt-8 flex w-full ${width} flex-col gap-3 p-5 border border-[var(--line-strong)] bg-[var(--surface)]`,
+    class: `panel modal-plate shadow-float my-auto flex w-full ${width} max-h-[90dvh] flex-col gap-3 p-5 border border-[var(--line-strong)] bg-[var(--surface)] overflow-y-auto`,
   });
 
   const head = el("div", { class: "flex items-center justify-between border-b border-[var(--line)] pb-3" });
@@ -461,6 +463,205 @@ export function openModal(title: string, width = "max-w-lg"): Modal {
   document.body.append(overlay);
 
   return { root: overlay, body, head, close };
+}
+
+export interface PathPickerOptions {
+  title: string;
+  mode: "dir" | "file";
+  startPath?: string;
+  extensions?: string[];
+  onSelect: (path: string) => void;
+}
+
+/**
+ * Neutral graphite server path browser with direct path entry, search filter,
+ * and folder/file navigation, shared across Backups, Shares, and VM Images.
+ */
+export function openPathPicker(opts: PathPickerOptions): void {
+  const modal = openModal(opts.title, "max-w-lg");
+  let currentDir = opts.startPath || "/srv";
+  let selectedPath = opts.mode === "dir" ? currentDir : "";
+  let filterText = "";
+  let entries: Array<{ name: string; path: string; kind: string; size?: number }> = [];
+  let parentDir: string | null = null;
+
+  const pathInput = textInput(currentDir, () => {}, {
+    placeholder: opts.mode === "file" ? "/srv/isos/ubuntu.iso" : "/srv/media",
+    class: "min-w-0 flex-1 font-mono text-xs",
+  });
+  const filterInput = textInput("", (v) => {
+    filterText = v.toLowerCase().trim();
+    paintEntries();
+  }, { placeholder: "Filter items in folder…" });
+
+  const listBox = el("div", {
+    class: "flex max-h-64 min-h-40 flex-col divide-y divide-[var(--line)]/50 overflow-y-auto rounded-md border border-[var(--line)] bg-[var(--bg)] p-1",
+  });
+
+  const selectBtn = btn(
+    opts.mode === "file" ? "Select file" : "Use this folder",
+    () => {
+      const chosen = opts.mode === "file" ? (selectedPath || pathInput.value.trim()) : (pathInput.value.trim() || currentDir);
+      if (chosen) {
+        opts.onSelect(chosen);
+        modal.close();
+      }
+    },
+    "primary",
+    true,
+  );
+  if (opts.mode === "file") {
+    selectBtn.disabled = true;
+  }
+
+  const matchesExtension = (name: string): boolean => {
+    if (!opts.extensions || opts.extensions.length === 0) return true;
+    const lower = name.toLowerCase();
+    return opts.extensions.some((ext) => lower.endsWith(ext.toLowerCase()));
+  };
+
+  function paintEntries(): void {
+    listBox.replaceChildren();
+
+    if (parentDir) {
+      const upRow = el("button", {
+        type: "button",
+        class: "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-neutral-400 hover:bg-[var(--surface-2)] hover:text-neutral-100",
+        onclick: () => void navigateTo(parentDir!),
+      }, [
+        el("span", { class: "font-mono text-[11px]", text: ".." }),
+        el("span", { text: "Parent directory" }),
+      ]);
+      listBox.append(upRow);
+    }
+
+    const visible = entries.filter((entry) => {
+      if (filterText && !entry.name.toLowerCase().includes(filterText)) return false;
+      if (entry.kind === "dir") return true;
+      return opts.mode === "file" && matchesExtension(entry.name);
+    });
+
+    if (visible.length === 0) {
+      listBox.append(
+        el("div", {
+          class: "p-3 text-center text-xs italic text-neutral-500",
+          text: filterText
+            ? `No items matching "${filterText}".`
+            : opts.mode === "file"
+              ? "No matching files or subfolders here."
+              : "No subdirectories here.",
+        }),
+      );
+      return;
+    }
+
+    for (const item of visible) {
+      if (item.kind === "dir") {
+        const row = el("button", {
+          type: "button",
+          class: "flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs text-neutral-200 hover:bg-[var(--surface-2)] hover:text-white",
+          onclick: () => void navigateTo(item.path),
+        }, [
+          el("span", { class: "flex min-w-0 items-center gap-2 truncate" }, [
+            el("span", {
+              class: "text-neutral-400 shrink-0",
+              html: `<svg class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`,
+            }),
+            el("span", { class: "truncate font-mono", text: `${item.name}/` }),
+          ]),
+          el("span", { class: "text-[10px] text-neutral-500 shrink-0", text: "folder" }),
+        ]);
+        listBox.append(row);
+      } else {
+        const active = selectedPath === item.path;
+        const row = el("button", {
+          type: "button",
+          class: active
+            ? "flex w-full items-center justify-between gap-2 rounded bg-[var(--surface-3)] px-2 py-1.5 text-left text-xs text-white"
+            : "flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs text-neutral-300 hover:bg-[var(--surface-2)] hover:text-white",
+          onclick: () => {
+            selectedPath = item.path;
+            pathInput.value = item.path;
+            selectBtn.disabled = false;
+            paintEntries();
+          },
+          ondblclick: () => {
+            opts.onSelect(item.path);
+            modal.close();
+          },
+        }, [
+          el("span", { class: "flex min-w-0 items-center gap-2 truncate" }, [
+            el("span", {
+              class: "text-neutral-500 shrink-0",
+              html: `<svg class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`,
+            }),
+            el("span", { class: "truncate font-mono", text: item.name }),
+          ]),
+          el("span", { class: "tabular text-[10px] text-neutral-500 shrink-0", text: item.size !== undefined ? bytes(item.size) : "file" }),
+        ]);
+        listBox.append(row);
+      }
+    }
+  }
+
+  async function navigateTo(target: string): Promise<void> {
+    listBox.replaceChildren(el("div", { class: "p-3 text-center text-xs text-neutral-500", text: "Loading…" }));
+    try {
+      const fileState = await filesApi.state(target);
+      currentDir = fileState.listing.path;
+      parentDir = fileState.listing.parent ?? null;
+      entries = fileState.listing.entries;
+      if (opts.mode === "dir") {
+        selectedPath = currentDir;
+        pathInput.value = currentDir;
+      } else {
+        selectedPath = "";
+        pathInput.value = currentDir;
+        selectBtn.disabled = true;
+      }
+      paintEntries();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      listBox.replaceChildren(el("div", { class: "p-3 text-xs text-rose-400", text: msg }));
+    }
+  }
+
+  const goToInputPath = (): void => {
+    const raw = pathInput.value.trim();
+    if (!raw) return;
+    if (opts.mode === "file" && matchesExtension(raw) && raw.includes(".")) {
+      selectedPath = raw;
+      selectBtn.disabled = false;
+    }
+    void navigateTo(raw);
+  };
+
+  pathInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      goToInputPath();
+    }
+  });
+  pathInput.addEventListener("input", () => {
+    if (opts.mode === "file") {
+      selectBtn.disabled = pathInput.value.trim().length === 0;
+    }
+  });
+
+  modal.body.append(
+    el("div", { class: "flex items-center gap-1.5" }, [
+      pathInput,
+      btn("Go", goToInputPath, "default", true),
+    ]),
+    filterInput,
+    listBox,
+    el("div", { class: "flex justify-end gap-2 border-t border-[var(--line)] pt-2" }, [
+      btn("Cancel", () => modal.close()),
+      selectBtn,
+    ]),
+  );
+
+  void navigateTo(currentDir);
 }
 
 /** A shimmering placeholder for content that has not arrived yet. */

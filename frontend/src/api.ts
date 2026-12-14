@@ -981,6 +981,8 @@ export interface BackupState {
   secrets_configured: string[];
   next_runs: Record<string, number>;
   running: boolean;
+  server_tz_offset_minutes?: number;
+  server_tz_name?: string;
 }
 
 export interface Snapshot {

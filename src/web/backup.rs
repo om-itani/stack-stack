@@ -31,6 +31,8 @@ pub struct BackupState {
     /// Next scheduled run per job (unix seconds).
     pub next_runs: HashMap<String, u64>,
     pub running: bool,
+    pub server_tz_offset_minutes: i32,
+    pub server_tz_name: String,
 }
 
 #[derive(Serialize)]
@@ -112,11 +114,12 @@ async fn collect(state: &AppState) -> BackupState {
         .map(|(key, _)| key.clone())
         .collect();
     let now = now_secs();
+    let (server_tz_offset_minutes, server_tz_name) = backup::local_tz_info();
     let next_runs = config
         .jobs
         .iter()
         .filter(|job| job.enabled)
-        .map(|job| (job.id.clone(), backup::next_run(&job.schedule, now)))
+        .map(|job| (job.id.clone(), backup::next_run_local(&job.schedule, now)))
         .collect();
     BackupState {
         config,
@@ -126,6 +129,8 @@ async fn collect(state: &AppState) -> BackupState {
         secrets_configured,
         next_runs,
         running: state.backup.busy().await,
+        server_tz_offset_minutes,
+        server_tz_name,
     }
 }
 
@@ -337,7 +342,7 @@ pub fn spawn_scheduler(state: AppState) {
                     continue;
                 }
                 let anchor = *last.entry(job.id.clone()).or_insert(now);
-                let due = backup::next_run(&job.schedule, anchor);
+                let due = backup::next_run_local(&job.schedule, anchor);
                 if now >= due && !state.backup.busy().await {
                     tracing::info!(job = %job.id, "running scheduled backup");
                     let run = state.backup.run_job(&job).await;

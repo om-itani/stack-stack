@@ -1060,6 +1060,14 @@ select option:checked {
   white-space: nowrap;
 }
 
+.dtable thead th.text-center {
+  text-align: center;
+}
+
+.dtable thead th.text-right {
+  text-align: right;
+}
+
 /* Controls inside a table cell must not push the table past its panel. */
 .dtable td input,
 .dtable td select {

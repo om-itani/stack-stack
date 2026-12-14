@@ -43,6 +43,7 @@ import {
   listInput,
   numberInput,
   openModal,
+  openPathPicker,
   pageHead,
   rowLine,
   select,
@@ -385,20 +386,38 @@ export function createVirtualizationPage(): PageHandle {
   }
 
   function openImportPath(): void {
-    const modal = openModal("import from server path", "max-w-lg");
+    const modal = openModal("Import image from server path", "max-w-lg");
     let path = "";
-    const feedback = el("div", { class: "tabular text-[11px] text-neutral-500" });
-    const submit = button("import", "text-emerald-400 hover:border-emerald-500");
-    const cancel = button("cancel", "", () => modal.close());
-    submit.addEventListener("click", async () => {
+    const feedback = el("div", { class: "tabular text-[11px] text-neutral-500 min-h-4" });
+    const pathInput = textInput("", (value) => { path = value; }, {
+      placeholder: "/srv/isos/ubuntu-server.iso",
+      autocomplete: "off",
+      class: "min-w-0 flex-1 font-mono text-xs",
+    });
+
+    const browseBtn = btn("Browse…", () => {
+      openPathPicker({
+        title: "Select image file on server",
+        mode: "file",
+        startPath: "/srv",
+        extensions: [".iso", ".qcow2", ".img", ".raw", ".vmdk", ".xz", ".gz"],
+        onSelect: (chosen) => {
+          path = chosen;
+          pathInput.value = chosen;
+        },
+      });
+    }, "default", true);
+
+    const submit = btn("Import image", async () => {
       if (!path.trim()) {
-        feedback.textContent = "a path is required";
+        feedback.className = "tabular text-[11px] text-rose-400 min-h-4";
+        feedback.textContent = "A server path is required.";
         return;
       }
       submit.disabled = true;
       busy = true;
-      feedback.className = "tabular text-[11px] text-neutral-500";
-      feedback.textContent = "copying…";
+      feedback.className = "tabular text-[11px] text-neutral-400 min-h-4";
+      feedback.textContent = "Importing…";
       try {
         const result = await imagesApi.import(path.trim());
         setStatus(result.message ?? (result.job_id ? "import started" : "image imported"), "ok");
@@ -406,20 +425,24 @@ export function createVirtualizationPage(): PageHandle {
         if (result.job_id) window.dispatchEvent(new Event("stack-stack:activity-open"));
         modal.close();
       } catch (err) {
-        feedback.className = "tabular text-[11px] text-rose-400";
+        feedback.className = "tabular text-[11px] text-rose-400 min-h-4";
         feedback.textContent = errorText(err);
       } finally {
         busy = false;
         submit.disabled = false;
       }
-    });
+    }, "primary");
+
+    const cancel = btn("Cancel", () => modal.close());
+
     modal.body.append(
       el("div", {
-        class: "text-[11px] text-neutral-400",
-        text: "This imports a file already on the server. To upload from your computer, use Files → Upload first, then import that path.",
+        class: "text-xs text-neutral-400 leading-relaxed",
+        text: "Browse or enter a path to an .iso, .qcow2, or .img file already stored on this server.",
       }),
-      field("server path", textInput("", (value) => { path = value; }, { placeholder: "/home/you/kali.iso", autocomplete: "off" })),
-      el("div", { class: "flex flex-wrap items-center gap-2" }, [submit, cancel, feedback]),
+      field("Server image path", el("div", { class: "flex items-center gap-2" }, [pathInput, browseBtn])),
+      feedback,
+      el("div", { class: "flex justify-end gap-2 border-t border-[var(--line)] pt-2" }, [cancel, submit]),
     );
   }
 
