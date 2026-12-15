@@ -1662,6 +1662,385 @@ fn trim(output: &str) -> String {
     trimmed[start..].to_string()
 }
 
+// ---------------------------------------------------------------------------
+// Community Scripts LXC catalog & 1-click compatibility runner
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize, Default)]
+pub struct CommunityScriptDeployRequest {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub cores: Option<u32>,
+    #[serde(default)]
+    pub memory_mb: Option<u32>,
+    #[serde(default)]
+    pub disk_gb: Option<u32>,
+    #[serde(default)]
+    pub bridge: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct CommunityScriptDeployResult {
+    pub ok: bool,
+    pub id: String,
+    pub job_id: String,
+    pub message: String,
+}
+
+fn sanitize_cs_guest_id(raw: &str, doc: &VirtualizationConfig) -> String {
+    let cleaned: String = raw
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches(|c| c == '-' || c == '_');
+    let base = if trimmed.is_empty() {
+        "cs-app".to_string()
+    } else if !trimmed.as_bytes()[0].is_ascii_alphanumeric() {
+        format!("cs-{trimmed}")
+    } else {
+        trimmed.to_string()
+    };
+    let mut truncated = base;
+    if truncated.len() > 36 {
+        truncated.truncate(36);
+    }
+    if doc.ct(&truncated).is_none() && doc.vm(&truncated).is_none() {
+        return truncated;
+    }
+    for n in 2..=99u32 {
+        let candidate = format!("{truncated}-{n}");
+        if doc.ct(&candidate).is_none() && doc.vm(&candidate).is_none() {
+            return candidate;
+        }
+    }
+    next_guest_id(doc)
+}
+
+pub async fn community_scripts_list(
+    State(state): State<AppState>,
+) -> Result<Json<crate::virtualization::community_scripts::CommunityScriptsCatalog>, ApiError> {
+    let cfg = state.config.clone();
+    let catalog = tokio::task::spawn_blocking(move || {
+        crate::virtualization::community_scripts::load_catalog(&cfg)
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("community-scripts read failed: {err}")))?;
+    Ok(Json(catalog))
+}
+
+pub async fn community_scripts_sync(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthUser>,
+) -> Result<Json<crate::virtualization::community_scripts::CommunityScriptsCatalog>, ApiError> {
+    let cfg = state.config.clone();
+    let catalog = tokio::task::spawn_blocking(move || {
+        crate::virtualization::community_scripts::sync_catalog(&cfg)
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("community-scripts sync failed: {err}")))??;
+    crate::audit::record(
+        &state.config.audit_path,
+        &caller.username,
+        "virt.community_scripts_sync",
+        &catalog.source_repo,
+        &format!("{} total, {} lxc-ready", catalog.total, catalog.lxc_ready),
+    );
+    Ok(Json(catalog))
+}
+
+pub async fn community_scripts_deploy(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthUser>,
+    Path(slug): Path<String>,
+    Json(req): Json<CommunityScriptDeployRequest>,
+) -> Result<Json<CommunityScriptDeployResult>, ApiError> {
+    use crate::virtualization::community_scripts::{self, ScriptCompatibility};
+    use crate::virtualization::model::NetMode;
+
+    let caps = probe_host(&state).await?;
+    if !caps.can_run_containers() {
+        return Err(ApiError::unavailable(
+            "LXC is not installed on this host",
+        ));
+    }
+
+    let cfg = state.config.clone();
+    let slug_lookup = slug.clone();
+    let (entry, install_script) = tokio::task::spawn_blocking(move || {
+        let catalog = community_scripts::load_catalog(&cfg);
+        let entry = catalog
+            .scripts
+            .into_iter()
+            .find(|s| s.slug == slug_lookup)
+            .ok_or_else(|| {
+                ApiError::not_found(format!(
+                    "community script '{slug_lookup}' not found (sync catalog first)"
+                ))
+            })?;
+        if entry.compat != ScriptCompatibility::LxcReady {
+            return Err(ApiError::bad_request(
+                entry.compat_note.unwrap_or_else(|| {
+                    "this script requires a VM or Proxmox host tools and cannot run in an LXC".to_string()
+                }),
+            ));
+        }
+        let body = community_scripts::load_install_script(&cfg, &entry.slug)?;
+        Ok::<_, ApiError>((entry, body))
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("script lookup failed: {err}")))??;
+
+    let template_id = entry
+        .template_id
+        .clone()
+        .ok_or_else(|| ApiError::bad_request("no LXC base template mapped for this script"))?;
+
+    let (doc, _) = load(&state);
+    let ct_id = match req.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(custom) => {
+            crate::virtualization::model::sanitize_id(custom).map_err(ApiError::bad_request)?;
+            if doc.ct(custom).is_some() || doc.vm(custom).is_none() {
+                sanitize_cs_guest_id(custom, &doc)
+            } else {
+                return Err(ApiError::bad_request(format!("guest id '{custom}' is already in use by a VM")));
+            }
+        }
+        None => sanitize_cs_guest_id(&format!("cs-{}", entry.slug), &doc),
+    };
+    if doc.ct(&ct_id).is_some() || doc.vm(&ct_id).is_some() {
+        return Err(ApiError::bad_request(format!("guest id '{ct_id}' is already in use")));
+    }
+
+    let bridge = req
+        .bridge
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| caps.bridges.first().cloned())
+        .unwrap_or_else(|| "br0".to_string());
+
+    let ct = CtConfig {
+        id: ct_id.clone(),
+        name: req
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| entry.name.clone()),
+        hostname: ct_id.clone(),
+        description: format!("Community Script: {} ({})", entry.name, entry.slug),
+        template: template_id,
+        arch: "amd64".to_string(),
+        cores: req.cores.unwrap_or(entry.cpu).clamp(1, 32),
+        memory_mb: req.memory_mb.unwrap_or(entry.ram_mb).clamp(128, 65536),
+        swap_mb: 512,
+        rootfs_gb: req.disk_gb.unwrap_or(entry.disk_gb).clamp(1, 2000),
+        unprivileged: entry.unprivileged,
+        nesting: entry.nesting,
+        bridge,
+        ip_mode: NetMode::Dhcp,
+        address: None,
+        gateway: String::new(),
+        dns: Vec::new(),
+        mac: None,
+        password: req.password.unwrap_or_default(),
+        ssh_keys: Vec::new(),
+        autostart: false,
+        startup_order: 0,
+        startup_delay: 0,
+        binds: Vec::new(),
+        cap_drop: Vec::new(),
+        tags: entry.categories.clone(),
+        comment: entry.source_url.clone().unwrap_or_default(),
+    };
+
+    let mut check_doc = doc.clone();
+    check_doc.cts.push(ct.clone());
+    let problems = check_doc.validate();
+    if !problems.is_empty() {
+        return Err(ApiError::bad_request(
+            problems
+                .into_iter()
+                .map(|p| format!("{}: {}", p.field, p.message))
+                .collect::<Vec<_>>()
+                .join("; "),
+        ));
+    }
+
+    let handle = tokio::runtime::Handle::current();
+    let app_state = state.clone();
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    let actor = caller.username.clone();
+    let ct_id_ret = ct.id.clone();
+    let app_title = entry.name.clone();
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    let port_hint = entry.port;
+
+    let job_id = state.jobs.spawn_job(
+        format!("Deploy Community Script: {}", entry.name),
+        move |ctx| {
+            let cfg = app_state.config.clone();
+            let runner = app_state.virt.runner.clone();
+
+            ctx.step(
+                10,
+                format!(
+                    "creating LXC {} from template '{}' ({} cores, {} MiB RAM)",
+                    ct.id, ct.template, ct.cores, ct.memory_mb
+                ),
+            );
+            {
+                let _guard = handle.block_on(app_state.virt.lock.lock());
+                let (mut latest_doc, _) = load(&app_state);
+                if latest_doc.ct(&ct.id).is_some() || latest_doc.vm(&ct.id).is_some() {
+                    return Err(format!("guest '{}' already exists", ct.id));
+                }
+                let report = manager::create_ct(&cfg, &ct, &caps, runner.as_ref())
+                    .map_err(|err| err.to_string())?;
+                for w in &report.warnings {
+                    ctx.log(format!("warn: {w}"));
+                }
+                latest_doc.cts.push(ct.clone());
+                handle
+                    .block_on(persist(&app_state, &latest_doc))
+                    .map_err(|err| err.to_string())?;
+
+                ctx.step(30, format!("starting LXC {}...", ct.id));
+                manager::start_ct(&cfg, &ct, runner.as_ref()).map_err(|err| err.to_string())?;
+            }
+
+            ctx.step(
+                45,
+                format!("running Community Script install inside LXC {}...", ct.id),
+            );
+            let script =
+                community_scripts::render_lxc_runner_script(&entry, &ct.id, &install_script);
+
+            #[cfg(unix)]
+            {
+                use std::io::{BufRead, BufReader, Write};
+                use std::process::{Command, Stdio};
+
+                let lxc_root = store::lxc_root(&cfg).display().to_string();
+                let mut child = Command::new("lxc-attach")
+                    .args(["-P", &lxc_root, "-n", &ct.id, "--", "/bin/sh", "-s"])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .map_err(|err| format!("failed to launch lxc-attach: {err}"))?;
+
+                if let Some(mut stdin) = child.stdin.take() {
+                    stdin
+                        .write_all(script.as_bytes())
+                        .map_err(|err| format!("failed writing runner script: {err}"))?;
+                }
+
+                // Read stdout & stderr concurrently so neither pipe blocks.
+                let stdout = child.stdout.take();
+                let stderr = child.stderr.take();
+                let tail_lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+
+                let ctx_err = ctx.clone();
+                let tail_err = std::sync::Arc::clone(&tail_lines);
+                let err_thread = stderr.map(|se| {
+                    std::thread::spawn(move || {
+                        for line in BufReader::new(se).lines().map_while(Result::ok) {
+                            let clean = line.trim();
+                            if !clean.is_empty() {
+                                ctx_err.log(clean.to_string());
+                                if let Ok(mut buf) = tail_err.lock() {
+                                    if buf.len() >= 40 {
+                                        buf.remove(0);
+                                    }
+                                    buf.push(clean.to_string());
+                                }
+                            }
+                        }
+                    })
+                });
+
+                if let Some(so) = stdout {
+                    for line in BufReader::new(so).lines().map_while(Result::ok) {
+                        let clean = line.trim();
+                        if !clean.is_empty() {
+                            ctx.log(clean.to_string());
+                            if let Ok(mut buf) = tail_lines.lock() {
+                                if buf.len() >= 40 {
+                                    buf.remove(0);
+                                }
+                                buf.push(clean.to_string());
+                            }
+                        }
+                    }
+                }
+                if let Some(t) = err_thread {
+                    let _ = t.join();
+                }
+
+                let exit = child
+                    .wait()
+                    .map_err(|err| format!("failed waiting for lxc-attach: {err}"))?;
+                if !exit.success() {
+                    let snippet = tail_lines
+                        .lock()
+                        .map(|b| b.join(" | "))
+                        .unwrap_or_default();
+                    return Err(format!(
+                        "Community Script '{}' exited with {}: {}",
+                        entry.slug,
+                        exit.code().unwrap_or(-1),
+                        snippet
+                    ));
+                }
+
+                let guest_status = status::probe_ct(&cfg, &ct, runner.as_ref());
+                let endpoint = match (guest_status.ip.as_deref(), port_hint) {
+                    (Some(ip), Some(p)) => format!(" ({ip}:{p})"),
+                    (Some(ip), None) => format!(" ({ip})"),
+                    _ => String::new(),
+                };
+                crate::audit::record(
+                    &app_state.config.audit_path,
+                    &actor,
+                    "virt.community_script_deploy",
+                    &ct.id,
+                    &format!("slug={} app={}{endpoint}", entry.slug, entry.name),
+                );
+                ctx.step(100, format!("{} ready{endpoint}", entry.name));
+                Ok(format!("{} deployed as LXC {}{endpoint}", entry.name, ct.id))
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = script;
+                Err("Community Scripts LXC execution is only supported on Linux hosts".to_string())
+            }
+        },
+    );
+
+    Ok(Json(CommunityScriptDeployResult {
+        ok: true,
+        id: ct_id_ret,
+        job_id,
+        message: format!("Deploying {app_title} via Community Scripts"),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

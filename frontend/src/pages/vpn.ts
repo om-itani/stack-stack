@@ -22,8 +22,10 @@ import type {
   RemoteAccessOverview,
   VpnOutboundState,
   VpnProvider,
+  VpnSidecarStatus,
   WgPeer,
   WgState,
+  WireGuardClientFields,
 } from "../api";
 import { showToast } from "../toast";
 import {
@@ -115,6 +117,8 @@ export function createVpnPage(): PageHandle {
   applyUrlSegments(getSegments());
   let state: WgState | null = null;
   let outbound: VpnOutboundState | null = null;
+  let sidecarStatus: VpnSidecarStatus | null = null;
+  let sidecarBusy = false;
   let remoteOverview: RemoteAccessOverview | null = null;
   let steps: { subsystem: string; ok: boolean; detail: string }[] | null = null;
   let busy = false;
@@ -928,17 +932,90 @@ export function createVpnPage(): PageHandle {
     // --- status ---------------------------------------------------------
     const status = collapsible("Outbound VPN", true);
     status.meta.textContent = cfg.enabled ? provider?.name ?? cfg.provider : "off";
+    const sidecarRunning = sidecarStatus?.container_running ?? false;
+    const verifiedIp = sidecarStatus?.public_ip
+      ? `${sidecarStatus.public_ip}${sidecarStatus.country ? ` (${sidecarStatus.country})` : ""}`
+      : sidecarRunning
+        ? (sidecarStatus?.tunnel_status || "connecting…")
+        : "sidecar stopped";
+
+    const sidecarBadges: HTMLElement[] = [
+      toggleBadge(cfg.enabled, async () => {
+        await vpnOutboundApi.save({ ...cfg, enabled: !cfg.enabled });
+        await loadOutbound();
+      }, "Outbound VPN"),
+      badge(
+        sidecarRunning ? `Exit IP: ${verifiedIp}` : "sidecar offline",
+        sidecarStatus?.public_ip ? "ok" : sidecarRunning ? "warn" : "muted",
+      ),
+    ];
+
+    const deployBtn = btn(
+      sidecarBusy ? "Deploying…" : sidecarRunning ? "Redeploy sidecar" : "Deploy sidecar",
+      async () => {
+        sidecarBusy = true;
+        render();
+        try {
+          await vpnOutboundApi.deploy("up");
+          sidecarStatus = await vpnOutboundApi.status().catch(() => null);
+          await loadOutbound();
+          showToast({ tone: "ok", title: "VPN sidecar deployed", message: "stack-stack-vpn container started cleanly." });
+        } catch (err) {
+          showToast({ tone: "error", title: "Sidecar deploy failed", message: errorText(err) });
+        } finally {
+          sidecarBusy = false;
+          render();
+        }
+      },
+      "primary",
+      true,
+    ) as HTMLButtonElement;
+    deployBtn.disabled = sidecarBusy;
+
+    const actionsRow: HTMLElement[] = [
+      deployBtn,
+      btn("Verify VPN IP", async () => {
+        sidecarStatus = await vpnOutboundApi.status();
+        render();
+      }, "ghost", true),
+    ];
+    if (sidecarRunning) {
+      actionsRow.push(
+        btn("Stop sidecar", async () => {
+          sidecarBusy = true;
+          render();
+          try {
+            await vpnOutboundApi.deploy("down");
+            sidecarStatus = await vpnOutboundApi.status().catch(() => null);
+            await loadOutbound();
+            showToast({ tone: "ok", title: "VPN sidecar stopped", message: "stack-stack-vpn removed cleanly." });
+          } catch (err) {
+            showToast({ tone: "error", title: "Stop failed", message: errorText(err) });
+          } finally {
+            sidecarBusy = false;
+            render();
+          }
+        }, "danger", true),
+      );
+    }
+    actionsRow.push(btn("configure", () => openOutboundWizard(), "ghost", true));
+
+    const wgSub = cfg.provider === "custom" && cfg.wireguard?.endpoint_host
+      ? `${cfg.wireguard.addresses || "wg"} → ${cfg.wireguard.endpoint_host}:${cfg.wireguard.endpoint_port}`
+      : cfg.enabled
+        ? `${cfg.routed.length} workload(s) routed · ${cfg.countries.join(", ") || "any server"}`
+        : "containers connect directly to the internet";
+
     status.body.append(
       rowLine({
         name: cfg.enabled ? provider?.name ?? "Unknown provider" : "Not routed through a VPN",
-        sub: cfg.enabled
-          ? `${cfg.routed.length} workload(s) routed · ${cfg.countries.join(", ") || "any server"}`
-          : "containers connect directly to the internet",
-        tags: [toggleBadge(cfg.enabled, async () => {
-          await vpnOutboundApi.save({ ...cfg, enabled: !cfg.enabled });
-          await loadOutbound();
-        }, "Outbound VPN")],
-        actions: [btn("configure", () => openOutboundWizard(), "ghost", true)],
+        sub: wgSub,
+        tags: sidecarBadges,
+        actions: actionsRow,
+      }),
+      el("div", {
+        class: "mt-2 rounded border border-white/5 bg-black/30 px-2.5 py-2 text-[11px] text-neutral-400",
+        text: "Docker kill-switch tip: attach containers like qBittorrent with network_mode: \"container:stack-stack-vpn\" so traffic drops immediately if the WireGuard tunnel disconnects.",
       }),
     );
     wrap.append(status.root);
@@ -1051,29 +1128,103 @@ export function createVpnPage(): PageHandle {
         {
           title: "Credentials",
           description:
-            "Keys are stored in this machine's secrets store. The form below writes them there; they are never shown again.",
+            "Paste your PureVPN / WireGuard .conf file or enter keys below. Private keys are stored in this machine's 0600 secrets store and never written in plaintext.",
           render: (host) => {
             if (!chosenProvider) {
               host.append(emptyNote("Choose a provider first."));
               return;
             }
-            for (const fieldSpec of chosenProvider.fields) {
-              const input = textInput("", (v) => {
-                pendingSecrets.set(fieldSpec.secret_hint, v);
-              }, { placeholder: "paste and it is stored on save" });
-              input.setAttribute("type", "password");
-              host.append(
-                field(fieldSpec.label, input,
-                  `Stored as the secret ${fieldSpec.secret_hint} and referenced as {{secret.${fieldSpec.secret_hint}}} in the compose.`),
-              );
-            }
-            host.append(
-              field(
-                "Preferred countries",
-                listInput(draft.countries, (values) => { draft.countries = values; }, { placeholder: "Sweden, Netherlands" }),
-                "Optional. Comma separated; leave blank to let the provider choose the fastest server.",
-              ),
+            const wgDraft: WireGuardClientFields = structuredClone(
+              draft.wireguard ?? {
+                addresses: "",
+                public_key: "",
+                endpoint_host: "",
+                endpoint_port: 51820,
+                endpoint_ip: null,
+                dns: "",
+                persistent_keepalive_s: 21,
+              },
             );
+            const syncWg = () => {
+              if (draft.provider === "custom") {
+                draft.wireguard = structuredClone(wgDraft);
+              }
+            };
+
+            const paintCreds = () => {
+              host.replaceChildren();
+              if (chosenProvider!.id === "custom" || chosenProvider!.id === "purevpn") {
+                let rawConf = "";
+                const confBox = el("textarea", {
+                  rows: "5",
+                  class: "w-full rounded border border-white/10 bg-black/50 p-2 font-mono text-[11px] text-neutral-200 placeholder-neutral-600 focus:border-emerald-500/50 focus:outline-none",
+                  placeholder: "[Interface]\nPrivateKey=...\nAddress=172.21.164.227\nDNS=10.6.4.3\n[Peer]\nPublicKey=...\nEndpoint=sx060289-ikev.dnsdialer.com:51820",
+                }) as HTMLTextAreaElement;
+                confBox.addEventListener("input", () => { rawConf = confBox.value; });
+                const importErr = el("span", { class: "text-[11px] text-rose-400" });
+                const parseBtn = btn("Import .conf & switch to Custom WireGuard", async () => {
+                  importErr.textContent = "";
+                  try {
+                    const res = await vpnOutboundApi.parseConf(rawConf);
+                    draft.provider = "custom";
+                    chosenProvider = outbound!.providers.find((p) => p.id === "custom");
+                    Object.assign(wgDraft, res.wireguard);
+                    draft.wireguard = structuredClone(wgDraft);
+                    draft.enabled = true;
+                    confBox.value = "";
+                    rawConf = "";
+                    showToast({
+                      tone: "ok",
+                      title: "WireGuard .conf imported",
+                      message: `Endpoint ${res.wireguard.endpoint_host}:${res.wireguard.endpoint_port} ready${res.private_key_stored ? " (PrivateKey stored in CUSTOM_WG_KEY)" : ""}.`,
+                    });
+                    paintCreds();
+                  } catch (err) {
+                    importErr.textContent = errorText(err);
+                  }
+                }, "primary", true);
+                host.append(
+                  el("div", { class: "rounded-md border border-emerald-500/20 bg-emerald-950/15 p-2.5 flex flex-col gap-2" }, [
+                    el("div", { class: "text-[11px] font-medium text-emerald-300", text: "Paste PureVPN / manual WireGuard .conf" }),
+                    confBox,
+                    el("div", { class: "flex flex-wrap items-center gap-2" }, [parseBtn, importErr]),
+                  ]),
+                );
+              }
+
+              for (const fieldSpec of chosenProvider!.fields) {
+                const input = textInput("", (v) => {
+                  pendingSecrets.set(fieldSpec.secret_hint, v);
+                }, { placeholder: chosenProvider!.id === "custom" ? "already stored if imported above (leave blank to keep)" : "paste and it is stored on save" });
+                input.setAttribute("type", "password");
+                host.append(
+                  field(fieldSpec.label, input,
+                    `Stored as secret ${fieldSpec.secret_hint} and referenced as {{secret.${fieldSpec.secret_hint}}} in compose.`),
+                );
+              }
+
+              if (chosenProvider!.id === "custom") {
+                host.append(
+                  el("div", { class: "grid grid-cols-1 sm:grid-cols-2 gap-2" }, [
+                    field("Interface Address (CIDR)", textInput(wgDraft.addresses, (v) => { wgDraft.addresses = v.trim(); syncWg(); }, { placeholder: "172.21.164.227/32" })),
+                    field("Peer Public Key", textInput(wgDraft.public_key, (v) => { wgDraft.public_key = v.trim(); syncWg(); }, { placeholder: "HubQ87..." })),
+                    field("Endpoint Host", textInput(wgDraft.endpoint_host, (v) => { wgDraft.endpoint_host = v.trim(); syncWg(); }, { placeholder: "sx060289-ikev.dnsdialer.com" })),
+                    field("Endpoint Port", numberInput(wgDraft.endpoint_port || 51820, (v) => { wgDraft.endpoint_port = v; syncWg(); }, { min: 1, max: 65535 })),
+                    field("Tunnel DNS", textInput(wgDraft.dns, (v) => { wgDraft.dns = v.trim(); syncWg(); }, { placeholder: "10.6.4.3" })),
+                    field("Keepalive (sec)", numberInput(wgDraft.persistent_keepalive_s ?? 21, (v) => { wgDraft.persistent_keepalive_s = v || null; syncWg(); }, { min: 0, max: 600 })),
+                  ]),
+                );
+              } else {
+                host.append(
+                  field(
+                    "Preferred countries",
+                    listInput(draft.countries, (values) => { draft.countries = values; }, { placeholder: "Sweden, Netherlands" }),
+                    "Optional. Comma separated; leave blank to let the provider choose the fastest server.",
+                  ),
+                );
+              }
+            };
+            paintCreds();
           },
         },
         {
@@ -1144,7 +1295,12 @@ export function createVpnPage(): PageHandle {
 
   async function loadOutbound(): Promise<void> {
     try {
-      outbound = await vpnOutboundApi.state();
+      const [outState, scStatus] = await Promise.all([
+        vpnOutboundApi.state(),
+        vpnOutboundApi.status().catch(() => null),
+      ]);
+      outbound = outState;
+      sidecarStatus = scStatus;
     } catch {
       outbound = null;
     }

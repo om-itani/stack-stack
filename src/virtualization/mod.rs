@@ -20,6 +20,7 @@
 //! difference between a usable guest and an unusable one.
 
 pub mod cloudinit;
+pub mod community_scripts;
 pub mod host;
 pub mod images;
 pub mod iso9660;

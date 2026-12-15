@@ -2111,6 +2111,43 @@ export interface HostCapabilities {
   uefi: boolean;
 }
 
+export interface CommunityScriptEntry {
+  slug: string;
+  name: string;
+  kind: "ct" | "vm";
+  categories: string[];
+  os: string;
+  version: string;
+  template_id?: string | null;
+  cpu: number;
+  ram_mb: number;
+  disk_gb: number;
+  unprivileged: boolean;
+  nesting: boolean;
+  port?: number | null;
+  source_url?: string | null;
+  github_url?: string | null;
+  description?: string | null;
+  has_install_script: boolean;
+  compat: "lxc-ready" | "vm-only" | "proxmox-host";
+  compat_note?: string | null;
+}
+
+export interface CommunityScriptsCatalog {
+  synced_unix: number;
+  source_repo: string;
+  total: number;
+  lxc_ready: number;
+  scripts: CommunityScriptEntry[];
+}
+
+export interface CommunityScriptDeployResult {
+  ok: boolean;
+  id: string;
+  job_id: string;
+  message: string;
+}
+
 export interface VirtState {
   config: VirtualizationConfig;
   problems: Problem[];
@@ -2205,6 +2242,27 @@ export const virtApi = {
     jsonRequest<ActionReport>(`/api/virt/cts/${encodeURIComponent(id)}/password`, "POST", {
       password,
     }),
+
+  communityScripts: () => request<CommunityScriptsCatalog>("/api/virt/community-scripts"),
+  syncCommunityScripts: () =>
+    post<CommunityScriptsCatalog>("/api/virt/community-scripts/sync"),
+  deployCommunityScript: (
+    slug: string,
+    params: {
+      id?: string;
+      name?: string;
+      cores?: number;
+      memory_mb?: number;
+      disk_gb?: number;
+      bridge?: string;
+      password?: string;
+    },
+  ) =>
+    jsonRequest<CommunityScriptDeployResult>(
+      `/api/virt/community-scripts/${encodeURIComponent(slug)}/deploy`,
+      "POST",
+      params,
+    ),
 };
 
 /** A blank VM with the same defaults the backend uses. */
@@ -2891,11 +2949,22 @@ export interface VpnCandidate {
   ports: number[];
 }
 
+export interface WireGuardClientFields {
+  addresses: string;
+  public_key: string;
+  endpoint_host: string;
+  endpoint_port: number;
+  endpoint_ip?: string | null;
+  dns: string;
+  persistent_keepalive_s?: number | null;
+}
+
 export interface VpnOutboundConfig {
   enabled: boolean;
   provider: string;
   countries: string[];
   routed: string[];
+  wireguard?: WireGuardClientFields | null;
 }
 
 export interface VpnOutboundState {
@@ -2912,9 +2981,28 @@ export interface VpnSecretStatus {
   present: boolean;
 }
 
+export interface VpnParseConfResult {
+  ok: boolean;
+  private_key_stored: boolean;
+  wireguard: WireGuardClientFields;
+}
+
+export interface VpnSidecarStatus {
+  container_running: boolean;
+  tunnel_status: string | null;
+  public_ip: string | null;
+  country: string | null;
+  city: string | null;
+}
+
 export const vpnOutboundApi = {
   state: () => request<VpnOutboundState>("/api/vpn/outbound"),
   save: (config: VpnOutboundConfig) =>
     jsonRequest<{ ok: boolean }>("/api/vpn/outbound/config", "POST", { config }),
   credentials: () => request<VpnSecretStatus[]>("/api/vpn/outbound/credentials"),
+  parseConf: (conf: string) =>
+    jsonRequest<VpnParseConfResult>("/api/vpn/outbound/parse-conf", "POST", { conf }),
+  deploy: (action: "up" | "down") =>
+    jsonRequest<{ ok: boolean; output: string }>("/api/vpn/outbound/deploy", "POST", { action }, { timeoutMs: 120_000 }),
+  status: () => request<VpnSidecarStatus>("/api/vpn/outbound/status", { cache: "no-store" }),
 };

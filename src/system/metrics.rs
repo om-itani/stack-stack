@@ -96,6 +96,8 @@ pub struct Snapshot {
     pub disks: Vec<Disk>,
     pub networks: Vec<Network>,
     pub smart: Vec<Smart>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dns: Option<crate::networking::dns_filter::DnsAnalyticsSnapshot>,
     #[serde(skip)]
     pub serialized: OnceLock<Arc<str>>,
 }
@@ -161,6 +163,7 @@ impl Sampler {
             disks: sample_disks(cfg),
             networks: networks.values().cloned().collect::<Vec<_>>(),
             smart: self.smart.get(cfg.smart_interval_s),
+            dns: None,
             serialized: OnceLock::new(),
         }
     }

@@ -32,6 +32,7 @@ pub fn spawn_sampler(state: AppState, cfg: Config) {
     let history = state.history;
     let ws_clients = Arc::clone(&state.ws_clients);
     let wake = Arc::clone(&state.telemetry_wake);
+    let dns_filter = state.network.dns_filter.clone();
 
     tokio::spawn(async move {
         let mut sampler = Sampler::new();
@@ -61,8 +62,10 @@ pub fn spawn_sampler(state: AppState, cfg: Config) {
             // async worker threads.
             let mut taken = std::mem::take(&mut sampler);
             let cfg = cfg.clone();
+            let dns_filter = dns_filter.clone();
             let collected = tokio::task::spawn_blocking(move || {
-                let snapshot = taken.sample(&cfg);
+                let mut snapshot = taken.sample(&cfg);
+                snapshot.dns = Some(dns_filter.analytics_snapshot());
                 // Pre-serialize into JSON on the blocking thread pool so connected
                 // WebSocket clients can fan out in O(1) without repeated serialization.
                 let _ = snapshot.serialized_json();

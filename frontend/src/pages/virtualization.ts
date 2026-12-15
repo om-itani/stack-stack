@@ -18,6 +18,8 @@ import { showToast } from "../toast";
 import type {
   ActionReport,
   ApiFailure,
+  CommunityScriptEntry,
+  CommunityScriptsCatalog,
   CpuModel,
   CtConfig,
   GuestImage,
@@ -122,7 +124,7 @@ export function createVirtualizationPage(): PageHandle {
   let activeTab = "guests";
   const applyUrlSegments = (segs: string[]): boolean => {
     const sub = segs[1];
-    if ((sub === "guests" || sub === "images" || sub === "host") && activeTab !== sub) {
+    if ((sub === "guests" || sub === "templates" || sub === "images" || sub === "host") && activeTab !== sub) {
       activeTab = sub;
       return true;
     }
@@ -156,6 +158,12 @@ export function createVirtualizationPage(): PageHandle {
       build: buildGuests,
     },
     {
+      id: "templates",
+      label: "Scripts",
+      hint: "One-click deploy 700+ Proxmox Community Scripts directly into native LXC containers.",
+      build: buildTemplates,
+    },
+    {
       id: "images",
       label: "Images",
       hint: "Manage cached cloud images and ISO installers used to provision new virtual machines.",
@@ -183,6 +191,312 @@ export function createVirtualizationPage(): PageHandle {
 
   function errorText(err: unknown): string {
     return err instanceof Error ? err.message : String(err);
+  }
+
+  // --- templates tab: Community Scripts LXC catalog & deploy ---------------
+
+  let csCatalog: CommunityScriptsCatalog | null = null;
+  let csLoading = false;
+  let csSyncing = false;
+  let csQuery = "";
+  let csCompat: "all" | "lxc-ready" | "other" = "lxc-ready";
+  let csCategory = "all";
+  let csShowAll = false;
+
+  async function ensureCommunityCatalog(forceReload = false): Promise<void> {
+    if (csLoading || (csCatalog !== null && !forceReload)) return;
+    csLoading = true;
+    try {
+      csCatalog = await virtApi.communityScripts();
+    } catch (err) {
+      setStatus(`Community scripts load failed: ${errorText(err)}`, "error");
+    } finally {
+      csLoading = false;
+      if (activeTab === "templates") renderTabs(true);
+    }
+  }
+
+  function openDeployScriptModal(entry: CommunityScriptEntry): void {
+    const modal = openModal(`Deploy ${entry.name} (LXC)`, "max-w-lg");
+    let customId = `cs-${entry.slug}`.slice(0, 36).replace(/[^a-z0-9_-]/g, "-");
+    let customName = entry.name;
+    let cores = entry.cpu || 2;
+    let memoryMb = entry.ram_mb || 1024;
+    let bridge = bridgeOptions()[0]?.[0] ?? "br0";
+    let password = "";
+
+    const feedback = el("div", { class: "tabular text-[11px] text-neutral-400 min-h-4" });
+    const summary = el("div", {
+      class: "rounded border border-[var(--line)] bg-white/[0.02] p-2.5 text-[11px] text-neutral-300 flex flex-col gap-1",
+    });
+    summary.append(
+      el("div", {
+        class: "font-medium text-neutral-100",
+        text: `${entry.name} (${entry.slug}) · base: ${entry.template_id ?? entry.os}`,
+      }),
+      el("div", {
+        class: "text-neutral-400",
+        text: `Defaults: ${entry.cpu} vCPU · ${entry.ram_mb} MiB RAM · ${entry.unprivileged ? "unprivileged" : "privileged"}${entry.port ? ` · HTTP port ${entry.port}` : ""}`,
+      }),
+    );
+    if (entry.compat_note) {
+      summary.append(el("div", { class: "text-[10px] text-amber-300", text: entry.compat_note }));
+    }
+
+    const deployBtn = btn("Deploy container", async () => {
+      deployBtn.disabled = true;
+      feedback.className = "tabular text-[11px] text-neutral-400 min-h-4";
+      feedback.textContent = "Queuing LXC creation & Community Script install…";
+      try {
+        const res = await virtApi.deployCommunityScript(entry.slug, {
+          id: customId.trim() || undefined,
+          name: customName.trim() || undefined,
+          cores,
+          memory_mb: memoryMb,
+          bridge,
+          password: password || undefined,
+        });
+        showToast({
+          tone: "ok",
+          title: `Deploying ${entry.name}`,
+          message: `Container ${res.id} queued. Tracking progress in Activity.`,
+        });
+        window.dispatchEvent(new Event("stack-stack:activity-open"));
+        modal.close();
+        activeTab = "guests";
+        syncSubRoute("virtualization", ["guests"]);
+        await load();
+      } catch (err) {
+        feedback.className = "tabular text-[11px] text-rose-400 min-h-4";
+        feedback.textContent = errorText(err);
+      } finally {
+        deployBtn.disabled = false;
+      }
+    }, "primary");
+
+    const cancelBtn = btn("Cancel", () => modal.close());
+
+    modal.body.append(
+      summary,
+      el("div", { class: "grid grid-cols-1 sm:grid-cols-2 gap-2.5" }, [
+        field("Container ID", textInput(customId, (v) => { customId = v; }, { placeholder: "cs-app" })),
+        field("Display Name", textInput(customName, (v) => { customName = v; }, { placeholder: entry.name })),
+        field("CPU Cores", numberInput(cores, (v) => { cores = Math.max(1, v); }, { min: 1, max: 32 })),
+        field("Memory (MiB)", numberInput(memoryMb, (v) => { memoryMb = Math.max(128, v); }, { min: 128, max: 65536 })),
+        field("Bridge", select(bridge, bridgeOptions(), (v) => { bridge = v; })),
+        field("Root Password (optional)", textInput("", (v) => { password = v; }, { type: "password", placeholder: "Leave empty for console attach" })),
+      ]),
+      feedback,
+      el("div", { class: "flex justify-end gap-2 border-t border-[var(--line)] pt-2" }, [cancelBtn, deployBtn]),
+    );
+  }
+
+  function buildTemplates(): HTMLElement {
+    void ensureCommunityCatalog();
+    const layout = el("div", { class: "flex flex-col gap-3" });
+
+    const toolbar = el("div", {
+      class: "panel flex flex-wrap items-center justify-between gap-2 px-3 py-2.5",
+    });
+    const metaText = csCatalog && csCatalog.total > 0
+      ? `${csCatalog.total} scripts (${csCatalog.lxc_ready} LXC-ready) · synced ${csCatalog.synced_unix > 0 ? new Date(csCatalog.synced_unix * 1000).toLocaleString() : "recently"}`
+      : csLoading
+        ? "Loading cached Community Scripts catalog…"
+        : "Not synced yet — click Sync catalog to fetch 700+ scripts from community-scripts/ProxmoxVE.";
+
+    const syncBtn = btn(csSyncing ? "Syncing…" : "Sync catalog", async () => {
+      if (csSyncing) return;
+      csSyncing = true;
+      syncBtn.disabled = true;
+      setStatus("Syncing Proxmox Community Scripts catalog…", "muted");
+      try {
+        csCatalog = await virtApi.syncCommunityScripts();
+        showToast({
+          tone: "ok",
+          title: "Community Scripts synced",
+          message: `${csCatalog.lxc_ready} LXC-ready recipes (${csCatalog.total} total).`,
+        });
+        setStatus(`${csCatalog.lxc_ready} LXC-ready scripts ready`, "ok");
+      } catch (err) {
+        setStatus(errorText(err), "error");
+        showToast({ tone: "error", title: "Catalog sync failed", message: errorText(err) });
+      } finally {
+        csSyncing = false;
+        renderTabs(true);
+      }
+    }, csCatalog && csCatalog.total > 0 ? "default" : "primary", true);
+    syncBtn.disabled = csSyncing;
+
+    toolbar.append(
+      el("div", { class: "flex flex-col gap-0.5 min-w-0" }, [
+        el("div", { class: "text-[12px] font-medium text-neutral-100", text: "Community Scripts Catalog" }),
+        el("div", { class: "text-[11px] text-neutral-400 truncate", text: metaText }),
+      ]),
+      syncBtn,
+    );
+    layout.append(toolbar);
+
+    const scripts = csCatalog?.scripts ?? [];
+    if (scripts.length === 0) {
+      layout.append(
+        emptyNote(
+          csLoading
+            ? "Loading local cache…"
+            : "Click 'Sync catalog' above to download the Community Scripts index (~2.5 MB tarball, cached locally).",
+        ),
+      );
+      return layout;
+    }
+
+    const catCounts = new Map<string, number>();
+    for (const s of scripts) {
+      for (const c of s.categories) {
+        catCounts.set(c, (catCounts.get(c) ?? 0) + 1);
+      }
+    }
+    const topCats = [...catCounts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 25)
+      .map(([c, n]) => [c, `${c} (${n})`] as [string, string]);
+
+    const filtersBar = el("div", { class: "flex flex-wrap items-center gap-2" });
+    const searchInput = textInput(csQuery, (v) => {
+      csQuery = v;
+      csShowAll = false;
+      renderTabs(true);
+    }, { placeholder: "Search apps (jellyfin, pihole, it-tools, port:3000)…" });
+    searchInput.className += " min-w-[220px] flex-1";
+
+    const pill = (key: "all" | "lxc-ready" | "other", label: string) => {
+      const active = csCompat === key;
+      return button(
+        label,
+        active ? "border-emerald-500/70 bg-emerald-500/15 text-emerald-300 font-medium" : "text-neutral-400",
+        () => {
+          csCompat = key;
+          csShowAll = false;
+          renderTabs(true);
+        },
+      );
+    };
+    const catSel = select(csCategory, [["all", "All categories"], ...topCats], (v) => {
+      csCategory = v;
+      csShowAll = false;
+      renderTabs(true);
+    });
+    catSel.className += " w-auto min-w-[160px]";
+
+    filtersBar.append(
+      searchInput,
+      pill("lxc-ready", `LXC ready (${scripts.filter((s) => s.compat === "lxc-ready").length})`),
+      pill("all", `All (${scripts.length})`),
+      pill("other", "VM / Host"),
+      catSel,
+    );
+    layout.append(filtersBar);
+
+    const q = csQuery.trim().toLowerCase();
+    const filtered = scripts.filter((s) => {
+      if (csCompat === "lxc-ready" && s.compat !== "lxc-ready") return false;
+      if (csCompat === "other" && s.compat === "lxc-ready") return false;
+      if (csCategory !== "all" && !s.categories.includes(csCategory)) return false;
+      if (!q) return true;
+      return (
+        s.name.toLowerCase().includes(q) ||
+        s.slug.toLowerCase().includes(q) ||
+        s.os.toLowerCase().includes(q) ||
+        s.categories.some((c) => c.includes(q)) ||
+        (s.port ? `port:${s.port}`.includes(q) || String(s.port) === q : false)
+      );
+    });
+
+    if (filtered.length === 0) {
+      layout.append(emptyNote("No matching scripts found. Try clearing filters or searching another term."));
+      return layout;
+    }
+
+    const limit = csShowAll ? filtered.length : Math.min(filtered.length, 60);
+    const grid = el("div", { class: "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5" });
+
+    for (const s of filtered.slice(0, limit)) {
+      const card = el("div", {
+        class: "panel flex flex-col justify-between gap-2 p-3 hover:border-white/20 transition-colors",
+      });
+      const compatBadge =
+        s.compat === "lxc-ready"
+          ? badge("LXC ready", "ok")
+          : s.compat === "vm-only"
+            ? badge("VM only", "warn")
+            : badge("Host addon", "muted");
+      const osTag = badge(`${s.os}${s.version ? ` ${s.version}` : ""}`, "info");
+      const specs = [
+        `${s.cpu}c`,
+        `${s.ram_mb} MiB`,
+        `${s.disk_gb} GiB`,
+        s.port ? `:${s.port}` : null,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+
+      const top = el("div", { class: "flex flex-col gap-1.5" }, [
+        el("div", { class: "flex items-start justify-between gap-2" }, [
+          el("div", { class: "min-w-0" }, [
+            el("div", { class: "text-[12px] font-semibold text-neutral-100 truncate", text: s.name }),
+            el("div", { class: "tabular text-[10px] text-neutral-500 font-mono truncate", text: `${s.slug} · ${specs}` }),
+          ]),
+          compatBadge,
+        ]),
+        el("div", { class: "flex flex-wrap items-center gap-1" }, [
+          osTag,
+          ...s.categories.slice(0, 3).map((c) => badge(c, "muted")),
+        ]),
+      ]);
+      if (s.compat_note) {
+        top.append(el("div", { class: "text-[10px] text-neutral-400 leading-snug", text: s.compat_note }));
+      }
+
+      const actionsRow = el("div", { class: "flex items-center justify-between gap-2 border-t border-[var(--line)] pt-2" });
+      if (s.source_url) {
+        const docsLink = el("a", {
+          href: s.source_url,
+          target: "_blank",
+          rel: "noopener noreferrer",
+          class: "text-[10px] text-sky-400 hover:underline truncate",
+          text: "Docs ↗",
+        });
+        actionsRow.append(docsLink);
+      } else {
+        actionsRow.append(el("span"));
+      }
+
+      if (s.compat === "lxc-ready") {
+        const depBtn = btn("Deploy LXC", () => openDeployScriptModal(s), "primary", true);
+        if (!state?.host.lxc) {
+          depBtn.disabled = true;
+          depBtn.title = "LXC is not available on this host";
+        }
+        actionsRow.append(depBtn);
+      } else if (s.compat === "vm-only") {
+        actionsRow.append(btn("Create VM…", () => openVmWizard(), "ghost", true));
+      } else {
+        const dis = btn("Host addon", () => undefined, "ghost", true);
+        dis.disabled = true;
+        actionsRow.append(dis);
+      }
+
+      card.append(top, actionsRow);
+      grid.append(card);
+    }
+
+    layout.append(grid);
+    if (!csShowAll && filtered.length > limit) {
+      const moreBtn = btn(`Show all ${filtered.length} matching scripts`, () => {
+        csShowAll = true;
+        renderTabs(true);
+      });
+      layout.append(el("div", { class: "flex justify-center pt-1" }, [moreBtn]));
+    }
+    return layout;
   }
 
   // --- images tab: custom sources and the download cache ------------------

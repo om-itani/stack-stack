@@ -78,11 +78,43 @@ pub struct DnsQuerySnapshot {
     pub entries: Vec<DnsQueryEntry>,
 }
 
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct DnsBucketPoint {
+    pub ts_s: u64,
+    pub total: u32,
+    pub blocked: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DnsTopEntry {
+    pub name: String,
+    pub count: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct DnsAnalyticsSnapshot {
+    pub listening: bool,
+    pub paused: bool,
+    pub paused_until: u64,
+    pub rules_count: usize,
+    pub total_queries: u64,
+    pub blocked_queries: u64,
+    pub blocked_pct: f32,
+    pub queries_per_min: u64,
+    pub series_60s: Vec<DnsBucketPoint>,
+    pub top_blocked: Vec<DnsTopEntry>,
+}
+
+const DNS_RING_SECS: usize = 60;
+const MAX_TOP_BLOCKED: usize = 2048;
+
 struct TelemetryState {
     total_queries: AtomicU64,
     blocked_queries: AtomicU64,
     pause_until: AtomicU64,
     log: Mutex<VecDeque<DnsQueryEntry>>,
+    ring: Mutex<Vec<DnsBucketPoint>>,
+    blocked_counts: Mutex<HashMap<String, u64>>,
 }
 
 impl TelemetryState {
@@ -92,6 +124,8 @@ impl TelemetryState {
             blocked_queries: AtomicU64::new(0),
             pause_until: AtomicU64::new(0),
             log: Mutex::new(VecDeque::with_capacity(MAX_QUERY_LOG)),
+            ring: Mutex::new(vec![DnsBucketPoint::default(); DNS_RING_SECS]),
+            blocked_counts: Mutex::new(HashMap::new()),
         }
     }
 
@@ -101,14 +135,96 @@ impl TelemetryState {
 
     fn record(&self, entry: DnsQueryEntry) {
         self.total_queries.fetch_add(1, Ordering::Relaxed);
-        if entry.action == "blocked" {
+        let is_blocked = entry.action == "blocked" || entry.action == "client_blocked";
+        if is_blocked {
             self.blocked_queries.fetch_add(1, Ordering::Relaxed);
+            if !entry.qname.is_empty() {
+                let mut counts = self.blocked_counts.lock().expect("dns blocked counts lock");
+                if counts.len() < MAX_TOP_BLOCKED || counts.contains_key(&entry.qname) {
+                    *counts.entry(entry.qname.clone()).or_insert(0) += 1;
+                }
+            }
+        }
+        let sec = entry.ts_ms / 1000;
+        {
+            let mut ring = self.ring.lock().expect("dns ring lock");
+            let idx = (sec as usize) % DNS_RING_SECS;
+            if ring[idx].ts_s != sec {
+                ring[idx] = DnsBucketPoint {
+                    ts_s: sec,
+                    total: 0,
+                    blocked: 0,
+                };
+            }
+            ring[idx].total = ring[idx].total.saturating_add(1);
+            if is_blocked {
+                ring[idx].blocked = ring[idx].blocked.saturating_add(1);
+            }
         }
         let mut guard = self.log.lock().expect("dns filter query log lock");
         if guard.len() >= MAX_QUERY_LOG {
             guard.pop_front();
         }
         guard.push_back(entry);
+    }
+
+    fn analytics(&self, listening: bool, rules_count: usize) -> DnsAnalyticsSnapshot {
+        let now_s = now_unix_secs();
+        let pause_until = self.pause_until.load(Ordering::Relaxed);
+        let paused = pause_until > now_s;
+        let total_queries = self.total_queries.load(Ordering::Relaxed);
+        let blocked_queries = self.blocked_queries.load(Ordering::Relaxed);
+        let blocked_pct = if total_queries == 0 {
+            0.0
+        } else {
+            ((blocked_queries as f64 / total_queries as f64) * 100.0) as f32
+        };
+
+        let start_s = now_s.saturating_sub((DNS_RING_SECS as u64) - 1);
+        let mut series_60s = Vec::with_capacity(DNS_RING_SECS);
+        let mut queries_per_min: u64 = 0;
+        {
+            let ring = self.ring.lock().expect("dns ring lock");
+            for sec in start_s..=now_s {
+                let slot = &ring[(sec as usize) % DNS_RING_SECS];
+                if slot.ts_s == sec {
+                    queries_per_min = queries_per_min.saturating_add(u64::from(slot.total));
+                    series_60s.push(slot.clone());
+                } else {
+                    series_60s.push(DnsBucketPoint {
+                        ts_s: sec,
+                        total: 0,
+                        blocked: 0,
+                    });
+                }
+            }
+        }
+
+        let mut top: Vec<DnsTopEntry> = {
+            let counts = self.blocked_counts.lock().expect("dns blocked counts lock");
+            counts
+                .iter()
+                .map(|(name, &count)| DnsTopEntry {
+                    name: name.clone(),
+                    count,
+                })
+                .collect()
+        };
+        top.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+        top.truncate(5);
+
+        DnsAnalyticsSnapshot {
+            listening,
+            paused,
+            paused_until: if paused { pause_until } else { 0 },
+            rules_count,
+            total_queries,
+            blocked_queries,
+            blocked_pct,
+            queries_per_min,
+            series_60s,
+            top_blocked: top,
+        }
     }
 }
 
@@ -941,6 +1057,20 @@ impl DnsFilter {
         }
         let rules = Arc::clone(&self.inner.rules.read().expect("dns filter rules lock"));
         Some(rules.blocked.contains(qname))
+    }
+
+    /// Return real-time 60s DNS query & block analytics for the System dashboard.
+    pub fn analytics_snapshot(&self) -> DnsAnalyticsSnapshot {
+        let rules_count = self
+            .inner
+            .rules
+            .read()
+            .expect("dns filter rules lock")
+            .blocked
+            .len();
+        self.inner
+            .telemetry
+            .analytics(self.is_listening(), rules_count)
     }
 
     /// Bytes held by the installed rule snapshot, for the blocklist panel.
@@ -2113,5 +2243,45 @@ mod tests {
             global.decide_for_client(Some(&restricted), "doubleclick.net", false),
             (Decision::NxDomain, Some("client_blocked"))
         );
+    }
+
+    #[test]
+    fn analytics_snapshot_rolls_60s_buckets_and_top_blocked() {
+        let filter = DnsFilter::new();
+        filter.install(rules(&["ads.example.com", "tracker.test"], &[], &[]));
+        let now_ms = now_unix_ms();
+        filter.inner.telemetry.record(DnsQueryEntry {
+            ts_ms: now_ms,
+            client_ip: "10.0.0.10".to_string(),
+            qname: "ads.example.com".to_string(),
+            qtype: "A".to_string(),
+            action: "blocked",
+            latency_us: 12,
+        });
+        filter.inner.telemetry.record(DnsQueryEntry {
+            ts_ms: now_ms,
+            client_ip: "10.0.0.10".to_string(),
+            qname: "ads.example.com".to_string(),
+            qtype: "A".to_string(),
+            action: "blocked",
+            latency_us: 10,
+        });
+        filter.inner.telemetry.record(DnsQueryEntry {
+            ts_ms: now_ms,
+            client_ip: "10.0.0.10".to_string(),
+            qname: "example.org".to_string(),
+            qtype: "A".to_string(),
+            action: "passed",
+            latency_us: 200,
+        });
+
+        let snap = filter.analytics_snapshot();
+        assert_eq!(snap.rules_count, 2);
+        assert_eq!(snap.total_queries, 3);
+        assert_eq!(snap.blocked_queries, 2);
+        assert_eq!(snap.queries_per_min, 3);
+        assert_eq!(snap.series_60s.len(), 60);
+        assert_eq!(snap.top_blocked[0].name, "ads.example.com");
+        assert_eq!(snap.top_blocked[0].count, 2);
     }
 }

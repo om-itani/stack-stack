@@ -60,6 +60,30 @@ export interface Smart {
   power_on_hours: number | null;
 }
 
+export interface DnsBucketPoint {
+  ts_s: number;
+  total: number;
+  blocked: number;
+}
+
+export interface DnsTopEntry {
+  name: string;
+  count: number;
+}
+
+export interface DnsAnalyticsSnapshot {
+  listening: boolean;
+  paused: boolean;
+  paused_until: number;
+  rules_count: number;
+  total_queries: number;
+  blocked_queries: number;
+  blocked_pct: number;
+  queries_per_min: number;
+  series_60s: DnsBucketPoint[];
+  top_blocked: DnsTopEntry[];
+}
+
 export interface Snapshot {
   ts_ms: number;
   hostname: string;
@@ -70,6 +94,7 @@ export interface Snapshot {
   disks: Disk[];
   networks: Network[];
   smart: Smart[];
+  dns?: DnsAnalyticsSnapshot;
 }
 
 export type LinkState = "connecting" | "live" | "down" | "polling";

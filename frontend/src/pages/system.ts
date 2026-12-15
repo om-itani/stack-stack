@@ -13,13 +13,15 @@
 import { containersApi, metricsApi, proxyApi, systemPowerApi } from "../api";
 import type { Container, HistoryRange, HistoryPoint, PowerProfileStatus, PowerScheduleConfig, ProxyRoute } from "../api";
 import { Sparkline } from "../spark";
+import { navigateAndShow } from "../router";
 import type { Telemetry } from "../telemetry";
-import type { Disk, Network, Smart, Snapshot } from "../telemetry";
+import type { Disk, DnsAnalyticsSnapshot, Network, Smart, Snapshot } from "../telemetry";
 import { animateNumber, btn, bytes, confirmDialog, el, emptyNote, field, fill, must, openModal, pageHead, percent, rate, select, textInput } from "../ui";
 import { buildSmartPanel } from "./smartPanel";
 
 const EMERALD = "#34d399";
 const SKY = "#38bdf8";
+const ROSE = "#d26954";
 
 interface CustomBookmark {
   id: string;
@@ -214,6 +216,22 @@ const MARKUP = `
     </div>
   </section>
 
+  <section class="panel flex min-h-[140px] flex-col">
+    <div class="panel-title flex items-center justify-between gap-2 border-b border-white/5 px-3 py-1.5 text-[10px]">
+      <span>DNS Shield &amp; Threats</span>
+      <span data-ref="dns-status" class="text-[10px] font-mono text-neutral-500">probing…</span>
+      <button type="button" data-ref="dns-logs-link" class="ml-auto text-[10px] text-sky-400 hover:underline cursor-pointer">Query log →</button>
+    </div>
+    <div class="flex min-h-0 flex-1 flex-col gap-1.5 px-3 py-1.5">
+      <div class="flex items-baseline justify-between gap-2">
+        <span data-ref="dns-blocked" class="tabular stat text-2xl leading-none text-rose-400">—</span>
+        <span data-ref="dns-meta" class="tabular text-[11px] text-neutral-500">—</span>
+      </div>
+      <div class="flex flex-col gap-0.5" data-ref="dns-sparks"></div>
+      <div data-ref="dns-top" class="flex flex-wrap gap-1 pt-0.5 text-[10px] text-neutral-500"></div>
+    </div>
+  </section>
+
   <section class="panel">
     <div class="panel-title border-b border-white/5 px-3 py-1.5 text-[10px]">Filesystems</div>
     <div data-ref="disks"><div class="px-4 py-6 text-center text-neutral-500">reading mounted filesystems…</div></div>
@@ -263,6 +281,17 @@ export function createSystemPage(telemetry: Telemetry): PageHandle {
   const memBuffersEl = ref<HTMLElement>("mem-buffers");
   const memAvailEl = ref<HTMLElement>("mem-avail");
   const memSwapEl = ref<HTMLElement>("mem-swap");
+  const dnsStatusEl = ref<HTMLElement>("dns-status");
+  const dnsBlockedEl = ref<HTMLElement>("dns-blocked");
+  const dnsMetaEl = ref<HTMLElement>("dns-meta");
+  const dnsSparksEl = ref<HTMLElement>("dns-sparks");
+  const dnsTopEl = ref<HTMLElement>("dns-top");
+  ref<HTMLButtonElement>("dns-logs-link").addEventListener("click", () => {
+    navigateAndShow(["network", "services", "adblock", "queries"]);
+  });
+  const dnsTotalSpark = new Sparkline(60, { color: SKY });
+  const dnsBlockedSpark = new Sparkline(60, { color: ROSE });
+  dnsSparksEl.append(dnsTotalSpark.element, dnsBlockedSpark.element);
   const netsEl = ref<HTMLElement>("nets");
   const netHistoryEl = ref<HTMLElement>("net-history");
   const disksEl = ref<HTMLElement>("disks");
@@ -809,6 +838,47 @@ export function createSystemPage(telemetry: Telemetry): PageHandle {
     renderNetworks(snapshot.networks);
     renderDisks(snapshot.disks);
     renderSmart(snapshot.smart);
+    renderDns(snapshot.dns);
+  }
+
+  function renderDns(dns?: DnsAnalyticsSnapshot): void {
+    if (!dns) {
+      dnsStatusEl.textContent = "unavailable";
+      return;
+    }
+    const rulesCompact = dns.rules_count >= 1000
+      ? `${(dns.rules_count / 1000).toFixed(0)}k rules`
+      : `${dns.rules_count} rules`;
+    if (dns.paused) {
+      dnsStatusEl.textContent = `paused · ${rulesCompact}`;
+      dnsStatusEl.className = "text-[10px] font-mono text-amber-400";
+    } else if (dns.listening) {
+      dnsStatusEl.textContent = `active · ${rulesCompact}`;
+      dnsStatusEl.className = "text-[10px] font-mono text-emerald-400";
+    } else {
+      dnsStatusEl.textContent = "off";
+      dnsStatusEl.className = "text-[10px] font-mono text-neutral-500";
+    }
+    dnsBlockedEl.textContent = `${dns.blocked_queries.toLocaleString()} blocked`;
+    dnsMetaEl.textContent = `${dns.blocked_pct.toFixed(1)}% · ${dns.queries_per_min}/min · ${dns.total_queries.toLocaleString()} total`;
+    if (dns.series_60s.length > 0) {
+      dnsTotalSpark.set(dns.series_60s.map((p) => p.total));
+      dnsBlockedSpark.set(dns.series_60s.map((p) => p.blocked));
+    }
+    dnsTopEl.replaceChildren();
+    if (dns.top_blocked.length === 0) {
+      dnsTopEl.append(el("span", { class: "text-neutral-600", text: "No blocked threats recorded since boot." }));
+    } else {
+      for (const item of dns.top_blocked.slice(0, 4)) {
+        dnsTopEl.append(
+          el("span", {
+            class: "rounded border border-rose-500/25 bg-rose-500/10 px-1.5 py-0.5 font-mono text-rose-300 truncate max-w-[12rem]",
+            title: `${item.name} (${item.count} blocked)`,
+            text: `${item.name} ×${item.count}`,
+          }),
+        );
+      }
+    }
   }
 
   rangeControl(ref("cpu-range"), cpuRange, selectCpuRange);

@@ -176,6 +176,21 @@ pub fn provider(id: &str) -> Option<&'static Provider> {
     PROVIDERS.iter().find(|p| p.id == id)
 }
 
+/// Parsed manual WireGuard client parameters (e.g. from PureVPN's `wg0.conf` export).
+///
+/// The private key itself stays solely in `secrets.json` (`CUSTOM_WG_KEY`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WireGuardClientFields {
+    pub addresses: String,
+    pub public_key: String,
+    pub endpoint_host: String,
+    pub endpoint_port: u16,
+    pub endpoint_ip: Option<String>,
+    pub dns: String,
+    pub persistent_keepalive_s: Option<u16>,
+}
+
 /// The saved configuration for the outbound tunnel.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -188,6 +203,125 @@ pub struct OutboundConfig {
     pub countries: Vec<String>,
     /// Workloads routed through the tunnel: Docker container names.
     pub routed: Vec<String>,
+    /// Optional manual WireGuard parameters imported from `.conf`.
+    #[serde(default)]
+    pub wireguard: Option<WireGuardClientFields>,
+}
+
+/// Parse a `wg-quick` `.conf` snippet (`[Interface]` / `[Peer]`) such as PureVPN's
+/// Linux WireGuard download. Returns `(optional_private_key, WireGuardClientFields)`.
+pub fn parse_wireguard_conf(raw: &str) -> Result<(Option<String>, WireGuardClientFields), ApiError> {
+    let mut section = "";
+    let mut private_key: Option<String> = None;
+    let mut addresses = Vec::new();
+    let mut dns_list = Vec::new();
+    let mut public_key = String::new();
+    let mut endpoint_raw = String::new();
+    let mut keepalive: Option<u16> = None;
+
+    for line in raw.lines() {
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            section = trimmed[1..trimmed.len() - 1].trim();
+            continue;
+        }
+        let Some((k, v)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let key = k.trim().to_ascii_lowercase();
+        let val = v.trim();
+        match (section.to_ascii_lowercase().as_str(), key.as_str()) {
+            ("interface", "privatekey") if !val.is_empty() => {
+                private_key = Some(val.to_string());
+            }
+            ("interface", "address") => {
+                for part in val.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    if let Ok(v4) = part.parse::<std::net::Ipv4Addr>() {
+                        addresses.push(format!("{v4}/32"));
+                    } else if let Some((ip_part, mask)) = part.split_once('/')
+                        && ip_part.trim().parse::<std::net::Ipv4Addr>().is_ok()
+                        && mask.trim().parse::<u8>().is_ok_and(|m| m <= 32)
+                    {
+                        addresses.push(format!("{}/{}", ip_part.trim(), mask.trim()));
+                    }
+                }
+            }
+            ("interface", "dns") => {
+                for part in val.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    if part.parse::<std::net::Ipv4Addr>().is_ok() {
+                        dns_list.push(part.to_string());
+                    }
+                }
+            }
+            ("peer", "publickey") if !val.is_empty() => {
+                public_key = val.to_string();
+            }
+            ("peer", "endpoint") if !val.is_empty() => {
+                endpoint_raw = val.to_string();
+            }
+            ("peer", "persistentkeepalive") => {
+                if let Ok(secs) = val.parse::<u16>()
+                    && secs > 0
+                {
+                    keepalive = Some(secs);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if public_key.is_empty() {
+        return Err(ApiError::bad_request("WireGuard .conf is missing Peer PublicKey"));
+    }
+    if endpoint_raw.is_empty() {
+        return Err(ApiError::bad_request("WireGuard .conf is missing Peer Endpoint"));
+    }
+    let (endpoint_host, port_str) = endpoint_raw
+        .rsplit_once(':')
+        .ok_or_else(|| ApiError::bad_request("Endpoint must be host:port (e.g. vpn.example.com:51820)"))?;
+    let host_clean = endpoint_host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_string();
+    let endpoint_port: u16 = port_str
+        .trim()
+        .parse()
+        .map_err(|_| ApiError::bad_request("Endpoint port must be a valid UDP port"))?;
+    if host_clean.is_empty() {
+        return Err(ApiError::bad_request("Endpoint host cannot be empty"));
+    }
+
+    let endpoint_ip = if host_clean.parse::<std::net::Ipv4Addr>().is_ok() {
+        Some(host_clean.clone())
+    } else {
+        use std::net::ToSocketAddrs;
+        (host_clean.as_str(), endpoint_port)
+            .to_socket_addrs()
+            .ok()
+            .and_then(|mut addrs| addrs.find(|a| a.is_ipv4()))
+            .map(|addr| addr.ip().to_string())
+    };
+
+    Ok((
+        private_key,
+        WireGuardClientFields {
+            addresses: if addresses.is_empty() {
+                String::new()
+            } else {
+                addresses.join(",")
+            },
+            public_key,
+            endpoint_host: host_clean,
+            endpoint_port,
+            endpoint_ip,
+            dns: dns_list.into_iter().next().unwrap_or_default(),
+            persistent_keepalive_s: keepalive,
+        },
+    ))
 }
 
 /// Validate a config against the provider catalogue and the value rules Gluetun
@@ -235,7 +369,7 @@ pub fn render_sidecar_env(config: &OutboundConfig) -> Vec<(String, String)> {
     let mut env: Vec<(String, String)> = vec![
         ("VPN_SERVICE_PROVIDER".to_string(), provider_service(&config.provider)),
         ("VPN_TYPE".to_string(), "wireguard".to_string()),
-        ("FIREWALL_OUTBOUND_SUBNETS".to_string(), "172.16.0.0/12".to_string()),
+        ("FIREWALL_OUTBOUND_SUBNETS".to_string(), "10.0.0.0/24,172.16.0.0/12".to_string()),
         // Gluetun's own control server, used by the status probe.
         ("HTTP_CONTROL_SERVER_ADDRESS".to_string(), ":8000".to_string()),
     ];
@@ -255,7 +389,66 @@ pub fn render_sidecar_env(config: &OutboundConfig) -> Vec<(String, String)> {
         }
     }
 
+    if config.provider == "custom"
+        && let Some(wg) = &config.wireguard
+    {
+        if !wg.addresses.trim().is_empty() {
+            env.push(("WIREGUARD_ADDRESSES".to_string(), wg.addresses.trim().to_string()));
+        }
+        if !wg.public_key.trim().is_empty() {
+            env.push(("WIREGUARD_PUBLIC_KEY".to_string(), wg.public_key.trim().to_string()));
+        }
+        let endpoint_ip = wg
+            .endpoint_ip
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| wg.endpoint_host.trim());
+        if !endpoint_ip.is_empty() {
+            env.push(("WIREGUARD_ENDPOINT_IP".to_string(), endpoint_ip.to_string()));
+        }
+        if wg.endpoint_port > 0 {
+            env.push(("WIREGUARD_ENDPOINT_PORT".to_string(), wg.endpoint_port.to_string()));
+        }
+        if let Some(keepalive) = wg.persistent_keepalive_s.filter(|v| *v > 0) {
+            env.push((
+                "WIREGUARD_PERSISTENT_KEEPALIVE_INTERVAL".to_string(),
+                format!("{keepalive}s"),
+            ));
+        }
+        if !wg.dns.trim().is_empty() {
+            env.push(("DNS_ADDRESS".to_string(), wg.dns.trim().to_string()));
+        }
+    }
+
     env
+}
+
+/// Standalone Gluetun sidecar compose document safe for direct `deploy_stack`
+/// execution (external workloads join via `network_mode: "container:stack-stack-vpn"`).
+pub fn render_sidecar_only_compose(
+    config: &OutboundConfig,
+    exposed_ports: &[(u16, u16)],
+) -> String {
+    let mut out = String::new();
+    out.push_str("services:\n");
+    out.push_str(&format!("  {SIDECAR_NAME}:\n"));
+    out.push_str(&format!("    image: {SIDECAR_IMAGE}\n"));
+    out.push_str("    container_name: stack-stack-vpn\n");
+    out.push_str("    restart: unless-stopped\n");
+    out.push_str("    cap_add:\n      - NET_ADMIN\n");
+    out.push_str("    devices:\n      - /dev/net/tun:/dev/net/tun\n");
+    out.push_str("    ports:\n");
+    out.push_str("      - \"127.0.0.1:8000:8000\"\n");
+    for (host, container) in exposed_ports {
+        out.push_str(&format!("      - \"{host}:{container}\"\n"));
+    }
+    out.push_str("    environment:\n");
+    for (key, value) in render_sidecar_env(config) {
+        let escaped = value.replace('"', "\\\"");
+        out.push_str(&format!("      {key}: \"{escaped}\"\n"));
+    }
+    out
 }
 
 fn provider_service(id: &str) -> String {
@@ -420,9 +613,54 @@ mod tests {
             provider: "ivpn".to_string(),
             countries: vec!["Iceland".to_string()],
             routed: vec!["qbittorrent".to_string()],
+            wireguard: None,
         };
         save(&path, &config).expect("save");
         assert_eq!(load(&path), config);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_purevpn_wireguard_conf_and_normalizes_address() {
+        let conf = "\
+[Interface]
+PrivateKey=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789ABCDEFG=
+Address=172.21.164.227
+DNS=10.6.4.3,10.6.4.5
+[Peer]
+PublicKey=HubQ87Tuc96GbyeQpTfb1htN3puclHI1mrUmMjvriEk=
+AllowedIPs=0.0.0.0/0
+Endpoint=198.51.100.42:51820
+PersistentKeepalive=21
+";
+        let (priv_key, parsed) = parse_wireguard_conf(conf).expect("parse conf");
+        assert_eq!(
+            priv_key.as_deref(),
+            Some("AbCdEfGhIjKlMnOpQrStUvWxYz0123456789ABCDEFG=")
+        );
+        assert_eq!(parsed.addresses, "172.21.164.227/32");
+        assert_eq!(parsed.dns, "10.6.4.3");
+        assert_eq!(
+            parsed.public_key,
+            "HubQ87Tuc96GbyeQpTfb1htN3puclHI1mrUmMjvriEk="
+        );
+        assert_eq!(parsed.endpoint_host, "198.51.100.42");
+        assert_eq!(parsed.endpoint_port, 51820);
+        assert_eq!(parsed.endpoint_ip.as_deref(), Some("198.51.100.42"));
+        assert_eq!(parsed.persistent_keepalive_s, Some(21));
+
+        let cfg = OutboundConfig {
+            enabled: true,
+            provider: "custom".to_string(),
+            countries: vec![],
+            routed: vec![],
+            wireguard: Some(parsed),
+        };
+        let env = render_sidecar_env(&cfg);
+        assert!(env.iter().any(|(k, v)| k == "WIREGUARD_ADDRESSES" && v == "172.21.164.227/32"));
+        assert!(env.iter().any(|(k, v)| k == "WIREGUARD_ENDPOINT_IP" && v == "198.51.100.42"));
+        assert!(env.iter().any(|(k, v)| k == "WIREGUARD_ENDPOINT_PORT" && v == "51820"));
+        assert!(env.iter().any(|(k, v)| k == "WIREGUARD_PERSISTENT_KEEPALIVE_INTERVAL" && v == "21s"));
+        assert!(env.iter().any(|(k, v)| k == "DNS_ADDRESS" && v == "10.6.4.3"));
     }
 }

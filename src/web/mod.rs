@@ -291,6 +291,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/vpn/outbound/credentials", get(vpn_outbound::credential_status))
         .route("/api/vpn/outbound/compose", get(vpn_outbound::compose))
         .route("/api/vpn/outbound/endpoint", get(vpn_outbound::endpoint))
+        .route("/api/vpn/outbound/parse-conf", post(vpn_outbound::parse_conf))
+        .route("/api/vpn/outbound/deploy", post(vpn_outbound::deploy))
+        .route("/api/vpn/outbound/status", get(vpn_outbound::sidecar_status))
         .route("/api/wireguard", get(wireguard::state))
         .route(
             "/api/wireguard/config",
@@ -439,6 +442,18 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/virt/vms/{id}/vnc/ws",
             get(virtualization::vm_vnc_ws),
+        )
+        .route(
+            "/api/virt/community-scripts",
+            get(virtualization::community_scripts_list),
+        )
+        .route(
+            "/api/virt/community-scripts/sync",
+            post(virtualization::community_scripts_sync),
+        )
+        .route(
+            "/api/virt/community-scripts/{slug}/deploy",
+            post(virtualization::community_scripts_deploy),
         )
         .route("/api/virt/cts", post(virtualization::create_ct))
         .route("/api/virt/cts/{id}/start", post(virtualization::ct_start))
