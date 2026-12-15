@@ -7,7 +7,7 @@
  *   - `keys`: issue and revoke role-capped Bearer API tokens (`stk_...`)
  */
 
-import { authApi, usersApi } from "../api";
+import { authApi, friendlyPasskeyError, usersApi } from "../api";
 import type {
   ApiKeySummary,
   SecurityStateResponse,
@@ -534,7 +534,7 @@ export function createUsersPage(): PageHandle {
             showToast({ title: "2FA disabled", tone: "ok" });
             await load();
           } catch (err) {
-            errBox.textContent = errorText(err);
+            errBox.textContent = friendlyPasskeyError(err);
           }
         }, "danger"),
       ]),
@@ -597,7 +597,7 @@ export function createUsersPage(): PageHandle {
             showToast({ title: "Passkey registered", tone: "ok" });
             await load();
           } catch (err) {
-            errBox.textContent = errorText(err);
+            errBox.textContent = friendlyPasskeyError(err);
           }
         }, "primary"),
       ]),
@@ -676,7 +676,7 @@ export function createUsersPage(): PageHandle {
             modal.close();
             await load();
           } catch (err) {
-            errBox.textContent = errorText(err);
+            errBox.textContent = friendlyPasskeyError(err);
           }
         }, "primary"),
       ]),

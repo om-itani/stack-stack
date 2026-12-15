@@ -659,6 +659,28 @@ export interface ApiKeySummary {
   last_used_at: number | null;
 }
 
+export function friendlyPasskeyError(err: unknown): string {
+  const name = err instanceof DOMException ? err.name : "";
+  const msg = err instanceof Error ? err.message : String(err);
+  if (
+    name === "NotAllowedError" ||
+    name === "AbortError" ||
+    msg.includes("timed out or was not allowed")
+  ) {
+    return "Passkey prompt was cancelled or timed out.";
+  }
+  if (name === "InvalidStateError") {
+    return "This passkey is already registered on your account.";
+  }
+  if (name === "SecurityError") {
+    return "Passkeys require HTTPS or localhost.";
+  }
+  if (name === "NotSupportedError") {
+    return "Passkeys are not supported in this browser or device.";
+  }
+  return msg.replace(/\s*See:\s*https?:\/\/\S+/gi, "").trim() || "Passkey action failed.";
+}
+
 export const authApi = {
   /** Exempt from the gate, so it doubles as the boot check. */
   session: () => request<AuthStatus>("/api/auth/session"),

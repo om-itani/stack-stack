@@ -466,6 +466,7 @@ export function openModal(title: string, width = "max-w-lg"): Modal {
     }
   };
   const close = (): void => {
+    activeDropdownClose?.();
     overlay.remove();
     document.removeEventListener("keydown", onKey);
     if (prevFocus && prevFocus.isConnected) {
@@ -1113,6 +1114,8 @@ export interface Dropdown {
  * and a description on separate lines. This renders the list in-page so it
  * matches the rest of the interface and can carry a second line per option.
  */
+let activeDropdownClose: (() => void) | null = null;
+
 export function dropdown(
   value: string,
   options: { value: string; label: string; hint?: string }[],
@@ -1166,7 +1169,8 @@ export function dropdown(
       hint.textContent = option.hint;
       item.append(hint);
     }
-    item.addEventListener("click", () => {
+    item.addEventListener("click", (e) => {
+      e.stopPropagation();
       current = option.value;
       paint();
       close();
@@ -1175,38 +1179,92 @@ export function dropdown(
     menu.append(item);
   }
 
+  function positionMenu(): void {
+    const rect = trigger.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - rect.bottom - 12;
+    const spaceAbove = rect.top - 12;
+    const openUp = spaceBelow < 180 && spaceAbove > spaceBelow;
+    const maxH = Math.max(120, Math.min(272, openUp ? spaceAbove : spaceBelow));
+
+    menu.style.left = `${Math.round(rect.left)}px`;
+    menu.style.width = `${Math.round(rect.width)}px`;
+    menu.style.maxHeight = `${Math.round(maxH)}px`;
+    if (openUp) {
+      menu.style.top = "";
+      menu.style.bottom = `${Math.round(window.innerHeight - rect.top + 4)}px`;
+    } else {
+      menu.style.bottom = "";
+      menu.style.top = `${Math.round(rect.bottom + 4)}px`;
+    }
+  }
+
   function close(): void {
+    if (!root.classList.contains("dd-open") && !menu.classList.contains("dd-menu-open")) {
+      return;
+    }
     root.classList.remove("dd-open");
+    menu.classList.remove("dd-menu-open");
     trigger.setAttribute("aria-expanded", "false");
+    if (menu.parentElement === document.body) {
+      menu.remove();
+    }
+    if (activeDropdownClose === close) {
+      activeDropdownClose = null;
+    }
     document.removeEventListener("click", onDocClick);
     document.removeEventListener("keydown", onKey);
+    window.removeEventListener("resize", close);
+    window.removeEventListener("scroll", onScroll, true);
   }
 
   function onDocClick(event: MouseEvent): void {
-    if (!root.contains(event.target as Node)) {
+    const target = event.target as Node;
+    if (!root.contains(target) && !menu.contains(target)) {
       close();
     }
   }
 
+  function onScroll(event: Event): void {
+    if (event.target instanceof Node && menu.contains(event.target)) {
+      return;
+    }
+    if (!trigger.isConnected) {
+      close();
+      return;
+    }
+    positionMenu();
+  }
+
   function onKey(event: KeyboardEvent): void {
     if (event.key === "Escape") {
+      event.stopPropagation();
       close();
     }
   }
 
   trigger.addEventListener("click", (event) => {
     event.stopPropagation();
-    const open = root.classList.toggle("dd-open");
-    trigger.setAttribute("aria-expanded", open ? "true" : "false");
-    if (open) {
-      document.addEventListener("click", onDocClick);
-      document.addEventListener("keydown", onKey);
-    } else {
-      close();
+    const wasOpen = root.classList.contains("dd-open");
+    if (activeDropdownClose && activeDropdownClose !== close) {
+      activeDropdownClose();
     }
+    if (wasOpen) {
+      close();
+      return;
+    }
+    root.classList.add("dd-open");
+    menu.classList.add("dd-menu-open");
+    trigger.setAttribute("aria-expanded", "true");
+    document.body.append(menu);
+    positionMenu();
+    activeDropdownClose = close;
+    document.addEventListener("click", onDocClick);
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", onScroll, true);
   });
 
-  root.append(trigger, menu);
+  root.append(trigger);
   paint();
 
   return {

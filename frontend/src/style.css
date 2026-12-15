@@ -836,11 +836,8 @@ select option:checked {
 }
 
 .dd-menu {
-  position: absolute;
-  z-index: 40;
-  top: calc(100% + 4px);
-  left: 0;
-  right: 0;
+  position: fixed;
+  z-index: 90;
   display: none;
   max-height: 17rem;
   overflow-y: auto;
@@ -851,7 +848,8 @@ select option:checked {
   box-shadow: 0 18px 40px -12px rgb(0 0 0 / 0.85);
 }
 
-.dd.dd-open .dd-menu {
+.dd.dd-open .dd-menu,
+.dd-menu.dd-menu-open {
   display: flex;
   flex-direction: column;
   gap: 1px;

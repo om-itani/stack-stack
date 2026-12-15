@@ -10,7 +10,7 @@
 
 import "./style.css";
 
-import { authApi } from "./api";
+import { authApi, friendlyPasskeyError } from "./api";
 import { createActivity } from "./activity";
 import type { Activity } from "./activity";
 import { createSystemPage } from "./pages/system";
@@ -286,7 +286,7 @@ function renderLogin(): void {
         });
         startShell();
       } catch (err) {
-        error.textContent = err instanceof Error ? err.message : String(err);
+        error.textContent = friendlyPasskeyError(err);
         passkeyBtn.disabled = false;
       }
     });
