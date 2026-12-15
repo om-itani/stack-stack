@@ -127,7 +127,8 @@ pub struct PingReport {
 
 /// Hit every read route through the live router and report the statuses.
 pub async fn ping(State(state): State<AppState>, headers: HeaderMap) -> Json<PingReport> {
-    let cookie = headers.get(header::COOKIE).cloned();
+    let cookies: Vec<_> = headers.get_all(header::COOKIE).iter().cloned().collect();
+    let auth = headers.get(header::AUTHORIZATION).cloned();
     let router = crate::web::router(state.clone());
 
     // Probe every route concurrently. Serially, 30 routes at an 8 s deadline can
@@ -135,13 +136,17 @@ pub async fn ping(State(state): State<AppState>, headers: HeaderMap) -> Json<Pin
     // parallel, the whole sweep is bounded by one timeout.
     let probes = GET_ROUTES.iter().map(|path| {
         let router = router.clone();
-        let cookie = cookie.clone();
+        let cookies = cookies.clone();
+        let auth = auth.clone();
         async move {
             let path = *path;
             let started = Instant::now();
             let mut builder = Request::builder().method("GET").uri(path);
-            if let Some(cookie) = &cookie {
+            for cookie in &cookies {
                 builder = builder.header(header::COOKIE, cookie);
+            }
+            if let Some(auth) = &auth {
+                builder = builder.header(header::AUTHORIZATION, auth);
             }
             let request = match builder.body(Body::empty()) {
                 Ok(request) => request,
