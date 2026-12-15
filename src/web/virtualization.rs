@@ -1375,124 +1375,124 @@ pub fn ppm_p6_to_bmp(ppm: &[u8]) -> Option<Vec<u8>> {
 /// Bridge a WebSocket to an `lxc-attach` shell. The child's stdio is piped and
 /// copied on blocking threads, because Tokio's process support is not a
 /// dependency of this binary.
-fn attach_session(
-    socket: WebSocket,
-    args: Vec<String>,
-) -> impl std::future::Future<Output = ()> + Send {
-    use std::process::{Command, Stdio};
+async fn attach_session(socket: WebSocket, args: Vec<String>) {
+    use std::sync::Arc;
+    use crate::services::pty::{HostShell, utf8_split};
 
-    let spawned = Command::new("lxc-attach")
-        .args(&args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
+    let spawned = tokio::task::spawn_blocking(move || {
+        HostShell::spawn_command("lxc-attach", &args, 24, 80)
+    })
+    .await
+    .map_err(|err| format!("attach task failed: {err}"))
+    .and_then(|res| res.map_err(|err| format!("cannot start lxc-attach: {err}")));
 
-    async move {
-        let mut child = match spawned {
-            Ok(child) => child,
-            Err(err) => {
-                fail_socket(socket, &format!("cannot start lxc-attach: {err}")).await;
-                return;
+    let shell = match spawned {
+        Ok(shell) => Arc::new(shell),
+        Err(msg) => {
+            fail_socket(socket, &msg).await;
+            return;
+        }
+    };
+
+    let (mut sink, mut source) = socket.split();
+    let (output_tx, mut output_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(128);
+
+    let read_shell = Arc::clone(&shell);
+    let reader = tokio::task::spawn_blocking(move || {
+        let mut carry = Vec::new();
+        let mut buffer = [0u8; 4096];
+        loop {
+            match read_shell.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(count) => {
+                    let chunk = if carry.is_empty() {
+                        let (valid, rest) = utf8_split(&buffer[..count]);
+                        carry.extend_from_slice(rest);
+                        valid.to_vec()
+                    } else {
+                        carry.extend_from_slice(&buffer[..count]);
+                        let (valid, rest) = utf8_split(&carry);
+                        let out = valid.to_vec();
+                        carry = rest.to_vec();
+                        out
+                    };
+                    if !chunk.is_empty() && output_tx.blocking_send(chunk).is_err() {
+                        break;
+                    }
+                }
             }
-        };
-
-        let mut stdin = child.stdin.take();
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-
-        // Reader threads -> an async channel. stdout and stderr are distinct
-        // types, so they are unified behind `Read` before spawning.
-        let (output_tx, mut output_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
-        let mut readers: Vec<Box<dyn std::io::Read + Send>> = Vec::new();
-        if let Some(out) = stdout {
-            readers.push(Box::new(out));
         }
-        if let Some(err) = stderr {
-            readers.push(Box::new(err));
+        if !carry.is_empty() {
+            let _ = output_tx.blocking_send(carry);
         }
-        for pipe in readers {
-            let tx = output_tx.clone();
-            std::thread::spawn(move || {
-                use std::io::Read;
-                let mut reader = pipe;
-                let mut buffer = [0u8; 4096];
-                loop {
-                    match reader.read(&mut buffer) {
-                        Ok(0) | Err(_) => break,
-                        Ok(count) => {
-                            if tx.send(buffer[..count].to_vec()).is_err() {
+    });
+
+    let mut heartbeat = tokio::time::interval(HEARTBEAT);
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    heartbeat.tick().await;
+
+    loop {
+        tokio::select! {
+            chunk = output_rx.recv() => match chunk {
+                Some(bytes) => {
+                    let frame = ExecServerMessage::Data {
+                        data: String::from_utf8_lossy(&bytes).into_owned(),
+                    };
+                    if send_frame(&mut sink, &frame).await.is_err() {
+                        break;
+                    }
+                }
+                None => {
+                    let _ = send_frame(&mut sink, &ExecServerMessage::Exit).await;
+                    break;
+                }
+            },
+            incoming = source.next() => match incoming {
+                None | Some(Err(_)) => break,
+                Some(Ok(Message::Text(text))) => {
+                    match serde_json::from_str::<ExecClientMessage>(text.as_str()) {
+                        Ok(ExecClientMessage::Data { data }) => {
+                            if shell.write(data.as_bytes()).is_err() {
+                                break;
+                            }
+                        }
+                        Ok(ExecClientMessage::Resize { rows, cols }) => {
+                            let _ = shell.resize(rows, cols);
+                        }
+                        Err(_) => {
+                            if shell.write(text.as_bytes()).is_err() {
                                 break;
                             }
                         }
                     }
                 }
-            });
-        }
-        drop(output_tx);
-
-        let (mut sink, mut source) = socket.split();
-        let mut heartbeat = tokio::time::interval(HEARTBEAT);
-        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        heartbeat.tick().await;
-
-        loop {
-            tokio::select! {
-                chunk = output_rx.recv() => match chunk {
-                    Some(bytes) => {
-                        let frame = ExecServerMessage::Data {
-                            data: String::from_utf8_lossy(&bytes).into_owned(),
-                        };
-                        if send_frame(&mut sink, &frame).await.is_err() {
-                            break;
-                        }
-                    }
-                    None => {
-                        let _ = send_frame(&mut sink, &ExecServerMessage::Exit).await;
-                        break;
-                    }
-                },
-                incoming = source.next() => match incoming {
-                    None | Some(Err(_)) => break,
-                    Some(Ok(Message::Text(text))) => {
-                        if let Some(stdin) = stdin.as_mut()
-                            && let Some(bytes) = decode_client(text.as_str())
-                            && std::io::Write::write_all(stdin, &bytes).is_err()
-                        {
-                            break;
-                        }
-                    }
-                    Some(Ok(Message::Binary(bytes))) => {
-                        if let Some(stdin) = stdin.as_mut()
-                            && std::io::Write::write_all(stdin, &bytes).is_err()
-                        {
-                            break;
-                        }
-                    }
-                    Some(Ok(Message::Close(_))) => {
-                        let _ = sink.send(Message::Close(None)).await;
-                        break;
-                    }
-                    Some(Ok(Message::Ping(payload))) => {
-                        if sink.send(Message::Pong(payload)).await.is_err() {
-                            break;
-                        }
-                    }
-                    Some(Ok(_)) => {}
-                },
-                _ = heartbeat.tick() => {
-                    if sink.send(Message::Ping(Bytes::new())).await.is_err() {
+                Some(Ok(Message::Binary(bytes))) => {
+                    if shell.write(&bytes).is_err() {
                         break;
                     }
                 }
+                Some(Ok(Message::Close(_))) => {
+                    let _ = sink.send(Message::Close(None)).await;
+                    break;
+                }
+                Some(Ok(Message::Ping(payload))) => {
+                    if sink.send(Message::Pong(payload)).await.is_err() {
+                        break;
+                    }
+                }
+                Some(Ok(_)) => {}
+            },
+            _ = heartbeat.tick() => {
+                if sink.send(Message::Ping(Bytes::new())).await.is_err() {
+                    break;
+                }
             }
         }
-
-        drop(stdin);
-        let _ = child.kill();
-        let _ = child.wait();
-        let _ = sink.close().await;
     }
+
+    shell.terminate();
+    let _ = reader.await;
+    let _ = sink.close().await;
 }
 
 /// Decode a client frame: `{"type":"data","data":…}` or raw bytes as text.

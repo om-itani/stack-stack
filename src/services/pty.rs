@@ -32,6 +32,42 @@ pub struct HostShell {
 impl HostShell {
     /// Fork a login shell (`/bin/bash -l`) on `slave`.
     pub fn spawn(rows: u16, cols: u16) -> std::io::Result<Self> {
+        let shell_path = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string());
+        let shell_name = shell_path
+            .rsplit('/')
+            .next()
+            .unwrap_or(&shell_path)
+            .to_string();
+        Self::spawn_exec(&shell_path, &[shell_name, "-l".to_string()], rows, cols, true)
+    }
+
+    /// Fork an interactive command (`program` + `args`) attached to a real PTY.
+    pub fn spawn_command(
+        program: &str,
+        args: &[String],
+        rows: u16,
+        cols: u16,
+    ) -> std::io::Result<Self> {
+        let resolved = resolve_program(program);
+        let mut argv_full = Vec::with_capacity(args.len() + 1);
+        argv_full.push(
+            resolved
+                .rsplit('/')
+                .next()
+                .unwrap_or(program)
+                .to_string(),
+        );
+        argv_full.extend(args.iter().cloned());
+        Self::spawn_exec(&resolved, &argv_full, rows, cols, false)
+    }
+
+    fn spawn_exec(
+        resolved_program: &str,
+        argv_strings: &[String],
+        rows: u16,
+        cols: u16,
+        fallback_sh: bool,
+    ) -> std::io::Result<Self> {
         let mut env_map: std::collections::HashMap<String, String> = std::env::vars().collect();
         env_map.insert("TERM".to_string(), "xterm-256color".to_string());
         env_map.insert("LANG".to_string(), "C.UTF-8".to_string());
@@ -50,15 +86,16 @@ impl HostShell {
         let mut envp: Vec<*const libc::c_char> = env_cstrings.iter().map(|s| s.as_ptr()).collect();
         envp.push(std::ptr::null());
 
-        let shell_path = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string());
-        let shell_name = shell_path
-            .rsplit('/')
-            .next()
-            .unwrap_or(&shell_path)
-            .to_string();
-        let program = std::ffi::CString::new(shell_path).unwrap();
-        let argv0 = std::ffi::CString::new(shell_name).unwrap();
-        let argv: [*const libc::c_char; 3] = [argv0.as_ptr(), c"-l".as_ptr(), std::ptr::null()];
+        let program = std::ffi::CString::new(resolved_program).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid program path")
+        })?;
+        let argv_cstrings: Vec<std::ffi::CString> = argv_strings
+            .iter()
+            .filter_map(|s| std::ffi::CString::new(s.as_str()).ok())
+            .collect();
+        let mut argv: Vec<*const libc::c_char> =
+            argv_cstrings.iter().map(|s| s.as_ptr()).collect();
+        argv.push(std::ptr::null());
 
         unsafe {
             let mut master: libc::c_int = -1;
@@ -110,10 +147,12 @@ impl HostShell {
                 let _ = libc::ioctl(0, libc::TIOCSWINSZ, &mut size);
 
                 libc::execve(program.as_ptr(), argv.as_ptr(), envp.as_ptr());
-                let fallback = c"/bin/sh";
-                let fallback_argv: [*const libc::c_char; 3] =
-                    [fallback.as_ptr(), c"-l".as_ptr(), std::ptr::null()];
-                libc::execve(fallback.as_ptr(), fallback_argv.as_ptr(), envp.as_ptr());
+                if fallback_sh {
+                    let fallback = c"/bin/sh";
+                    let fallback_argv: [*const libc::c_char; 3] =
+                        [fallback.as_ptr(), c"-l".as_ptr(), std::ptr::null()];
+                    libc::execve(fallback.as_ptr(), fallback_argv.as_ptr(), envp.as_ptr());
+                }
                 libc::_exit(127);
             }
 
@@ -241,6 +280,20 @@ impl HostShell {
 }
 
 #[cfg(unix)]
+fn resolve_program(program: &str) -> String {
+    if program.contains('/') {
+        return program.to_string();
+    }
+    for dir in ["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"] {
+        let candidate = format!("{dir}/{program}");
+        if std::path::Path::new(&candidate).is_file() {
+            return candidate;
+        }
+    }
+    program.to_string()
+}
+
+#[cfg(unix)]
 impl Drop for HostShell {
     fn drop(&mut self) {
         unsafe {
@@ -256,6 +309,18 @@ pub struct HostShell;
 #[cfg(not(unix))]
 impl HostShell {
     pub fn spawn(_rows: u16, _cols: u16) -> std::io::Result<Self> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "the host terminal requires a unix host",
+        ))
+    }
+
+    pub fn spawn_command(
+        _program: &str,
+        _args: &[String],
+        _rows: u16,
+        _cols: u16,
+    ) -> std::io::Result<Self> {
         Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
             "the host terminal requires a unix host",

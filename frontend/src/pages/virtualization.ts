@@ -363,10 +363,119 @@ export function createVirtualizationPage(): PageHandle {
       .map(([c, n]) => [c, `${c} (${n})`] as [string, string]);
 
     const filtersBar = el("div", { class: "flex flex-wrap items-center gap-2" });
+    const gridHost = el("div", { class: "flex flex-col gap-3" });
+
+    const renderScriptsGrid = () => {
+      const q = csQuery.trim().toLowerCase();
+      const filtered = scripts.filter((s) => {
+        if (csCompat === "lxc-ready" && s.compat !== "lxc-ready") return false;
+        if (csCompat === "other" && s.compat === "lxc-ready") return false;
+        if (csCategory !== "all" && !s.categories.includes(csCategory)) return false;
+        if (!q) return true;
+        return (
+          s.name.toLowerCase().includes(q) ||
+          s.slug.toLowerCase().includes(q) ||
+          s.os.toLowerCase().includes(q) ||
+          s.categories.some((c) => c.includes(q)) ||
+          (s.port ? `port:${s.port}`.includes(q) || String(s.port) === q : false)
+        );
+      });
+
+      if (filtered.length === 0) {
+        gridHost.replaceChildren(
+          emptyNote("No matching scripts found. Try clearing filters or searching another term."),
+        );
+        return;
+      }
+
+      const limit = csShowAll ? filtered.length : Math.min(filtered.length, 60);
+      const grid = el("div", { class: "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5" });
+
+      for (const s of filtered.slice(0, limit)) {
+        const card = el("div", {
+          class: "panel flex flex-col justify-between gap-2 p-3 hover:border-white/20 transition-colors",
+        });
+        const compatBadge =
+          s.compat === "lxc-ready"
+            ? badge("LXC ready", "ok")
+            : s.compat === "vm-only"
+              ? badge("VM only", "warn")
+              : badge("Host addon", "muted");
+        const osTag = badge(`${s.os}${s.version ? ` ${s.version}` : ""}`, "info");
+        const specs = [
+          `${s.cpu}c`,
+          `${s.ram_mb} MiB`,
+          `${s.disk_gb} GiB`,
+          s.port ? `:${s.port}` : null,
+        ]
+          .filter(Boolean)
+          .join(" · ");
+
+        const top = el("div", { class: "flex flex-col gap-1.5" }, [
+          el("div", { class: "flex items-start justify-between gap-2" }, [
+            el("div", { class: "min-w-0" }, [
+              el("div", { class: "text-[12px] font-semibold text-neutral-100 truncate", text: s.name }),
+              el("div", { class: "tabular text-[10px] text-neutral-500 font-mono truncate", text: `${s.slug} · ${specs}` }),
+            ]),
+            compatBadge,
+          ]),
+          el("div", { class: "flex flex-wrap items-center gap-1" }, [
+            osTag,
+            ...s.categories.slice(0, 3).map((c) => badge(c, "muted")),
+          ]),
+        ]);
+        if (s.compat_note) {
+          top.append(el("div", { class: "text-[10px] text-neutral-400 leading-snug", text: s.compat_note }));
+        }
+
+        const actionsRow = el("div", { class: "flex items-center justify-between gap-2 border-t border-[var(--line)] pt-2" });
+        if (s.source_url) {
+          const docsLink = el("a", {
+            href: s.source_url,
+            target: "_blank",
+            rel: "noopener noreferrer",
+            class: "text-[10px] text-sky-400 hover:underline truncate",
+            text: "Docs ↗",
+          });
+          actionsRow.append(docsLink);
+        } else {
+          actionsRow.append(el("span"));
+        }
+
+        if (s.compat === "lxc-ready") {
+          const depBtn = btn("Deploy LXC", () => openDeployScriptModal(s), "primary", true);
+          if (!state?.host.lxc) {
+            depBtn.disabled = true;
+            depBtn.title = "LXC is not available on this host";
+          }
+          actionsRow.append(depBtn);
+        } else if (s.compat === "vm-only") {
+          actionsRow.append(btn("Create VM…", () => openVmWizard(), "ghost", true));
+        } else {
+          const dis = btn("Host addon", () => undefined, "ghost", true);
+          dis.disabled = true;
+          actionsRow.append(dis);
+        }
+
+        card.append(top, actionsRow);
+        grid.append(card);
+      }
+
+      const nodes: HTMLElement[] = [grid];
+      if (!csShowAll && filtered.length > limit) {
+        const moreBtn = btn(`Show all ${filtered.length} matching scripts`, () => {
+          csShowAll = true;
+          renderScriptsGrid();
+        });
+        nodes.push(el("div", { class: "flex justify-center pt-1" }, [moreBtn]));
+      }
+      gridHost.replaceChildren(...nodes);
+    };
+
     const searchInput = textInput(csQuery, (v) => {
       csQuery = v;
       csShowAll = false;
-      renderTabs(true);
+      renderScriptsGrid();
     }, { placeholder: "Search apps (jellyfin, pihole, it-tools, port:3000)…" });
     searchInput.className += " min-w-[220px] flex-1";
 
@@ -385,7 +494,7 @@ export function createVirtualizationPage(): PageHandle {
     const catSel = select(csCategory, [["all", "All categories"], ...topCats], (v) => {
       csCategory = v;
       csShowAll = false;
-      renderTabs(true);
+      renderScriptsGrid();
     });
     catSel.className += " w-auto min-w-[160px]";
 
@@ -396,109 +505,8 @@ export function createVirtualizationPage(): PageHandle {
       pill("other", "VM / Host"),
       catSel,
     );
-    layout.append(filtersBar);
-
-    const q = csQuery.trim().toLowerCase();
-    const filtered = scripts.filter((s) => {
-      if (csCompat === "lxc-ready" && s.compat !== "lxc-ready") return false;
-      if (csCompat === "other" && s.compat === "lxc-ready") return false;
-      if (csCategory !== "all" && !s.categories.includes(csCategory)) return false;
-      if (!q) return true;
-      return (
-        s.name.toLowerCase().includes(q) ||
-        s.slug.toLowerCase().includes(q) ||
-        s.os.toLowerCase().includes(q) ||
-        s.categories.some((c) => c.includes(q)) ||
-        (s.port ? `port:${s.port}`.includes(q) || String(s.port) === q : false)
-      );
-    });
-
-    if (filtered.length === 0) {
-      layout.append(emptyNote("No matching scripts found. Try clearing filters or searching another term."));
-      return layout;
-    }
-
-    const limit = csShowAll ? filtered.length : Math.min(filtered.length, 60);
-    const grid = el("div", { class: "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5" });
-
-    for (const s of filtered.slice(0, limit)) {
-      const card = el("div", {
-        class: "panel flex flex-col justify-between gap-2 p-3 hover:border-white/20 transition-colors",
-      });
-      const compatBadge =
-        s.compat === "lxc-ready"
-          ? badge("LXC ready", "ok")
-          : s.compat === "vm-only"
-            ? badge("VM only", "warn")
-            : badge("Host addon", "muted");
-      const osTag = badge(`${s.os}${s.version ? ` ${s.version}` : ""}`, "info");
-      const specs = [
-        `${s.cpu}c`,
-        `${s.ram_mb} MiB`,
-        `${s.disk_gb} GiB`,
-        s.port ? `:${s.port}` : null,
-      ]
-        .filter(Boolean)
-        .join(" · ");
-
-      const top = el("div", { class: "flex flex-col gap-1.5" }, [
-        el("div", { class: "flex items-start justify-between gap-2" }, [
-          el("div", { class: "min-w-0" }, [
-            el("div", { class: "text-[12px] font-semibold text-neutral-100 truncate", text: s.name }),
-            el("div", { class: "tabular text-[10px] text-neutral-500 font-mono truncate", text: `${s.slug} · ${specs}` }),
-          ]),
-          compatBadge,
-        ]),
-        el("div", { class: "flex flex-wrap items-center gap-1" }, [
-          osTag,
-          ...s.categories.slice(0, 3).map((c) => badge(c, "muted")),
-        ]),
-      ]);
-      if (s.compat_note) {
-        top.append(el("div", { class: "text-[10px] text-neutral-400 leading-snug", text: s.compat_note }));
-      }
-
-      const actionsRow = el("div", { class: "flex items-center justify-between gap-2 border-t border-[var(--line)] pt-2" });
-      if (s.source_url) {
-        const docsLink = el("a", {
-          href: s.source_url,
-          target: "_blank",
-          rel: "noopener noreferrer",
-          class: "text-[10px] text-sky-400 hover:underline truncate",
-          text: "Docs ↗",
-        });
-        actionsRow.append(docsLink);
-      } else {
-        actionsRow.append(el("span"));
-      }
-
-      if (s.compat === "lxc-ready") {
-        const depBtn = btn("Deploy LXC", () => openDeployScriptModal(s), "primary", true);
-        if (!state?.host.lxc) {
-          depBtn.disabled = true;
-          depBtn.title = "LXC is not available on this host";
-        }
-        actionsRow.append(depBtn);
-      } else if (s.compat === "vm-only") {
-        actionsRow.append(btn("Create VM…", () => openVmWizard(), "ghost", true));
-      } else {
-        const dis = btn("Host addon", () => undefined, "ghost", true);
-        dis.disabled = true;
-        actionsRow.append(dis);
-      }
-
-      card.append(top, actionsRow);
-      grid.append(card);
-    }
-
-    layout.append(grid);
-    if (!csShowAll && filtered.length > limit) {
-      const moreBtn = btn(`Show all ${filtered.length} matching scripts`, () => {
-        csShowAll = true;
-        renderTabs(true);
-      });
-      layout.append(el("div", { class: "flex justify-center pt-1" }, [moreBtn]));
-    }
+    renderScriptsGrid();
+    layout.append(filtersBar, gridHost);
     return layout;
   }
 
