@@ -97,13 +97,18 @@ fn cake_args(download: bool, config: &NetworkConfig) -> Vec<String> {
     if !rtt.is_empty() && rtt != "auto" && rtt != "internet" {
         args.push(rtt.to_string());
     }
+    match sqm.link_layer.as_str() {
+        "atm" => args.push("atm".to_string()),
+        "ptm" => args.push("ptm".to_string()),
+        "ethernet" if sqm.overhead == 0 => args.push("noatm".to_string()),
+        _ => {}
+    }
     if sqm.overhead != 0 {
         args.push("overhead".to_string());
         args.push(sqm.overhead.to_string());
     }
-    if sqm.link_layer != "none" {
-        args.push("linklayer".to_string());
-        args.push(sqm.link_layer.clone());
+    if download {
+        args.push("ingress".to_string());
     }
     args
 }
@@ -412,7 +417,7 @@ mod tests {
 
         assert_eq!(
             rendered[0],
-            "tc qdisc replace dev eth0 root cake bandwidth 20000kbit diffserv4 dual-srchost overhead 38 linklayer ethernet"
+            "tc qdisc replace dev eth0 root cake bandwidth 20000kbit diffserv4 dual-srchost overhead 38"
         );
         assert!(rendered.iter().any(|line| line == "modprobe ifb"));
         assert!(rendered.iter().any(|line| line == "ip link set ifb0 up"));
@@ -428,7 +433,7 @@ mod tests {
         );
         assert_eq!(
             rendered.last().expect("last"),
-            "tc qdisc replace dev ifb0 root cake bandwidth 80000kbit diffserv4 dual-dsthost overhead 38 linklayer ethernet"
+            "tc qdisc replace dev ifb0 root cake bandwidth 80000kbit diffserv4 dual-dsthost overhead 38 ingress"
         );
     }
 

@@ -168,10 +168,10 @@ const MARKUP = `
   </section>
 
   <section class="panel flex min-h-[140px] flex-col">
-    <div class="panel-title flex shrink-0 items-baseline justify-between gap-3 border-b border-white/5 px-3 py-1.5 text-[10px]">
+    <div class="panel-title flex flex-wrap shrink-0 items-baseline justify-between gap-2 border-b border-white/5 px-3 py-1.5 text-[10px]">
       <span>CPU</span>
-      <span class="flex items-center gap-1" data-ref="cpu-range"></span>
-      <span class="flex items-center gap-1 border-l border-white/10 pl-2" data-ref="cpu-power"></span>
+      <span class="flex flex-wrap items-center gap-1" data-ref="cpu-range"></span>
+      <span class="flex flex-wrap items-center gap-1 border-l border-white/10 pl-2" data-ref="cpu-power"></span>
       <span data-ref="cpu-model" class="truncate text-[10px] normal-case tracking-normal text-neutral-600"></span>
     </div>
     <div class="flex shrink-0 items-center gap-3 px-3 py-1.5">

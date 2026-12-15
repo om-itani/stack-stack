@@ -789,13 +789,27 @@ fn apply_hostapd(
     })();
     step(steps, "wifi", result);
 }
+fn exec_sqm_install(config: &NetworkConfig, runner: &dyn Runner) -> Result<(), String> {
+    for (program, args) in sqm::apply_commands(config) {
+        let output = runner.run(&program, &args)?;
+        if !output.success() {
+            return Err(format!(
+                "{program} {} failed: {}",
+                args.join(" "),
+                trimmed(&output.combined())
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn apply_sqm(config: &NetworkConfig, runner: &dyn Runner, steps: &mut Vec<StepResult>) {
     let result = (|| -> Result<String, String> {
+        run_commands(runner, &sqm::clear_commands(config))?;
         if !config.sqm.enabled {
-            return run_commands(runner, &sqm::clear_commands(config))
-                .map(|_| "SQM disabled".to_string());
+            return Ok("SQM disabled".to_string());
         }
-        run_commands(runner, &sqm::apply_commands(config))?;
+        exec_sqm_install(config, runner)?;
         Ok(format!(
             "cake {} / {} kbit",
             config.sqm.download_kbps, config.sqm.upload_kbps
@@ -822,19 +836,7 @@ pub fn apply_sqm_live(
             "SQM WAN interface is required when SQM is enabled",
         ));
     } else {
-        let commands = sqm::apply_commands(config);
-        for (program, args) in commands {
-            let output = runner
-                .run(&program, &args)
-                .map_err(crate::error::ApiError::internal)?;
-            if !output.success() {
-                return Err(crate::error::ApiError::internal(format!(
-                    "{program} {} failed: {}",
-                    args.join(" "),
-                    trimmed(&output.combined())
-                )));
-            }
-        }
+        exec_sqm_install(config, runner).map_err(crate::error::ApiError::internal)?;
         format!(
             "CAKE active on {} (↓ {} kbps / ↑ {} kbps)",
             config.sqm.interface, config.sqm.download_kbps, config.sqm.upload_kbps

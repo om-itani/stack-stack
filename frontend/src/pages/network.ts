@@ -3575,7 +3575,7 @@ export function createNetworkPage(): PageHandle {
     ftth: { label: "FTTH / Fiber DHCP (Ethernet, 18 B overhead)", link_layer: "ethernet", overhead: 18 },
     pppoe: { label: "PPPoE Fiber / FTTN (Ethernet, 26 B overhead)", link_layer: "ethernet", overhead: 26 },
     docsis: { label: "DOCSIS Cable (Ethernet, 18 B overhead)", link_layer: "ethernet", overhead: 18 },
-    vdsl2: { label: "VDSL2 (Ethernet + PTM, 30 B overhead)", link_layer: "ethernet", overhead: 30 },
+    vdsl2: { label: "VDSL2 (PTM, 30 B overhead)", link_layer: "ptm", overhead: 30 },
   };
 
   function normalizeSqm(raw: SqmConfig): Required<SqmConfig> {
@@ -3616,9 +3616,9 @@ export function createNetworkPage(): PageHandle {
     const sectionCard = section("sqm-main", "QoS / CAKE traffic shaping", sqm.enabled ? "enabled" : "disabled", true);
     const liveCard = section("sqm-live", "Live CAKE telemetry", sqmStatsCache?.egress || sqmStatsCache?.ingress ? "active" : "idle", true);
 
-    const loadSqmStats = async (silent = false) => {
+    const loadSqmStats = async (silent = false, fresh = false) => {
       try {
-        sqmStatsCache = await networkApi.sqmStats();
+        sqmStatsCache = await networkApi.sqmStats(fresh);
         if (activeTab === "sqm") renderAll();
       } catch (err) {
         if (!silent) {
@@ -3760,9 +3760,10 @@ export function createNetworkPage(): PageHandle {
               host.append(
                 el("div", { class: "grid grid-cols-1 sm:grid-cols-3 gap-2" }, [
                   field("Link layer", select(draftSqm.link_layer, [
-                    ["ethernet", "Ethernet"],
-                    ["atm", "ATM (VDSL)"],
-                    ["none", "None"],
+                    ["ethernet", "Ethernet / Fiber (noatm)"],
+                    ["ptm", "PTM (VDSL2)"],
+                    ["atm", "ATM (ADSL)"],
+                    ["none", "None (raw)"],
                   ], (v) => { draftSqm.link_layer = v; draftSqm.link_preset = "custom"; })),
                   field("Overhead (bytes)", numberInput(draftSqm.overhead, (v) => {
                     draftSqm.overhead = v;
@@ -3930,7 +3931,7 @@ export function createNetworkPage(): PageHandle {
             sqmAutoRefresh ? "default" : "ghost",
             true,
           ),
-          btn("Refresh stats", () => void loadSqmStats(false), "ghost", true),
+          btn("Refresh stats", () => void loadSqmStats(false, true), "ghost", true),
         ]),
       ]),
       el("div", { class: "grid grid-cols-1 lg:grid-cols-2 gap-2" }, [

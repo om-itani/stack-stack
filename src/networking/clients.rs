@@ -259,6 +259,11 @@ pub fn merge_clients(
     }
 
     for arp in neigh {
+        // Ignore upstream WAN ARP neighbors (e.g. ISP router / upstream LAN) and
+        // container/virtual bridges unless the MAC already belongs to a local lease.
+        if is_excluded_arp_interface(&arp.interface, config) && !by_mac.contains_key(&arp.mac) {
+            continue;
+        }
         let entry = by_mac
             .entry(arp.mac.clone())
             .or_insert_with(|| ConnectedClient {
@@ -425,6 +430,26 @@ fn state_rank(state: &str) -> u8 {
         "lease" => 2,
         _ => 3,
     }
+}
+
+fn is_excluded_arp_interface(iface: &str, config: &NetworkConfig) -> bool {
+    let trimmed = iface.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if config.interfaces.iter().any(|i| {
+        i.role == crate::networking::model::InterfaceRole::Wan
+            && i.name.eq_ignore_ascii_case(trimmed)
+    }) {
+        return true;
+    }
+    trimmed == "lo"
+        || trimmed == "docker0"
+        || trimmed.starts_with("veth")
+        || trimmed.starts_with("br-")
+        || trimmed.starts_with("lxcbr")
+        || trimmed.starts_with("virbr")
+        || trimmed.starts_with("ifb")
 }
 
 fn push_unique(list: &mut Vec<String>, item: &str) {
@@ -900,5 +925,45 @@ bad line here
         assert_eq!(caps[0].ip, "10.0.0.88".parse::<Ipv4Addr>().expect("ip"));
         assert_eq!(caps[0].download_kbps, Some(25_000));
         assert_eq!(caps[0].upload_kbps, Some(5_000));
+    }
+
+    #[test]
+    fn merge_clients_excludes_wan_and_container_arp_neighbors() {
+        let mut cfg = NetworkConfig::default();
+        cfg.interfaces.push(crate::networking::model::InterfaceConfig {
+            name: "enp1s0".to_string(),
+            role: crate::networking::model::InterfaceRole::Wan,
+            address: None,
+        });
+        cfg.bridges.push(crate::networking::model::BridgeConfig {
+            name: "br0".to_string(),
+            members: vec!["enp1s0.20".to_string()],
+            address: Some("10.0.0.1/24".to_string()),
+            stp: false,
+            comment: String::new(),
+        });
+        let neigh = vec![
+            ArpEntry {
+                ip: "192.168.0.1".to_string(),
+                interface: "enp1s0".to_string(),
+                mac: "a8:63:7d:af:e7:7d".to_string(),
+                state: "online".to_string(),
+            },
+            ArpEntry {
+                ip: "172.17.0.2".to_string(),
+                interface: "docker0".to_string(),
+                mac: "02:42:ac:11:00:02".to_string(),
+                state: "online".to_string(),
+            },
+            ArpEntry {
+                ip: "10.0.0.177".to_string(),
+                interface: "br0".to_string(),
+                mac: "9c:69:d3:f6:91:72".to_string(),
+                state: "online".to_string(),
+            },
+        ];
+        let clients = merge_clients(&cfg, &[], &neigh, &[]);
+        assert_eq!(clients.len(), 1);
+        assert_eq!(clients[0].ip, "10.0.0.177");
     }
 }

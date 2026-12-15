@@ -1520,10 +1520,10 @@ impl NetworkConfig {
                 "both bandwidths must be greater than zero",
             ));
         }
-        if !matches!(sqm.link_layer.as_str(), "ethernet" | "atm" | "none") {
+        if !matches!(sqm.link_layer.as_str(), "ethernet" | "ptm" | "atm" | "none") {
             problems.push(Problem::new(
                 "sqm.link_layer",
-                "link layer must be ethernet, atm or none",
+                "link layer must be ethernet, ptm, atm or none",
             ));
         }
         if let Err(err) = validate_ifname(&sqm.ifb) {

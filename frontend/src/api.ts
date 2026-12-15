@@ -747,7 +747,8 @@ export const networkApi = {
     jsonRequest<PreviewBundle>("/api/network/preview", "POST", config),
   apply: (config: NetworkConfig) =>
     jsonRequest<ApplyReport>("/api/network/apply", "POST", config, { timeoutMs: 180_000 }),
-  sqmStats: () => request<SqmLiveStats>("/api/network/sqm/stats"),
+  sqmStats: (fresh = false) =>
+    request<SqmLiveStats>("/api/network/sqm/stats", fresh ? { cache: "no-store" } : undefined),
   sqmApply: (sqm: SqmConfig) =>
     jsonRequest<SqmApplyResponse>("/api/network/sqm/apply", "POST", sqm, { timeoutMs: 30_000 }),
   confirm: () => post<ConfirmResult>("/api/network/confirm"),
