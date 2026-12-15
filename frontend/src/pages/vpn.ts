@@ -50,6 +50,7 @@ import {
   tabGroupItem,
   tabHint,
   textInput,
+  toggleBadge,
   uptime,
   bytes,
   wizard,
@@ -930,7 +931,10 @@ export function createVpnPage(): PageHandle {
         sub: cfg.enabled
           ? `${cfg.routed.length} workload(s) routed · ${cfg.countries.join(", ") || "any server"}`
           : "containers connect directly to the internet",
-        tags: [badge(cfg.enabled ? "on" : "off", cfg.enabled ? "ok" : "muted")],
+        tags: [toggleBadge(cfg.enabled, () => withBusy(async () => {
+          await vpnOutboundApi.save({ ...cfg, enabled: !cfg.enabled });
+          await load();
+        }), "Outbound VPN")],
         actions: [btn("configure", () => openOutboundWizard(), "ghost", true)],
       }),
     );

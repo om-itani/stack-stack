@@ -62,6 +62,27 @@ export function badge(
   return node;
 }
 
+/** A clickable on/off status pill that toggles a setting or rule in place. */
+export function toggleBadge(
+  on: boolean,
+  onToggle: () => unknown,
+  subject = "setting",
+): HTMLButtonElement {
+  const node = document.createElement("button");
+  node.type = "button";
+  node.className = `badge ${on ? "badge-ok" : "badge-muted"} cursor-pointer transition-opacity hover:opacity-85 disabled:cursor-wait disabled:opacity-50`;
+  node.title = `Click to turn ${subject} ${on ? "off" : "on"}`;
+  node.setAttribute("aria-pressed", String(on));
+  node.textContent = on ? "on" : "off";
+  node.addEventListener("click", () => {
+    node.disabled = true;
+    void Promise.resolve(onToggle()).finally(() => {
+      node.disabled = false;
+    });
+  });
+  return node;
+}
+
 /** Crisp stacked-chassis SVG mark for the shell, gate, and loading states. */
 export function brandMark(size = 18): string {
   return `<svg width="${size}" height="${size}" viewBox="0 0 32 32" fill="none" class="shrink-0" aria-hidden="true">

@@ -56,6 +56,7 @@ import {
   tabGroupItem,
   tabHint,
   textInput,
+  toggleBadge,
   wizard,
 } from "../ui";
 import { createProxyTab } from "./proxyTab";
@@ -1585,17 +1586,11 @@ export function createNetworkPage(): PageHandle {
       );
     }
 
-    const toggleWifiBtn = el("button", {
-      type: "button",
-      class: `badge ${wifi.enabled ? "badge-ok" : "badge-muted"} cursor-pointer transition-opacity hover:opacity-85`,
-      title: wifi.enabled ? "Click to turn Wi-Fi hotspot off" : "Click to turn Wi-Fi hotspot on",
-      text: wifi.enabled ? "on" : "off",
-      onclick: () => {
-        config.wifi.enabled = !config.wifi.enabled;
-        markDirty();
-        rerender();
-      },
-    });
+    const toggleWifiBtn = toggleBadge(wifi.enabled, () => {
+      config.wifi.enabled = !config.wifi.enabled;
+      markDirty();
+      rerender();
+    }, "Wi-Fi hotspot");
 
     wifiSec.body.append(
       rowLine({
@@ -1872,14 +1867,13 @@ export function createNetworkPage(): PageHandle {
           sub: `${scopeParts.join(" · ")}${p.comment ? ` · ${p.comment}` : ""}`,
           tags: [
             p.action === "accept" ? badge("allow", "ok") : p.action === "reject" ? badge("reject", "warn") : badge("drop", "err"),
-            p.enabled ? badge("on", "muted") : badge("off", "muted"),
-          ],
-          actions: [
-            btn(p.enabled ? "Disable" : "Enable", () => {
+            toggleBadge(p.enabled, () => {
               p.enabled = !p.enabled;
               markDirty();
               rerender();
-            }, "ghost", true),
+            }, `policy ${p.name || p.id}`),
+          ],
+          actions: [
             btn("Edit", () => openFirewallPolicyModal(p, i), "ghost", true),
             btn("Delete", () => {
               customPolicies.splice(i, 1);
@@ -1904,7 +1898,11 @@ export function createNetworkPage(): PageHandle {
       rowLine({
         name: row.id,
         sub: `${row.protocol.toUpperCase()} ${row.external_port} → ${row.internal_ip}:${row.internal_port}${row.comment ? ` · ${row.comment}` : ""}`,
-        tags: [row.enabled ? badge("on", "ok") : badge("off", "muted")],
+        tags: [toggleBadge(row.enabled, () => {
+          row.enabled = !row.enabled;
+          markDirty();
+          rerender();
+        }, `port forward ${row.id}`)],
         actions: [
           btn("Edit", () => openPortForwardModal(row, index), "ghost", true),
           btn("Remove", () => {
@@ -1928,7 +1926,11 @@ export function createNetworkPage(): PageHandle {
         sub: `${row.protocol.toUpperCase()} ${row.port ?? "any"} from ${row.source || "anywhere"}${row.comment ? ` · ${row.comment}` : ""}`,
         tags: [
           row.action === "accept" ? badge("allow", "ok") : row.action === "reject" ? badge("reject", "warn") : badge("drop", "err"),
-          row.enabled ? badge("on", "muted") : badge("off", "muted"),
+          toggleBadge(row.enabled, () => {
+            row.enabled = !row.enabled;
+            markDirty();
+            rerender();
+          }, `input rule ${row.id}`),
         ],
         actions: [
           btn("Edit", () => openFirewallRuleModal(row, index), "ghost", true),
@@ -2084,7 +2086,11 @@ export function createNetworkPage(): PageHandle {
         sub: dhcp.enabled
           ? `${dhcp.range_start} – ${dhcp.range_end} on ${dhcp.interface || "no network"} · lease ${dhcp.lease}`
           : "Devices will not receive IP addresses from this machine",
-        tags: [badge(dhcp.enabled ? "on" : "off", dhcp.enabled ? "ok" : "muted")],
+        tags: [toggleBadge(dhcp.enabled, () => {
+          dhcp.enabled = !dhcp.enabled;
+          markDirty();
+          rerender();
+        }, "DHCP server")],
         actions: [btn("Edit", () => openDhcpWizard(), "ghost", true)],
       }),
     );
@@ -2197,7 +2203,11 @@ export function createNetworkPage(): PageHandle {
         sub: (dns.listen.length ? dns.listen.join(", ") : "no listen address") +
           " · " + (dns.upstreams.length ? `forwarding to ${dns.upstreams.join(", ")}` : "full recursion"),
         tags: [
-          badge(dns.enabled ? "on" : "off", dns.enabled ? "ok" : "muted"),
+          toggleBadge(dns.enabled, () => {
+            dns.enabled = !dns.enabled;
+            markDirty();
+            rerender();
+          }, "Unbound DNS"),
           badge(dns.dnssec ? "DNSSEC" : "no DNSSEC", "muted"),
         ],
         actions: [btn("Edit", () => openDnsWizard(), "ghost", true)],
@@ -2543,16 +2553,15 @@ export function createNetworkPage(): PageHandle {
             name: row.name,
             sub: row.error ? `${row.url} — ${row.error}` : row.url,
             tags: [
-              badge(row.enabled ? "on" : "off", row.enabled ? "ok" : "muted"),
-              badge(statusLabel, tone),
-            ],
-            actions: [
-              btn(row.enabled ? "Disable" : "Enable", () => {
+              toggleBadge(row.enabled, () => {
                 working = working.map((entry) =>
                   entry.url === row.url ? { ...entry, enabled: !row.enabled } : entry,
                 );
-                void saveSources(`${row.name} ${!row.enabled ? "enabled" : "disabled"}`);
-              }, "ghost", true),
+                return saveSources(`${row.name} ${!row.enabled ? "enabled" : "disabled"}`);
+              }, row.name),
+              badge(statusLabel, tone),
+            ],
+            actions: [
               ...(!row.builtin
                 ? [
                     btn("Remove", () => {
@@ -3142,7 +3151,11 @@ export function createNetworkPage(): PageHandle {
         sub: sqm.enabled
           ? `${sqm.interface} · down ${sqm.download_kbps} / up ${sqm.upload_kbps} kbit/s`
           : "One large transfer can raise latency for everything else",
-        tags: [badge(sqm.enabled ? "on" : "off", sqm.enabled ? "ok" : "muted")],
+        tags: [toggleBadge(sqm.enabled, () => {
+          sqm.enabled = !sqm.enabled;
+          markDirty();
+          rerender();
+        }, "QoS shaping")],
         actions: [btn("Edit", () => openSqmWizard(), "ghost", true)],
       }),
     );

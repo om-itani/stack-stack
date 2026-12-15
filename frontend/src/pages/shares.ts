@@ -28,6 +28,7 @@ import {
   tabBar,
   tabHint,
   textInput,
+  toggleBadge,
   wizard,
 } from "../ui";
 
@@ -869,7 +870,11 @@ export function createSharesPage(): PageHandle {
     return rowLine({
       name: nfs!.config.enabled ? "NFS server enabled" : "NFS server disabled",
       sub: nfs!.config.v4 ? "NFSv4 only" : "NFSv3 + NFSv4",
-      tags: [badge(nfs!.config.enabled ? "on" : "off", nfs!.config.enabled ? "ok" : "muted")],
+      tags: [toggleBadge(nfs!.config.enabled, () => {
+        nfs!.config.enabled = !nfs!.config.enabled;
+        dirty = true;
+        render();
+      }, "NFS server")],
       actions: [btn("Edit", () => openNfsSettingsModal(), "ghost", true)],
     });
   }

@@ -24,6 +24,7 @@ import {
   rowLine,
   select,
   textInput,
+  toggleBadge,
   wizard,
 } from "../ui";
 
@@ -187,7 +188,12 @@ function ddnsSection(): { root: HTMLElement; refresh: () => void } {
       rowLine({
         name: config.enabled ? `Updating ${records}` : "Dynamic DNS disabled",
         sub: `Token: ${state.has_token ? "stored" : "not set"} · WAN: ${state.wan_ip ?? "unknown"} · Last push: ${when(config.last_ok_at)}${config.last_seen_ip ? ` (${config.last_seen_ip})` : ""}`,
-        tags: [badge(config.enabled ? "on" : "off", config.enabled ? "ok" : "muted")],
+        tags: [toggleBadge(config.enabled, async () => {
+          state = await ddnsApi.saveConfig({ ...config, enabled: !config.enabled });
+          status.textContent = config.enabled ? "disabled" : "enabled";
+          status.className = "text-[11px] text-emerald-400";
+          render();
+        }, "Dynamic DNS")],
         actions: [
           btn("Update now", () => void updateNow(), "ghost", true),
           btn("Edit", () => openDdnsWizard(), "ghost", true),
@@ -333,12 +339,17 @@ function notificationsSection(): { root: HTMLElement; refresh: () => void } {
       : "off";
 
     const provider = providersList.find((p) => p.id === config?.default_provider);
+    const current = config;
 
     section.body.append(
       rowLine({
-        name: config.enabled ? "Notification delivery active" : "Notification delivery off",
+        name: current.enabled ? "Notification delivery active" : "Notification delivery off",
         sub: `Default provider: ${provider ? provider.name || provider.id : "none"} · ${enabledEvents} event type${enabledEvents === 1 ? "" : "s"} enabled`,
-        tags: [badge(config.enabled ? "on" : "off", config.enabled ? "ok" : "muted")],
+        tags: [toggleBadge(current.enabled, async () => {
+          const feed = await notifyApi.saveConfig({ ...current, enabled: !current.enabled });
+          config = feed.config;
+          render();
+        }, "Notification delivery")],
         actions: [
           btn("Test notification", () => void test(), "ghost", true),
           btn("Edit", () => openNotifyWizard(), "ghost", true),

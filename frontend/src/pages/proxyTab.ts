@@ -25,6 +25,7 @@ import {
   select,
   skeleton,
   textInput,
+  toggleBadge,
   wizard,
 } from "../ui";
 
@@ -357,7 +358,7 @@ export function createProxyTab(): ProxyTabHandle {
         name: route.hostname || route.id,
         sub: `${upstream}${route.comment ? ` · ${route.comment}` : ""}`,
         tags: [
-          route.enabled ? badge("on", "ok") : badge("off", "muted"),
+          toggleBadge(route.enabled, () => submitRoute({ ...route, enabled: !route.enabled }, false), route.hostname || route.id),
           badge(certLabel, certTone),
         ],
         actions: [
