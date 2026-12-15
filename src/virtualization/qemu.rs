@@ -344,30 +344,16 @@ fn plan_network(args: &mut Vec<String>, vm: &VmConfig) {
         args,
         &[
             "-netdev",
-            &format!("bridge,id=net0,br={},vhost=on", vm.bridge),
+            &format!("bridge,id=net0,br={}", vm.bridge),
         ],
     );
 
-    if vm.multiqueue && vm.vcpus > 1 {
-        // One queue per vCPU, plus a control queue; the vector count must be
-        // 2 × queues + 2, which is exactly what QEMU requires.
-        let queues = vm.vcpus;
-        let vectors = u32::from(queues) * 2 + 2;
-        push(
-            args,
-            &[
-                "-device",
-                &format!(
-                    "virtio-net-pci,netdev=net0,mac={mac},mq=on,vectors={vectors},queues={queues}"
-                ),
-            ],
-        );
-    } else {
-        push(
-            args,
-            &["-device", &format!("virtio-net-pci,netdev=net0,mac={mac}")],
-        );
-    }
+    // `-netdev bridge` attaches a single tap fd from qemu-bridge-helper, so
+    // multiqueue (`queues=N`) is incompatible with bridge helper mode.
+    push(
+        args,
+        &["-device", &format!("virtio-net-pci,netdev=net0,mac={mac}")],
+    );
 }
 
 fn machine_spec(machine: Machine) -> String {
@@ -586,17 +572,20 @@ mod tests {
     }
 
     #[test]
-    fn multiqueue_vectors_match_the_queue_count() {
-        let plan = plan(&temp_cfg("mq"), &vm(), true, None);
-        let net = plan
+    fn bridge_netdev_omits_unsupported_vhost_and_multiqueue() {
+        let mut config = vm();
+        config.vcpus = 4;
+        config.multiqueue = true;
+        let plan = plan(&temp_cfg("mq"), &config, true, None);
+        let netdev = arg_value(&plan, "-netdev").expect("netdev");
+        assert_eq!(netdev, "bridge,id=net0,br=br0");
+        assert!(!netdev.contains("vhost=on"));
+        let nic = plan
             .args
             .iter()
             .find(|a| a.starts_with("virtio-net-pci"))
             .expect("nic");
-        assert!(net.contains("mq=on"), "{net}");
-        // 4 vCPUs -> 4 queues -> 2*4+2 = 10 vectors.
-        assert!(net.contains("vectors=10"), "{net}");
-        assert!(net.contains("queues=4"), "{net}");
+        assert!(!nic.contains("queues="));
     }
 
     #[test]

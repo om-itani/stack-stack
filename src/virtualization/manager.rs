@@ -293,6 +293,11 @@ pub fn start_vm(
         let _ = fs::remove_file(sock);
     }
 
+    // Ensure `/etc/qemu/bridge.conf` grants `qemu-bridge-helper` access to the configured bridge.
+    if vm.bridge != "user" && !vm.bridge.trim().is_empty() {
+        ensure_qemu_bridge_allowed(&vm.bridge);
+    }
+
     let plan = qemu::plan(cfg, vm, caps.kvm, ovmf.as_ref());
 
     // CPU pinning wraps the launch in `taskset -c <list>`.
@@ -967,6 +972,7 @@ pub fn create_ct(
     fs::create_dir_all(&lxc_root).map_err(|err| {
         ApiError::internal(format!("cannot create {}: {err}", lxc_root.display()))
     })?;
+    ensure_lxc_traverse_perms(cfg, Some(&ct.id));
 
     let args = lxc::create_argv(cfg, ct, &dist, &release, entry.lxc_mirror.as_deref());
     run_ok(runner, "lxc-create", &args, CREATE_TIMEOUT)?;
@@ -1008,6 +1014,7 @@ pub fn create_ct(
 
 pub fn start_ct(cfg: &Config, ct: &CtConfig, runner: &dyn Runner) -> Result<Report, ApiError> {
     require_unix()?;
+    ensure_lxc_traverse_perms(cfg, Some(&ct.id));
     run_ok(
         runner,
         "lxc-start",
@@ -1016,6 +1023,56 @@ pub fn start_ct(cfg: &Config, ct: &CtConfig, runner: &dyn Runner) -> Result<Repo
     )?;
     Ok(Report::note(format!("started container {}", ct.id)))
 }
+
+#[cfg(unix)]
+fn ensure_lxc_traverse_perms(cfg: &Config, ct_id: Option<&str>) {
+    use std::os::unix::fs::PermissionsExt;
+    // Unprivileged LXC maps container UID 0 -> host UID 100000, which needs execute
+    // traverse (`o+x`, mode 0o751) through `guests_dir`, `guests_dir/lxc`, and `lxc/<id>`.
+    let mut dirs = vec![Path::new(&cfg.guests_dir).to_path_buf(), store::lxc_root(cfg)];
+    if let Some(id) = ct_id {
+        dirs.push(store::ct_dir(cfg, id));
+    }
+    for dir in dirs {
+        if let Ok(meta) = fs::metadata(&dir) {
+            let mode = meta.permissions().mode();
+            if (mode & 0o001) == 0 {
+                let _ = fs::set_permissions(&dir, fs::Permissions::from_mode((mode & 0o777) | 0o751));
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn ensure_lxc_traverse_perms(_cfg: &Config, _ct_id: Option<&str>) {}
+
+#[cfg(unix)]
+fn ensure_qemu_bridge_allowed(bridge: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let bridge = bridge.trim();
+    if bridge.is_empty() {
+        return;
+    }
+    let dir = Path::new("/etc/qemu");
+    let _ = fs::create_dir_all(dir);
+    let conf = dir.join("bridge.conf");
+    let rule = format!("allow {bridge}");
+    let existing = fs::read_to_string(&conf).unwrap_or_default();
+    if !existing.lines().any(|l| l.trim() == rule) {
+        let mut next = existing;
+        if !next.is_empty() && !next.ends_with('\n') {
+            next.push('\n');
+        }
+        next.push_str(&rule);
+        next.push('\n');
+        if fs::write(&conf, next).is_ok() {
+            let _ = fs::set_permissions(&conf, fs::Permissions::from_mode(0o644));
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn ensure_qemu_bridge_allowed(_bridge: &str) {}
 
 pub fn stop_ct(
     cfg: &Config,
