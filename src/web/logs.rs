@@ -49,6 +49,34 @@ pub struct FollowQuery {
     pub priority: Option<String>,
 }
 
+#[derive(Deserialize)]
+pub struct AuditQuery {
+    pub limit: Option<usize>,
+    pub q: Option<String>,
+    pub actor: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct AuditResponse {
+    pub entries: Vec<crate::audit::AuditEntry>,
+}
+
+pub async fn audit(
+    State(state): State<AppState>,
+    Query(query): Query<AuditQuery>,
+) -> Json<AuditResponse> {
+    let path = state.config.audit_path.clone();
+    let limit = query.limit.unwrap_or(200).clamp(1, 1000);
+    let q = query.q;
+    let actor = query.actor;
+    let entries = tokio::task::spawn_blocking(move || {
+        crate::audit::read_entries(&path, limit, q.as_deref(), actor.as_deref())
+    })
+    .await
+    .unwrap_or_default();
+    Json(AuditResponse { entries })
+}
+
 pub async fn state(
     State(state): State<AppState>,
     Query(query): Query<TailQuery>,

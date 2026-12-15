@@ -199,6 +199,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/network/apply", post(network::apply))
         .route("/api/network/confirm", post(network::confirm))
         .route("/api/network/clients", get(network::clients))
+        .route("/api/network/clients/presets", get(network::client_presets))
+        .route(
+            "/api/network/clients/{mac}/policy",
+            put(network::update_client_policy),
+        )
         .route("/api/network/wol", post(network::wake_on_lan))
         .route("/api/network/dns/queries", get(network::dns_queries))
         .route("/api/network/dns/pause", post(network::dns_pause))
@@ -361,6 +366,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/smart/selftest", get(smart::selftest))
         .route("/api/smart/selftest/abort", post(smart::abort))
         .route("/api/logs", get(logs::state))
+        .route("/api/logs/audit", get(logs::audit))
         .route("/api/logs/system", get(logs::system))
         .route("/api/logs/ws", get(logs::ws))
         .route("/api/ddns", get(ddns::state))
@@ -406,6 +412,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/virt/vms/{id}/snapshot",
             post(virtualization::vm_snapshot),
+        )
+        .route(
+            "/api/virt/vms/{id}/snapshots",
+            get(virtualization::vm_snapshots_list),
+        )
+        .route(
+            "/api/virt/vms/{id}/snapshot-schedule",
+            put(virtualization::vm_snapshot_schedule),
         )
         .route("/api/virt/vms/{id}/resize", post(virtualization::vm_resize))
         .route("/api/virt/vms/{id}/clone", post(virtualization::vm_clone))

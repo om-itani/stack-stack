@@ -7,9 +7,22 @@
  */
 
 import { logsApi } from "../api";
-import type { LogEntry, LogsState } from "../api";
+import type { AuditEntry, LogEntry, LogsState } from "../api";
+import { getSegments, onRouteChange, syncSubRoute } from "../router";
 import { showToast } from "../toast";
-import { btn, debounce, dropdown, el, emptyNote, field, pageHead, textInput } from "../ui";
+import {
+  badge,
+  btn,
+  debounce,
+  dropdown,
+  el,
+  emptyNote,
+  field,
+  pageHead,
+  tab as tabButton,
+  tabBar as createTabBar,
+  textInput,
+} from "../ui";
 import { openFloatingWindow } from "../windows";
 
 export interface PageHandle {
@@ -80,6 +93,14 @@ export function createLogsPage(): PageHandle {
   let loaded = false;
   let socket: WebSocket | null = null;
 
+  type LogsTab = "system" | "audit";
+  const segs = getSegments();
+  let activeTab: LogsTab = segs[0] === "logs" && segs[1] === "audit" ? "audit" : "system";
+  let auditEntries: AuditEntry[] = [];
+  let auditQuery = "";
+  let auditActor = "";
+  let auditLoaded = false;
+
   const statusLine = el("span", { class: "tabular text-[11px] text-neutral-400" });
   const countBadge = el("span", { class: "tabular text-[11px] text-neutral-500" });
 
@@ -140,7 +161,10 @@ export function createLogsPage(): PageHandle {
     else stopFollow();
   }, "primary");
 
-  const refreshButton = btn("Refresh", () => void tail());
+  const refreshButton = btn("Refresh", () => {
+    if (activeTab === "audit") void loadAudit();
+    else void tail();
+  });
   const popOutButton = btn("Pop out", () => openPopOutLogs(unit, priority));
 
   const autoScrollBtn = btn("Auto-scroll: on", () => {
@@ -254,7 +278,152 @@ export function createLogsPage(): PageHandle {
   );
   tableHost.append(table);
 
-  root.append(head.root, filters, quickPills, tableHost);
+  root.append(head.root);
+
+  const tabBar = createTabBar();
+  const sysTabBtn = tabButton("System journal", activeTab === "system", () => setTab("system"));
+  const auditTabBtn = tabButton("Audit trail", activeTab === "audit", () => setTab("audit"));
+  tabBar.append(sysTabBtn, auditTabBtn);
+
+  const journalWrap = el("div", { class: "flex min-h-0 flex-1 flex-col gap-3" }, [
+    filters,
+    quickPills,
+    tableHost,
+  ]);
+
+  // --- Audit trail panel -------------------------------------------------
+  const auditSearch = textInput("", (v) => {
+    auditQuery = v.trim();
+    debouncedAuditFetch();
+  }, { class: "w-56 text-xs font-sans", placeholder: "Search action, target, detail…" });
+  const auditActorInput = textInput("", (v) => {
+    auditActor = v.trim();
+    debouncedAuditFetch();
+  }, { class: "w-36 text-xs font-mono", placeholder: "All actors" });
+
+  const auditFilters = el("div", {
+    class: "flex flex-wrap items-end gap-3 border-b border-[var(--line)] px-1 pb-2.5",
+  }, [
+    field("Search", auditSearch, "Filter audit records by action, target, or detail."),
+    field("Actor", auditActorInput, "Exact username (for example admin, system)."),
+  ]);
+
+  const auditTbody = el("tbody");
+  const auditTableHost = el("div", {
+    class: "min-h-0 flex-1 overflow-auto rounded-lg border border-[var(--line)] bg-[var(--surface)] font-mono",
+  }, [
+    el("table", { class: "w-full border-collapse text-left text-[11px]" }, [
+      el("thead", {
+        class: "sticky top-0 z-10 border-b border-[var(--line)] bg-[var(--surface-2)] text-[10px] uppercase tracking-wider text-neutral-400",
+      }, [
+        el("tr", {}, [
+          el("th", { class: "w-40 px-2.5 py-1.5 font-semibold", text: "Time" }),
+          el("th", { class: "w-28 px-2.5 py-1.5 font-semibold", text: "Actor" }),
+          el("th", { class: "w-44 px-2.5 py-1.5 font-semibold", text: "Action" }),
+          el("th", { class: "w-44 px-2.5 py-1.5 font-semibold", text: "Target" }),
+          el("th", { class: "px-2.5 py-1.5 font-semibold", text: "Detail" }),
+        ]),
+      ]),
+      auditTbody,
+    ]),
+  ]);
+
+  const auditWrap = el("div", { class: "flex min-h-0 flex-1 flex-col gap-3" }, [
+    auditFilters,
+    auditTableHost,
+  ]);
+
+  root.append(tabBar, journalWrap, auditWrap);
+
+  function setTab(next: LogsTab, pushUrl = true): void {
+    activeTab = next;
+    if (pushUrl) {
+      syncSubRoute("logs", [next]);
+    }
+    syncTabUi();
+    if (next === "audit") {
+      void loadAudit();
+    } else if (!loaded) {
+      void tail();
+    }
+  }
+
+  function syncTabUi(): void {
+    sysTabBtn.setAttribute("aria-selected", activeTab === "system" ? "true" : "false");
+    auditTabBtn.setAttribute("aria-selected", activeTab === "audit" ? "true" : "false");
+    const isSys = activeTab === "system";
+    journalWrap.style.display = isSys ? "flex" : "none";
+    auditWrap.style.display = isSys ? "none" : "flex";
+    followButton.style.display = isSys ? "" : "none";
+    autoScrollBtn.style.display = isSys ? "" : "none";
+    clearBtn.style.display = isSys ? "" : "none";
+    copyBtn.style.display = isSys ? "" : "none";
+    popOutButton.style.display = isSys ? "" : "none";
+    if (!isSys) {
+      countBadge.textContent = `${auditEntries.length} audit events`;
+      statusLine.textContent = "";
+    }
+  }
+
+  onRouteChange((segments) => {
+    if (segments[0] !== "logs") return;
+    const next: LogsTab = segments[1] === "audit" ? "audit" : "system";
+    if (next !== activeTab) {
+      setTab(next, false);
+    }
+  });
+
+  function renderAuditRows(): void {
+    auditTbody.replaceChildren();
+    countBadge.textContent = `${auditEntries.length} audit events`;
+    if (auditEntries.length === 0) {
+      auditTbody.append(
+        el("tr", {}, [
+          el("td", {
+            colspan: "5",
+            class: "px-3 py-6 text-center text-neutral-500",
+            text: auditLoaded ? "No matching audit entries recorded yet." : "Loading audit trail…",
+          }),
+        ]),
+      );
+      return;
+    }
+    for (const entry of auditEntries) {
+      const tone = entry.action.includes("delete") || entry.action.includes("revoke") || entry.action.includes("disable")
+        ? "warn"
+        : entry.action.includes("fail") || entry.action.includes("error")
+          ? "err"
+          : "info";
+      auditTbody.append(
+        el("tr", { class: "border-b border-white/[0.04] hover:bg-white/[0.02]" }, [
+          el("td", {
+            class: "tabular whitespace-nowrap px-2.5 py-1.5 text-neutral-400",
+            text: entry.unix ? new Date(entry.unix * 1000).toLocaleString() : entry.timestamp,
+          }),
+          el("td", { class: "px-2.5 py-1.5 text-neutral-200", text: entry.user }),
+          el("td", { class: "px-2.5 py-1.5" }, [badge(entry.action, tone)]),
+          el("td", { class: "px-2.5 py-1.5 text-neutral-300", text: entry.target || "—" }),
+          el("td", { class: "break-all px-2.5 py-1.5 text-neutral-400", text: entry.detail || "—" }),
+        ]),
+      );
+    }
+  }
+
+  async function loadAudit(): Promise<void> {
+    statusLine.textContent = "loading audit…";
+    try {
+      const res = await logsApi.audit(300, auditQuery, auditActor);
+      auditEntries = res.entries;
+      auditLoaded = true;
+      statusLine.textContent = "";
+    } catch (err) {
+      statusLine.textContent = errorText(err);
+    }
+    renderAuditRows();
+  }
+
+  const debouncedAuditFetch = debounce(() => void loadAudit(), 200);
+  syncTabUi();
 
   function renderChrome(): void {
     statusLine.textContent = status + (follow ? " ·  live follow" : "");
@@ -648,8 +817,14 @@ export function createLogsPage(): PageHandle {
   return {
     root,
     onShow: () => {
-      if (!loaded) void tail();
-      else if (follow) restartFollow();
+      syncTabUi();
+      if (activeTab === "audit") {
+        void loadAudit();
+      } else if (!loaded) {
+        void tail();
+      } else if (follow) {
+        restartFollow();
+      }
     },
     onHide: () => {
       if (follow) pauseFollow();

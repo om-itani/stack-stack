@@ -40,6 +40,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use crate::networking::apply::{ApplyManager, ApplyPaths, CONFIRM_WINDOW_S};
+use crate::networking::conntrack::ClientTrafficTracker;
 use crate::networking::dns_filter::DnsFilter;
 use crate::networking::model::NetworkConfig;
 use crate::networking::runner::{Runner, SystemRunner};
@@ -77,6 +78,8 @@ pub struct NetworkContext {
     pub runner: Arc<dyn Runner>,
     /// The built-in DNS sinkhole (`:53` while active) and its reloadable rules.
     pub dns_filter: DnsFilter,
+    /// In-memory per-client conntrack traffic delta tracker.
+    pub traffic_tracker: ClientTrafficTracker,
 }
 
 impl NetworkContext {
@@ -100,6 +103,7 @@ impl NetworkContext {
             apply,
             runner,
             dns_filter,
+            traffic_tracker: ClientTrafficTracker::default(),
         }
     }
 }

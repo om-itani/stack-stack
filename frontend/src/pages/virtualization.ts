@@ -24,6 +24,8 @@ import type {
   GuestStatus,
   HostCapabilities,
   Problem,
+  SnapshotCadence,
+  SnapshotSchedule,
   VirtState,
   VmConfig,
 } from "../api";
@@ -1572,6 +1574,13 @@ export function createVirtualizationPage(): PageHandle {
       usbBtn.title = "Attach or detach physical host USB devices";
       usbBtn.addEventListener("click", () => openUsbModal(status, running));
       actions.append(usbBtn);
+
+      const schedEnabled = Boolean(vmCfg?.snapshot_schedule?.enabled);
+      const snapBtn = button(schedEnabled ? "snapshots (auto)" : "snapshots");
+      snapBtn.disabled = busy;
+      snapBtn.title = "Manage VM snapshots and automated snapshot schedule";
+      snapBtn.addEventListener("click", () => openSnapshotsModal(status));
+      actions.append(snapBtn);
     }
 
     const cloneBtn = button("clone");
@@ -1765,6 +1774,223 @@ export function createVirtualizationPage(): PageHandle {
     };
 
     void renderUsbList();
+  }
+
+  function openSnapshotsModal(status: GuestStatus): void {
+    const modal = openModal(`VM Snapshots · ${status.name}`, "max-w-xl");
+    const content = el("div", { class: "flex flex-col gap-3" }, [
+      emptyNote("Loading snapshots and schedule…"),
+    ]);
+    modal.body.append(
+      content,
+      el("div", { class: "flex justify-end border-t border-[var(--line)] pt-3" }, [
+        btn("Close", () => modal.close(), "ghost"),
+      ]),
+    );
+
+    const loadModal = async (): Promise<void> => {
+      try {
+        const res = await virtApi.vmSnapshots(status.id);
+        content.replaceChildren();
+
+        if (res.disk_format !== "qcow2") {
+          content.append(
+            el("div", {
+              class: "rounded border border-amber-500/40 bg-amber-950/30 px-3 py-2 text-xs text-amber-200",
+              text: `This VM uses "${res.disk_format}" disk format. Internal QEMU snapshots require "qcow2".`,
+            }),
+          );
+        }
+
+        // Create manual snapshot bar
+        const now = new Date();
+        const pad = (n: number) => String(n).padStart(2, "0");
+        let newSnapName = `snap-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
+        const snapNameInput = textInput(newSnapName, (v) => {
+          newSnapName = v.trim();
+        }, { placeholder: "Snapshot tag (e.g. pre-upgrade)", class: "flex-1 font-mono" });
+        const takeBtn = btn("Take snapshot", async () => {
+          if (!newSnapName) return;
+          takeBtn.disabled = true;
+          try {
+            await run(() => virtApi.vmSnapshot(status.id, "create", newSnapName), `creating snapshot ${newSnapName}`);
+            await loadModal();
+          } finally {
+            takeBtn.disabled = false;
+          }
+        }, "primary", true);
+        if (res.running || res.disk_format !== "qcow2") {
+          takeBtn.disabled = true;
+          takeBtn.title = res.running
+            ? "Stop the VM first to take a crash-consistent snapshot (or enable quiesced auto-snapshots below)"
+            : "Requires qcow2 disk format";
+        }
+        content.append(
+          el("div", { class: "flex flex-col gap-1.5" }, [
+            el("div", { class: "text-[11px] font-semibold uppercase tracking-wide text-neutral-400", text: "Create snapshot" }),
+            el("div", { class: "flex flex-wrap items-center gap-2" }, [snapNameInput, takeBtn]),
+            ...(res.running
+              ? [el("div", { class: "text-[11px] text-amber-300", text: "VM is running — manual snapshots require the guest to be stopped first." })]
+              : []),
+          ]),
+        );
+
+        // Existing snapshots list
+        const listBox = el("div", { class: "flex flex-col gap-1.5" }, [
+          el("div", {
+            class: "text-[11px] font-semibold uppercase tracking-wide text-neutral-400",
+            text: `Existing snapshots (${res.snapshots.length})`,
+          }),
+        ]);
+        if (res.snapshots.length === 0) {
+          listBox.append(emptyNote("No snapshots found on this disk image."));
+        } else {
+          for (const snap of res.snapshots) {
+            const sub = [snap.vm_size, snap.date && snap.time ? `${snap.date} ${snap.time}` : snap.date || null].filter(Boolean).join(" · ");
+            const rollbackBtn = btn("Rollback", () => {
+              void confirmDialog({
+                title: `Rollback ${status.name}?`,
+                message: `Revert VM disk to snapshot "${snap.name}"? Changes made after that snapshot will be lost.`,
+                confirmLabel: "Rollback disk",
+                danger: true,
+              }).then(async (ok) => {
+                if (!ok) return;
+                await run(() => virtApi.vmSnapshot(status.id, "apply", snap.name), `rolling back ${status.id} to ${snap.name}`);
+                await loadModal();
+              });
+            }, "ghost", true);
+            const delBtn = btn("Delete", async () => {
+              await run(() => virtApi.vmSnapshot(status.id, "delete", snap.name), `deleting snapshot ${snap.name}`);
+              await loadModal();
+            }, "danger", true);
+            if (res.running) {
+              rollbackBtn.disabled = true;
+              delBtn.disabled = true;
+              rollbackBtn.title = "Stop the VM first to apply or delete snapshots";
+              delBtn.title = "Stop the VM first to apply or delete snapshots";
+            }
+            listBox.append(
+              rowLine({
+                name: snap.name,
+                sub: sub || `Snapshot #${snap.id}`,
+                tags: snap.auto ? [badge("auto", "info")] : [],
+                actions: [rollbackBtn, delBtn],
+              }),
+            );
+          }
+        }
+        content.append(listBox);
+
+        // Automated snapshot schedule
+        const draftSched: SnapshotSchedule = { ...res.schedule };
+        const schedCard = el("div", { class: "flex flex-col gap-2.5 rounded border border-neutral-800 bg-neutral-950/60 p-3" }, [
+          el("div", { class: "text-[11px] font-semibold uppercase tracking-wide text-neutral-400", text: "Automated schedule" }),
+        ]);
+
+        const cadenceSel = select(
+          draftSched.cadence,
+          [
+            ["daily", "Daily"],
+            ["weekly", "Weekly"],
+          ],
+          (v) => {
+            draftSched.cadence = v as SnapshotCadence;
+            syncVis();
+          },
+        );
+        const weekdaySel = select(
+          String(draftSched.weekday),
+          [
+            ["0", "Sunday"],
+            ["1", "Monday"],
+            ["2", "Tuesday"],
+            ["3", "Wednesday"],
+            ["4", "Thursday"],
+            ["5", "Friday"],
+            ["6", "Saturday"],
+          ],
+          (v) => {
+            draftSched.weekday = Number.parseInt(v, 10) || 0;
+          },
+        );
+        const timeInput = textInput(draftSched.time || "03:00", (v) => {
+          draftSched.time = v;
+        }, { placeholder: "03:00" });
+        const keepInput = numberInput(
+          draftSched.keep || 7,
+          (v) => {
+            draftSched.keep = Math.max(1, v);
+          },
+          { min: 1, max: 90 },
+        );
+        const weekdayWrap = field("Day of week", weekdaySel);
+        const controlsGrid = el("div", { class: "grid grid-cols-1 sm:grid-cols-2 gap-2" }, [
+          field("Cadence", cadenceSel),
+          weekdayWrap,
+          field("Local time (HH:MM)", timeInput),
+          field("Retain auto snapshots", keepInput),
+        ]);
+        const quiesceToggle = checkbox(
+          draftSched.quiesce_running,
+          (v) => {
+            draftSched.quiesce_running = v;
+          },
+          "Quiesce running VM: gracefully shut down -> snapshot -> restart",
+        );
+        const syncVis = () => {
+          weekdayWrap.style.display = draftSched.cadence === "weekly" ? "" : "none";
+          controlsGrid.style.opacity = draftSched.enabled ? "1" : "0.6";
+        };
+        syncVis();
+
+        const enableToggle = checkbox(
+          draftSched.enabled,
+          (v) => {
+            draftSched.enabled = v;
+            syncVis();
+          },
+          "Enable automated scheduled snapshots",
+        );
+        const saveSchedBtn = btn("Save schedule", async () => {
+          saveSchedBtn.disabled = true;
+          try {
+            await virtApi.vmSnapshotSchedule(status.id, draftSched);
+            showToast({
+              tone: "ok",
+              title: "Snapshot schedule saved",
+              message: draftSched.enabled
+                ? `${status.name}: ${draftSched.cadence} at ${draftSched.time} (keep ${draftSched.keep})`
+                : `Automated snapshots disabled for ${status.name}.`,
+            });
+            await load();
+          } catch (err) {
+            showToast({ tone: "error", title: "Invalid schedule", message: errorText(err) });
+          } finally {
+            saveSchedBtn.disabled = false;
+          }
+        }, "default", true);
+
+        schedCard.append(
+          enableToggle,
+          controlsGrid,
+          quiesceToggle,
+          el("div", { class: "flex items-center justify-between pt-1" }, [
+            el("span", {
+              class: "text-[11px] text-neutral-500",
+              text: draftSched.last_run_unix
+                ? `Last auto run: ${new Date(draftSched.last_run_unix * 1000).toLocaleString()}`
+                : "No scheduled snapshots run yet.",
+            }),
+            saveSchedBtn,
+          ]),
+        );
+        content.append(schedCard);
+      } catch (err) {
+        content.replaceChildren(emptyNote(`Failed to load snapshots: ${errorText(err)}`));
+      }
+    };
+
+    void loadModal();
   }
 
   // --- tab: new VM -------------------------------------------------------

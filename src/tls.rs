@@ -24,9 +24,10 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::task::{Context, Poll};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::{ClientHello, ResolvesServerCert};
@@ -105,6 +106,221 @@ impl ResolvesServerCert for CertResolver {
     }
 }
 
+/// In-memory per-route reverse proxy counters. Zero disk writes.
+#[derive(Default)]
+pub struct ProxyMetrics {
+    routes: RwLock<HashMap<String, Arc<RouteCounters>>>,
+}
+
+#[derive(Default)]
+struct RouteCounters {
+    requests: AtomicU64,
+    errors_502: AtomicU64,
+    bytes_in: AtomicU64,
+    bytes_out: AtomicU64,
+    last_hit_unix: AtomicU64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RouteMetricsSnapshot {
+    pub requests: u64,
+    pub errors_502: u64,
+    pub bytes_in: u64,
+    pub bytes_out: u64,
+    pub last_hit_unix: Option<u64>,
+}
+
+/// Live upstream reachability and request metrics for one configured route.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RouteHealth {
+    pub hostname: String,
+    /// `up`, `down`, or `disabled`.
+    pub status: String,
+    pub latency_ms: Option<u64>,
+    pub resolved_addr: Option<String>,
+    pub detail: Option<String>,
+    pub requests: u64,
+    pub errors_502: u64,
+    pub bytes_in: u64,
+    pub bytes_out: u64,
+    pub last_hit_unix: Option<u64>,
+}
+
+impl ProxyMetrics {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn counters_for(&self, hostname: &str) -> Arc<RouteCounters> {
+        let key = proxy::normalise_host(hostname);
+        if let Some(existing) = self
+            .routes
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&key)
+            .cloned()
+        {
+            return existing;
+        }
+        let mut guard = self.routes.write().unwrap_or_else(|p| p.into_inner());
+        Arc::clone(
+            guard
+                .entry(key)
+                .or_insert_with(|| Arc::new(RouteCounters::default())),
+        )
+    }
+
+    pub fn record_hit(&self, hostname: &str) {
+        let counters = self.counters_for(hostname);
+        counters.requests.fetch_add(1, Ordering::Relaxed);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        counters.last_hit_unix.store(now, Ordering::Relaxed);
+    }
+
+    pub fn record_finish(&self, hostname: &str, outcome: forward::ForwardOutcome) {
+        let counters = self.counters_for(hostname);
+        if outcome.upstream_error {
+            counters.errors_502.fetch_add(1, Ordering::Relaxed);
+        }
+        if outcome.bytes_in > 0 {
+            counters
+                .bytes_in
+                .fetch_add(outcome.bytes_in, Ordering::Relaxed);
+        }
+        if outcome.bytes_out > 0 {
+            counters
+                .bytes_out
+                .fetch_add(outcome.bytes_out, Ordering::Relaxed);
+        }
+    }
+
+    pub fn snapshot(&self) -> HashMap<String, RouteMetricsSnapshot> {
+        let guard = self.routes.read().unwrap_or_else(|p| p.into_inner());
+        guard
+            .iter()
+            .map(|(host, counters)| {
+                let last_hit = counters.last_hit_unix.load(Ordering::Relaxed);
+                (
+                    host.clone(),
+                    RouteMetricsSnapshot {
+                        requests: counters.requests.load(Ordering::Relaxed),
+                        errors_502: counters.errors_502.load(Ordering::Relaxed),
+                        bytes_in: counters.bytes_in.load(Ordering::Relaxed),
+                        bytes_out: counters.bytes_out.load(Ordering::Relaxed),
+                        last_hit_unix: (last_hit > 0).then_some(last_hit),
+                    },
+                )
+            })
+            .collect()
+    }
+}
+
+/// Probe every enabled reverse-proxy route's upstream in parallel (650 ms TCP timeout)
+/// and join the results with in-memory request counters.
+pub async fn probe_upstreams(state: &AppState, config: &ProxyConfig) -> Vec<RouteHealth> {
+    const PROBE_TIMEOUT: Duration = Duration::from_millis(650);
+    let metrics = state.tls.proxy_metrics.snapshot();
+
+    let mut handles = Vec::with_capacity(config.routes.len());
+    for route in &config.routes {
+        let state = state.clone();
+        let route = route.clone();
+        let cfg = config.clone();
+        let key = proxy::normalise_host(&route.hostname);
+        let stat = metrics.get(&key).copied().unwrap_or_default();
+
+        handles.push(tokio::spawn(async move {
+            if !route.enabled {
+                return RouteHealth {
+                    hostname: route.hostname,
+                    status: "disabled".to_string(),
+                    latency_ms: None,
+                    resolved_addr: None,
+                    detail: None,
+                    requests: stat.requests,
+                    errors_502: stat.errors_502,
+                    bytes_in: stat.bytes_in,
+                    bytes_out: stat.bytes_out,
+                    last_hit_unix: stat.last_hit_unix,
+                };
+            }
+
+            let started = Instant::now();
+            match resolve_upstream(&state, &route, &cfg).await {
+                Ok(addr) => {
+                    match tokio::time::timeout(PROBE_TIMEOUT, tokio::net::TcpStream::connect(addr))
+                        .await
+                    {
+                        Ok(Ok(stream)) => {
+                            drop(stream);
+                            let elapsed = started.elapsed().as_millis() as u64;
+                            RouteHealth {
+                                hostname: route.hostname,
+                                status: "up".to_string(),
+                                latency_ms: Some(elapsed.max(1)),
+                                resolved_addr: Some(addr.to_string()),
+                                detail: None,
+                                requests: stat.requests,
+                                errors_502: stat.errors_502,
+                                bytes_in: stat.bytes_in,
+                                bytes_out: stat.bytes_out,
+                                last_hit_unix: stat.last_hit_unix,
+                            }
+                        }
+                        Ok(Err(err)) => RouteHealth {
+                            hostname: route.hostname,
+                            status: "down".to_string(),
+                            latency_ms: None,
+                            resolved_addr: Some(addr.to_string()),
+                            detail: Some(err.to_string()),
+                            requests: stat.requests,
+                            errors_502: stat.errors_502,
+                            bytes_in: stat.bytes_in,
+                            bytes_out: stat.bytes_out,
+                            last_hit_unix: stat.last_hit_unix,
+                        },
+                        Err(_) => RouteHealth {
+                            hostname: route.hostname,
+                            status: "down".to_string(),
+                            latency_ms: None,
+                            resolved_addr: Some(addr.to_string()),
+                            detail: Some("connect timed out (650 ms)".to_string()),
+                            requests: stat.requests,
+                            errors_502: stat.errors_502,
+                            bytes_in: stat.bytes_in,
+                            bytes_out: stat.bytes_out,
+                            last_hit_unix: stat.last_hit_unix,
+                        },
+                    }
+                }
+                Err(detail) => RouteHealth {
+                    hostname: route.hostname,
+                    status: "down".to_string(),
+                    latency_ms: None,
+                    resolved_addr: None,
+                    detail: Some(detail),
+                    requests: stat.requests,
+                    errors_502: stat.errors_502,
+                    bytes_in: stat.bytes_in,
+                    bytes_out: stat.bytes_out,
+                    last_hit_unix: stat.last_hit_unix,
+                },
+            }
+        }));
+    }
+
+    let mut out = Vec::with_capacity(handles.len());
+    for handle in handles {
+        if let Ok(item) = handle.await {
+            out.push(item);
+        }
+    }
+    out
+}
+
 /// Runtime state for the TLS front door, shared through [`AppState`].
 #[derive(Clone)]
 pub struct TlsRuntime {
@@ -116,6 +332,7 @@ pub struct TlsRuntime {
     pub ca: CaContext,
     pub resolver: CertResolver,
     pub supervisor: TlsSupervisor,
+    pub proxy_metrics: Arc<ProxyMetrics>,
     proxy_cache: Arc<RwLock<Option<(Option<SystemTime>, ProxyConfig)>>>,
     /// Short-TTL cache of container upstream addresses. A container-backed
     /// route otherwise re-scans every container and re-detects the host IP on
@@ -133,6 +350,7 @@ impl TlsRuntime {
             ca,
             resolver: CertResolver::new(),
             supervisor: TlsSupervisor::default(),
+            proxy_metrics: Arc::new(ProxyMetrics::new()),
             proxy_cache: Arc::new(RwLock::new(None)),
             upstream_cache: Arc::new(RwLock::new(HashMap::new())),
         }
@@ -606,6 +824,9 @@ where
         return;
     };
 
+    let host_key = proxy::normalise_host(&host);
+    state.tls.proxy_metrics.record_hit(&host_key);
+
     match resolve_upstream(&state, route, &config).await {
         Ok(upstream) => {
             tracing::debug!(
@@ -620,11 +841,28 @@ where
                 proto: "https",
                 client_ip: Some(peer.ip()),
             };
-            if let Err(err) = forward::forward(tls, &raw, offset, &parsed, &context).await {
-                tracing::debug!(%err, %host, "proxy forward failed");
+            match forward::forward(tls, &raw, offset, &parsed, &context).await {
+                Ok(outcome) => state.tls.proxy_metrics.record_finish(&host_key, outcome),
+                Err(err) => {
+                    tracing::debug!(%err, %host, "proxy forward failed");
+                    state.tls.proxy_metrics.record_finish(
+                        &host_key,
+                        forward::ForwardOutcome {
+                            upstream_error: true,
+                            ..Default::default()
+                        },
+                    );
+                }
             }
         }
         Err(detail) => {
+            state.tls.proxy_metrics.record_finish(
+                &host_key,
+                forward::ForwardOutcome {
+                    upstream_error: true,
+                    ..Default::default()
+                },
+            );
             let body = serde_json::json!({ "error": detail }).to_string();
             let _ = forward::write_error(&mut tls, 502, "Bad Gateway", &body).await;
         }
@@ -964,5 +1202,35 @@ mod tests {
         assert!(resolver.is_empty());
         resolver.set(HashMap::new(), None);
         assert!(resolver.lookup("nope").is_none());
+    }
+
+    #[test]
+    fn proxy_metrics_tracks_hits_502s_and_bytes() {
+        let metrics = ProxyMetrics::new();
+        metrics.record_hit("Sonarr.OmaRitani.Dev:443");
+        metrics.record_finish(
+            "sonarr.omaritani.dev",
+            forward::ForwardOutcome {
+                upstream_error: false,
+                bytes_in: 120,
+                bytes_out: 480,
+            },
+        );
+        metrics.record_hit("sonarr.omaritani.dev");
+        metrics.record_finish(
+            "sonarr.omaritani.dev",
+            forward::ForwardOutcome {
+                upstream_error: true,
+                bytes_in: 0,
+                bytes_out: 0,
+            },
+        );
+        let snap = metrics.snapshot();
+        let entry = snap.get("sonarr.omaritani.dev").expect("entry");
+        assert_eq!(entry.requests, 2);
+        assert_eq!(entry.errors_502, 1);
+        assert_eq!(entry.bytes_in, 120);
+        assert_eq!(entry.bytes_out, 480);
+        assert!(entry.last_hit_unix.is_some());
     }
 }

@@ -21,7 +21,7 @@ use crate::networking::model::Problem;
 use crate::networking::store;
 use crate::proxy::{self, ProxyConfig, ProxyRoute, ProxyTls, Upstream};
 use crate::state::AppState;
-use crate::tls::{self, PortCheck};
+use crate::tls::{self, PortCheck, RouteHealth};
 
 /// Everything the proxy page needs for its first paint.
 #[derive(Debug, Clone, Serialize)]
@@ -39,6 +39,7 @@ pub struct ProxyState {
     pub tls_ready: bool,
     pub ca: CaInfo,
     pub certificates: Vec<LeafInfo>,
+    pub health: Vec<RouteHealth>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -552,6 +553,7 @@ async fn collect(state: &AppState) -> Result<ProxyState, ApiError> {
     let certificates = tokio::task::spawn_blocking(move || ca2.list())
         .await
         .map_err(|err| ApiError::internal(format!("ca task failed: {err}")))?;
+    let health = tls::probe_upstreams(state, &config).await;
 
     Ok(ProxyState {
         config,
@@ -565,6 +567,7 @@ async fn collect(state: &AppState) -> Result<ProxyState, ApiError> {
         tls_ready: !state.tls.resolver.is_empty(),
         ca: info,
         certificates,
+        health,
     })
 }
 

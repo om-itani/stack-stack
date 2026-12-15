@@ -320,6 +320,84 @@ pub struct UsbPassthroughDevice {
     pub description: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SnapshotCadence {
+    #[default]
+    Daily,
+    Weekly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotSchedule {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub cadence: SnapshotCadence,
+    /// `0 = Sun .. 6 = Sat` when `cadence == Weekly`.
+    #[serde(default)]
+    pub weekday: u8,
+    /// Local wall-clock execution time (`HH:MM`, 24-hour).
+    #[serde(default = "default_snapshot_time")]
+    pub time: String,
+    /// Number of automated `auto-*` snapshots to retain.
+    #[serde(default = "default_snapshot_keep")]
+    pub keep: u16,
+    /// Opt-in: gracefully shut down a running VM before snapshot, then restart it.
+    #[serde(default)]
+    pub quiesce_running: bool,
+    /// Unix timestamp of the last completed scheduled snapshot.
+    #[serde(default)]
+    pub last_run_unix: Option<u64>,
+}
+
+impl Default for SnapshotSchedule {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            cadence: SnapshotCadence::Daily,
+            weekday: 0,
+            time: default_snapshot_time(),
+            keep: default_snapshot_keep(),
+            quiesce_running: false,
+            last_run_unix: None,
+        }
+    }
+}
+
+impl SnapshotSchedule {
+    pub fn parse_hhmm(raw: &str) -> Option<u16> {
+        let trimmed = raw.trim();
+        let (h, m) = trimmed.split_once(':')?;
+        let hour = h.parse::<u16>().ok()?;
+        let min = m.parse::<u16>().ok()?;
+        (hour < 24 && min < 60).then_some(hour * 60 + min)
+    }
+
+    pub fn is_due_at(&self, now_unix: u64, minute_of_day: u16, weekday: u8) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        let Some(target_min) = Self::parse_hhmm(&self.time) else {
+            return false;
+        };
+        if minute_of_day < target_min {
+            return false;
+        }
+        if self.cadence == SnapshotCadence::Weekly && weekday != self.weekday {
+            return false;
+        }
+        let min_gap = match self.cadence {
+            SnapshotCadence::Daily => 20 * 3600,
+            SnapshotCadence::Weekly => 6 * 86_400,
+        };
+        match self.last_run_unix {
+            Some(last) => now_unix.saturating_sub(last) >= min_gap,
+            None => true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VmConfig {
     #[serde(default)]
@@ -400,6 +478,8 @@ pub struct VmConfig {
     #[serde(default)]
     pub usb_devices: Vec<UsbPassthroughDevice>,
     #[serde(default)]
+    pub snapshot_schedule: SnapshotSchedule,
+    #[serde(default)]
     pub cloud_init: CloudInitConfig,
     /// Raw extra QEMU arguments, appended verbatim and shown in the preview.
     #[serde(default)]
@@ -447,6 +527,7 @@ impl Default for VmConfig {
             cpuset: None,
             autostart: false,
             usb_devices: Vec::new(),
+            snapshot_schedule: SnapshotSchedule::default(),
             cloud_init: CloudInitConfig::default(),
             extra_args: Vec::new(),
             tags: Vec::new(),
@@ -1055,6 +1136,27 @@ impl VirtualizationConfig {
             }
         }
 
+        if vm.snapshot_schedule.enabled {
+            if SnapshotSchedule::parse_hhmm(&vm.snapshot_schedule.time).is_none() {
+                problems.push(Problem::new(
+                    format!("{field}.snapshot_schedule.time"),
+                    "snapshot time must be HH:MM (24-hour)",
+                ));
+            }
+            if vm.snapshot_schedule.keep == 0 {
+                problems.push(Problem::new(
+                    format!("{field}.snapshot_schedule.keep"),
+                    "snapshot retention keep must be at least 1",
+                ));
+            }
+            if vm.snapshot_schedule.weekday > 6 {
+                problems.push(Problem::new(
+                    format!("{field}.snapshot_schedule.weekday"),
+                    "snapshot weekday must be 0..=6",
+                ));
+            }
+        }
+
         if vm.uses_cloud_init() {
             self.validate_ssh_keys(
                 &format!("{field}.cloud_init"),
@@ -1195,6 +1297,14 @@ pub fn sanitize_id(raw: &str) -> Result<&str, String> {
 
 fn one_u16() -> u16 {
     1
+}
+
+fn default_snapshot_time() -> String {
+    "03:00".to_string()
+}
+
+fn default_snapshot_keep() -> u16 {
+    7
 }
 
 fn default_true() -> bool {
@@ -1482,5 +1592,22 @@ mod tests {
         for bad in ["", "-bad", "bad-", "a b", "a/b"] {
             assert!(!is_valid_hostname(bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn snapshot_schedule_checks_time_cadence_and_min_gap() {
+        let sched = SnapshotSchedule {
+            enabled: true,
+            cadence: SnapshotCadence::Weekly,
+            weekday: 0,
+            time: "03:00".to_string(),
+            keep: 4,
+            quiesce_running: false,
+            last_run_unix: Some(1_000_000),
+        };
+        assert!(!sched.is_due_at(2_000_000, 2 * 60 + 59, 0));
+        assert!(!sched.is_due_at(2_000_000, 3 * 60 + 5, 1));
+        assert!(!sched.is_due_at(1_000_000 + 3 * 86_400, 3 * 60 + 5, 0));
+        assert!(sched.is_due_at(1_000_000 + 6 * 86_400 + 10, 3 * 60 + 5, 0));
     }
 }

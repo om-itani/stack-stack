@@ -228,6 +228,14 @@ pub struct ForwardContext<'a> {
     pub client_ip: Option<IpAddr>,
 }
 
+/// Outcome counters from forwarding a single proxied connection.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ForwardOutcome {
+    pub upstream_error: bool,
+    pub bytes_in: u64,
+    pub bytes_out: u64,
+}
+
 /// Raw-forward a connection whose head has already been read.
 ///
 /// `raw` is everything read from the client and `head_offset` is where the head
@@ -238,7 +246,7 @@ pub async fn forward<S>(
     head_offset: usize,
     head: &Head,
     ctx: &ForwardContext<'_>,
-) -> io::Result<()>
+) -> io::Result<ForwardOutcome>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -252,32 +260,53 @@ where
             })
             .to_string();
             write_error(&mut client, 502, "Bad Gateway", &body).await;
-            return Ok(());
+            return Ok(ForwardOutcome {
+                upstream_error: true,
+                bytes_in: 0,
+                bytes_out: 0,
+            });
         }
     };
     let _ = server.set_nodelay(true);
 
     let rewritten = rewrite_head(head, upstream, ctx.original_host, ctx.proto, ctx.client_ip);
+    let early_len = raw.len().saturating_sub(head_offset) as u64;
     if let Err(err) = server.write_all(&rewritten).await {
         tracing::debug!(%err, "upstream closed before the head was sent");
-        return Ok(());
+        return Ok(ForwardOutcome {
+            upstream_error: true,
+            bytes_in: 0,
+            bytes_out: 0,
+        });
     }
     if head_offset < raw.len()
         && let Err(err) = server.write_all(&raw[head_offset..]).await
     {
         tracing::debug!(%err, "upstream closed before the body was sent");
-        return Ok(());
+        return Ok(ForwardOutcome {
+            upstream_error: true,
+            bytes_in: early_len,
+            bytes_out: 0,
+        });
     }
 
     match tokio::io::copy_bidirectional(&mut client, &mut server).await {
         Ok((to_upstream, to_client)) => {
             tracing::debug!(to_upstream, to_client, "proxy connection finished");
-            Ok(())
+            Ok(ForwardOutcome {
+                upstream_error: false,
+                bytes_in: early_len.saturating_add(to_upstream),
+                bytes_out: to_client,
+            })
         }
         Err(err) => {
             // A reset is the normal end of many WebSocket sessions; not an error.
             tracing::debug!(%err, "proxy connection ended");
-            Ok(())
+            Ok(ForwardOutcome {
+                upstream_error: false,
+                bytes_in: early_len,
+                bytes_out: 0,
+            })
         }
     }
 }

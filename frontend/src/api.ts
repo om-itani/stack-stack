@@ -524,6 +524,40 @@ export interface CertUpload {
   key_pem: string;
 }
 
+export type ClientAdblockMode = "default" | "strict" | "bypass";
+
+export interface CurfewWindow {
+  enabled: boolean;
+  start: string;
+  end: string;
+  days: number[];
+}
+
+export interface DevicePolicy {
+  mac: string;
+  label: string;
+  blocked: boolean;
+  adblock_mode: ClientAdblockMode;
+  blocked_services: string[];
+  custom_blocked_domains: string[];
+  custom_allowed_domains: string[];
+  curfew: CurfewWindow;
+}
+
+export interface AppPresetInfo {
+  id: string;
+  label: string;
+  domains: string[];
+}
+
+export interface PolicyUpdateResponse {
+  ok: boolean;
+  mac: string;
+  blocked_ips: string[];
+  nft_synced: boolean;
+  nft_detail: string | null;
+}
+
 export interface ConnectedClient {
   ip: string;
   mac: string;
@@ -536,6 +570,13 @@ export interface ConnectedClient {
   pinned: boolean;
   pinned_name: string | null;
   wifi_signal_dbm: number | null;
+  rx_bytes: number;
+  tx_bytes: number;
+  rx_bps: number;
+  tx_bps: number;
+  active_flows: number;
+  blocked: boolean;
+  policy?: DevicePolicy | null;
 }
 
 export interface ConntrackFlow {
@@ -577,6 +618,9 @@ export const networkApi = {
     jsonRequest<ApplyReport>("/api/network/apply", "POST", config, { timeoutMs: 180_000 }),
   confirm: () => post<ConfirmResult>("/api/network/confirm"),
   clients: () => request<ConnectedClient[]>("/api/network/clients"),
+  clientPresets: () => request<AppPresetInfo[]>("/api/network/clients/presets"),
+  updateClientPolicy: (mac: string, policy: Omit<DevicePolicy, "mac">) =>
+    jsonRequest<PolicyUpdateResponse>(`/api/network/clients/${encodeURIComponent(mac)}/policy`, "PUT", policy),
   wakeOnLan: (mac: string) =>
     jsonRequest<{ ok: boolean; mac: string }>("/api/network/wol", "POST", { mac }),
   firewallConnections: () =>
@@ -929,10 +973,23 @@ export interface LogsState {
   priorities: [string, string][];
 }
 
+export interface AuditEntry {
+  timestamp: string;
+  unix: number;
+  user: string;
+  action: string;
+  target: string;
+  detail: string;
+}
+
 export const logsApi = {
   state: (unit = "", lines = 200, priority = "") =>
     request<LogsState>(
       `/api/logs?unit=${encodeURIComponent(unit)}&lines=${lines}&priority=${encodeURIComponent(priority)}`,
+    ),
+  audit: (limit = 200, q = "", actor = "") =>
+    request<{ entries: AuditEntry[] }>(
+      `/api/logs/audit?limit=${limit}&q=${encodeURIComponent(q)}&actor=${encodeURIComponent(actor)}`,
     ),
   followUrl: (unit: string, priority: string) =>
     wsUrl(
@@ -1507,6 +1564,19 @@ export interface LeafInfo {
   needs_renewal: boolean;
 }
 
+export interface RouteHealth {
+  hostname: string;
+  status: "up" | "down" | "disabled";
+  latency_ms: number | null;
+  resolved_addr: string | null;
+  detail: string | null;
+  requests: number;
+  errors_502: number;
+  bytes_in: number;
+  bytes_out: number;
+  last_hit_unix: number | null;
+}
+
 export interface ProxyState {
   config: { routes: ProxyRoute[] };
   problems: Problem[];
@@ -1519,6 +1589,7 @@ export interface ProxyState {
   tls_ready: boolean;
   ca: CaInfo;
   certificates: LeafInfo[];
+  health?: RouteHealth[];
 }
 
 export interface RouteReport {
@@ -1739,6 +1810,35 @@ export interface HostUsbEntry {
   attached_to: string[];
 }
 
+export type SnapshotCadence = "daily" | "weekly";
+
+export interface SnapshotSchedule {
+  enabled: boolean;
+  cadence: SnapshotCadence;
+  weekday: number;
+  time: string;
+  keep: number;
+  quiesce_running: boolean;
+  last_run_unix?: number | null;
+}
+
+export interface VmSnapshotEntry {
+  id: string;
+  name: string;
+  vm_size: string;
+  date: string;
+  time: string;
+  vm_clock: string;
+  auto: boolean;
+}
+
+export interface VmSnapshotsResponse {
+  snapshots: VmSnapshotEntry[];
+  schedule: SnapshotSchedule;
+  running: boolean;
+  disk_format: DiskFormat;
+}
+
 export interface VmConfig {
   id: string;
   name: string;
@@ -1774,6 +1874,7 @@ export interface VmConfig {
   cpuset: string | null;
   autostart: boolean;
   usb_devices: UsbPassthroughDevice[];
+  snapshot_schedule?: SnapshotSchedule;
   cloud_init: CloudInitConfig;
   extra_args: string[];
   tags: string[];
@@ -1929,6 +2030,14 @@ export const virtApi = {
       action,
       name: name ?? null,
     }),
+  vmSnapshots: (id: string) =>
+    request<VmSnapshotsResponse>(`/api/virt/vms/${encodeURIComponent(id)}/snapshots`),
+  vmSnapshotSchedule: (id: string, schedule: SnapshotSchedule) =>
+    jsonRequest<SnapshotSchedule>(
+      `/api/virt/vms/${encodeURIComponent(id)}/snapshot-schedule`,
+      "PUT",
+      schedule,
+    ),
   vmResize: (id: string, diskGb: number) =>
     jsonRequest<ActionReport>(`/api/virt/vms/${encodeURIComponent(id)}/resize`, "POST", {
       disk_gb: diskGb,
@@ -2000,6 +2109,15 @@ export function blankVm(): VmConfig {
     cpuset: null,
     autostart: false,
     usb_devices: [],
+    snapshot_schedule: {
+      enabled: false,
+      cadence: "daily",
+      weekday: 0,
+      time: "03:00",
+      keep: 7,
+      quiesce_running: false,
+      last_run_unix: null,
+    },
     cloud_init: {
       enabled: true,
       hostname: "",

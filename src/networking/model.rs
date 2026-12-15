@@ -518,6 +518,136 @@ impl Default for CertConfig {
 // Root document
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientAdblockMode {
+    #[default]
+    Default,
+    Strict,
+    Bypass,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CurfewWindow {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Local wall-clock start time in `HH:MM` (24-hour).
+    #[serde(default)]
+    pub start: String,
+    /// Local wall-clock end time in `HH:MM` (24-hour).
+    #[serde(default)]
+    pub end: String,
+    /// Weekdays `0 = Sun .. 6 = Sat`; empty means every day.
+    #[serde(default)]
+    pub days: Vec<u8>,
+}
+
+impl CurfewWindow {
+    pub fn parse_hhmm(raw: &str) -> Option<u16> {
+        let trimmed = raw.trim();
+        let (h, m) = trimmed.split_once(':')?;
+        let hour = h.parse::<u16>().ok()?;
+        let min = m.parse::<u16>().ok()?;
+        (hour < 24 && min < 60).then_some(hour * 60 + min)
+    }
+
+    /// True if `minute_of_day` (`0..1440`) and `weekday` (`0 = Sun .. 6 = Sat`)
+    /// fall inside the configured curfew window. Handles overnight spans.
+    pub fn active_at(&self, minute_of_day: u16, weekday: u8) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        let Some(start) = Self::parse_hhmm(&self.start) else {
+            return false;
+        };
+        let Some(end) = Self::parse_hhmm(&self.end) else {
+            return false;
+        };
+        let day_matches = |day: u8| self.days.is_empty() || self.days.contains(&day);
+        if start < end {
+            minute_of_day >= start && minute_of_day < end && day_matches(weekday)
+        } else if start > end {
+            if minute_of_day >= start {
+                day_matches(weekday)
+            } else if minute_of_day < end {
+                day_matches((weekday + 6) % 7)
+            } else {
+                false
+            }
+        } else {
+            // Equal non-empty start/end while enabled means 24h block on active days.
+            day_matches(weekday)
+        }
+    }
+
+    pub fn active_now(&self) -> bool {
+        let (minute, weekday) = local_minute_and_weekday();
+        self.active_at(minute, weekday)
+    }
+}
+
+#[cfg(unix)]
+fn local_minute_and_weekday() -> (u16, u8) {
+    // SAFETY: `time` and `localtime_r` receive valid pointers; `tm` is zeroed before use.
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&now, &mut tm).is_null() {
+            return (0, 0);
+        }
+        let minute = (tm.tm_hour.clamp(0, 23) as u16) * 60 + (tm.tm_min.clamp(0, 59) as u16);
+        let weekday = tm.tm_wday.clamp(0, 6) as u8;
+        (minute, weekday)
+    }
+}
+
+#[cfg(not(unix))]
+fn local_minute_and_weekday() -> (u16, u8) {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let minute = ((secs % 86_400) / 60) as u16;
+    // Unix epoch 1970-01-01 was Thursday (4).
+    let weekday = (((secs / 86_400) + 4) % 7) as u8;
+    (minute, weekday)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DevicePolicy {
+    pub mac: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub blocked: bool,
+    #[serde(default)]
+    pub adblock_mode: ClientAdblockMode,
+    #[serde(default)]
+    pub blocked_services: Vec<String>,
+    #[serde(default)]
+    pub custom_blocked_domains: Vec<String>,
+    #[serde(default)]
+    pub custom_allowed_domains: Vec<String>,
+    #[serde(default)]
+    pub curfew: CurfewWindow,
+}
+
+impl DevicePolicy {
+    pub fn is_effectively_blocked_now(&self) -> bool {
+        self.blocked || self.curfew.active_now()
+    }
+
+    pub fn is_neutral(&self) -> bool {
+        !self.blocked
+            && self.adblock_mode == ClientAdblockMode::Default
+            && self.blocked_services.is_empty()
+            && self.custom_blocked_domains.is_empty()
+            && self.custom_allowed_domains.is_empty()
+            && !self.curfew.enabled
+            && self.label.trim().is_empty()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct NetworkConfig {
     #[serde(default)]
@@ -542,6 +672,8 @@ pub struct NetworkConfig {
     pub tunnel: TunnelConfig,
     #[serde(default)]
     pub certs: CertConfig,
+    #[serde(default)]
+    pub device_policies: Vec<DevicePolicy>,
 }
 
 /// One validation failure. `field` is a dotted path so the UI can highlight it.
@@ -660,6 +792,7 @@ impl NetworkConfig {
         self.validate_tunnel(&mut problems);
         self.validate_certs(&mut problems);
         self.validate_subnets(&mut problems);
+        self.validate_device_policies(&mut problems);
         problems
     }
 
@@ -1420,6 +1553,62 @@ impl NetworkConfig {
         }
     }
 
+    fn validate_device_policies(&self, problems: &mut Vec<Problem>) {
+        let mut seen = Vec::new();
+        for (index, policy) in self.device_policies.iter().enumerate() {
+            let field = format!("device_policies[{index}]");
+            match MacAddr::parse(&policy.mac) {
+                Ok(mac) => {
+                    let norm = mac.to_string();
+                    if seen.contains(&norm) {
+                        problems.push(Problem::new(
+                            format!("{field}.mac"),
+                            format!("{norm} has duplicate device policies"),
+                        ));
+                    }
+                    seen.push(norm);
+                }
+                Err(err) => problems.push(Problem::new(format!("{field}.mac"), err)),
+            }
+            if policy.curfew.enabled {
+                if CurfewWindow::parse_hhmm(&policy.curfew.start).is_none() {
+                    problems.push(Problem::new(
+                        format!("{field}.curfew.start"),
+                        "curfew start must be HH:MM (24-hour)",
+                    ));
+                }
+                if CurfewWindow::parse_hhmm(&policy.curfew.end).is_none() {
+                    problems.push(Problem::new(
+                        format!("{field}.curfew.end"),
+                        "curfew end must be HH:MM (24-hour)",
+                    ));
+                }
+                if policy.curfew.days.iter().any(|d| *d > 6) {
+                    problems.push(Problem::new(
+                        format!("{field}.curfew.days"),
+                        "curfew weekday values must be 0..=6",
+                    ));
+                }
+            }
+            for (d_idx, domain) in policy.custom_blocked_domains.iter().enumerate() {
+                if !domain.trim().is_empty() && !is_valid_domain(domain.trim()) {
+                    problems.push(Problem::new(
+                        format!("{field}.custom_blocked_domains[{d_idx}]"),
+                        format!("{domain:?} is not a valid domain"),
+                    ));
+                }
+            }
+            for (d_idx, domain) in policy.custom_allowed_domains.iter().enumerate() {
+                if !domain.trim().is_empty() && !is_valid_domain(domain.trim()) {
+                    problems.push(Problem::new(
+                        format!("{field}.custom_allowed_domains[{d_idx}]"),
+                        format!("{domain:?} is not a valid domain"),
+                    ));
+                }
+            }
+        }
+    }
+
     /// Cross-checks that need the whole picture: LAN subnets must not collide
     /// with each other (which silently breaks routing), and there must be at
     /// most one WAN default route.
@@ -2031,5 +2220,27 @@ mod tests {
         assert!(!is_valid_hostname("localhost"));
         assert!(!is_valid_hostname("*.dev"));
         assert!(!is_valid_hostname("bad..domain.dev"));
+    }
+
+    #[test]
+    fn curfew_window_supports_overnight_and_weekdays() {
+        let win = CurfewWindow {
+            enabled: true,
+            start: "22:00".to_string(),
+            end: "07:00".to_string(),
+            days: vec![1, 2, 3, 4, 5], // Mon..Fri nights
+        };
+        // Monday 22:30 -> active
+        assert!(win.active_at(22 * 60 + 30, 1));
+        // Tuesday 06:30 (continuation of Monday night) -> active
+        assert!(win.active_at(6 * 60 + 30, 2));
+        // Saturday 06:30 (continuation of Friday night) -> active
+        assert!(win.active_at(6 * 60 + 30, 6));
+        // Saturday 23:00 (Saturday night not in Mon..Fri) -> inactive
+        assert!(!win.active_at(23 * 60, 6));
+        // Monday 06:30 (continuation of Sunday night, not in Mon..Fri) -> inactive
+        assert!(!win.active_at(6 * 60 + 30, 1));
+        // Tuesday 14:00 -> inactive
+        assert!(!win.active_at(14 * 60, 2));
     }
 }

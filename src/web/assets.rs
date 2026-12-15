@@ -148,6 +148,9 @@ mod tests {
             "/users/accounts",
             "/users/security",
             "/users/keys",
+            "/logs/system",
+            "/logs/audit",
+            "/network/routing/clients",
         ] {
             let headers = HeaderMap::new();
             let uri: Uri = path.parse().unwrap();

@@ -14,7 +14,7 @@ import type {
   UserRole,
   UserSummary,
 } from "../api";
-import { getSegments, onRouteChange, syncSubRoute } from "../router";
+import { getSegments, navigateAndShow, onRouteChange, syncSubRoute } from "../router";
 import { showToast } from "../toast";
 import {
   badge,
@@ -74,8 +74,9 @@ export function createUsersPage(): PageHandle {
   const status = head.sub;
 
   const reloadBtn = btn("Refresh", () => void load(), "ghost");
+  const auditLinkBtn = btn("Audit log →", () => navigateAndShow(["logs", "audit"]), "ghost");
   const addUserBtn = btn("+ Add user", () => openAddUserWizard(), "primary");
-  head.actions.append(reloadBtn, addUserBtn);
+  head.actions.append(auditLinkBtn, reloadBtn, addUserBtn);
 
   // Tab bar
   const segs = getSegments();

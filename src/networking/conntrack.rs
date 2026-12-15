@@ -4,10 +4,15 @@
 //! and parses recent `[UFW BLOCK]` kernel journal entries into structured
 //! events so operators do not have to grep raw kernel logs.
 
+use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::net::Ipv4Addr;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use serde::Serialize;
 
+use crate::networking::ipmath::Ipv4Net;
 use crate::networking::runner::Runner;
 
 const MAX_FLOWS: usize = 300;
@@ -224,6 +229,177 @@ pub fn parse_firewall_drops(text: &str) -> Vec<FirewallDropEvent> {
     out
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct ClientTrafficStat {
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub rx_bps: u64,
+    pub tx_bps: u64,
+    pub active_flows: u32,
+}
+
+#[derive(Default)]
+struct TrafficSnapshot {
+    taken_at: Option<Instant>,
+    totals: HashMap<String, (u64, u64, u32)>,
+    rates: HashMap<String, (u64, u64)>,
+}
+
+/// In-memory per-client byte counter and rate tracker fed by `/proc/net/nf_conntrack`.
+#[derive(Clone, Default)]
+pub struct ClientTrafficTracker {
+    state: Arc<Mutex<TrafficSnapshot>>,
+}
+
+/// Aggregate `(rx_bytes, tx_bytes, active_flows)` per LAN IP from `/proc/net/nf_conntrack`.
+/// Each line carries two 5-tuples: original (`src1` -> `dst1`, `bytes1`) and reply (`src2` -> `dst2`, `bytes2`).
+pub fn aggregate_conntrack_by_ip(
+    text: &str,
+    lan_nets: &[Ipv4Net],
+    router_ips: &HashSet<Ipv4Addr>,
+) -> HashMap<String, (u64, u64, u32)> {
+    let mut totals: HashMap<String, (u64, u64, u32)> = HashMap::new();
+    let is_client_ip = |ip: Ipv4Addr| -> bool {
+        if router_ips.contains(&ip) || ip.is_loopback() || ip.is_unspecified() || ip.is_multicast()
+        {
+            return false;
+        }
+        if lan_nets.is_empty() {
+            ip.is_private()
+        } else {
+            lan_nets.iter().any(|net| net.contains(ip))
+        }
+    };
+
+    for line in text.lines() {
+        let mut tuple_idx = 0u8;
+        let mut src1: Option<Ipv4Addr> = None;
+        let mut dst1: Option<Ipv4Addr> = None;
+        let mut bytes1: u64 = 0;
+        let mut bytes2: u64 = 0;
+
+        for tok in line.split_whitespace() {
+            if let Some(val) = tok.strip_prefix("src=") {
+                if let Ok(ip) = val.parse::<Ipv4Addr>() {
+                    if src1.is_none() && tuple_idx == 0 {
+                        src1 = Some(ip);
+                    }
+                    tuple_idx = tuple_idx.saturating_add(1);
+                }
+            } else if let Some(val) = tok.strip_prefix("dst=") {
+                if dst1.is_none()
+                    && let Ok(ip) = val.parse::<Ipv4Addr>()
+                {
+                    dst1 = Some(ip);
+                }
+            } else if let Some(val) = tok.strip_prefix("bytes=") {
+                let parsed = val.parse::<u64>().unwrap_or(0);
+                if tuple_idx <= 1 {
+                    bytes1 = bytes1.saturating_add(parsed);
+                } else {
+                    bytes2 = bytes2.saturating_add(parsed);
+                }
+            }
+        }
+
+        let (Some(src1), Some(dst1)) = (src1, dst1) else {
+            continue;
+        };
+        if is_client_ip(src1) {
+            let entry = totals.entry(src1.to_string()).or_insert((0, 0, 0));
+            entry.0 = entry.0.saturating_add(bytes2); // reply -> rx
+            entry.1 = entry.1.saturating_add(bytes1); // orig -> tx
+            entry.2 = entry.2.saturating_add(1);
+        } else if is_client_ip(dst1) {
+            let entry = totals.entry(dst1.to_string()).or_insert((0, 0, 0));
+            entry.0 = entry.0.saturating_add(bytes1); // inbound orig -> rx
+            entry.1 = entry.1.saturating_add(bytes2); // reply -> tx
+            entry.2 = entry.2.saturating_add(1);
+        }
+    }
+    totals
+}
+
+impl ClientTrafficTracker {
+    pub fn sample_from_text(
+        &self,
+        text: &str,
+        lan_nets: &[Ipv4Net],
+        router_ips: &HashSet<Ipv4Addr>,
+    ) -> HashMap<String, ClientTrafficStat> {
+        let current = aggregate_conntrack_by_ip(text, lan_nets, router_ips);
+        let now = Instant::now();
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+
+        let elapsed = guard
+            .taken_at
+            .map(|prev| now.saturating_duration_since(prev).as_secs_f64())
+            .unwrap_or(0.0);
+
+        if guard.taken_at.is_none() {
+            let out = current
+                .iter()
+                .map(|(ip, &(rx, tx, flows))| {
+                    (
+                        ip.clone(),
+                        ClientTrafficStat {
+                            rx_bytes: rx,
+                            tx_bytes: tx,
+                            rx_bps: 0,
+                            tx_bps: 0,
+                            active_flows: flows,
+                        },
+                    )
+                })
+                .collect();
+            guard.taken_at = Some(now);
+            guard.totals = current;
+            return out;
+        }
+
+        if elapsed >= 0.25 {
+            let mut next_rates = HashMap::with_capacity(current.len());
+            for (ip, &(rx, tx, _)) in &current {
+                let (prev_rx, prev_tx, _) = guard.totals.get(ip).copied().unwrap_or((rx, tx, 0));
+                let rx_bps = ((rx.saturating_sub(prev_rx)) as f64 / elapsed) as u64;
+                let tx_bps = ((tx.saturating_sub(prev_tx)) as f64 / elapsed) as u64;
+                next_rates.insert(ip.clone(), (rx_bps, tx_bps));
+            }
+            guard.taken_at = Some(now);
+            guard.totals = current.clone();
+            guard.rates = next_rates;
+        }
+
+        current
+            .into_iter()
+            .map(|(ip, (rx, tx, flows))| {
+                let (rx_bps, tx_bps) = guard.rates.get(&ip).copied().unwrap_or((0, 0));
+                (
+                    ip,
+                    ClientTrafficStat {
+                        rx_bytes: rx,
+                        tx_bytes: tx,
+                        rx_bps,
+                        tx_bps,
+                        active_flows: flows,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    pub fn sample(
+        &self,
+        lan_nets: &[Ipv4Net],
+        router_ips: &HashSet<Ipv4Addr>,
+    ) -> HashMap<String, ClientTrafficStat> {
+        let Ok(raw) = fs::read_to_string("/proc/net/nf_conntrack") else {
+            return HashMap::new();
+        };
+        self.sample_from_text(&raw, lan_nets, router_ips)
+    }
+}
+
 pub fn probe(runner: &dyn Runner) -> FirewallConnectionsReport {
     let (source, mut flows) = if let Ok(raw) = fs::read_to_string("/proc/net/nf_conntrack") {
         ("nf_conntrack", parse_proc_conntrack(&raw))
@@ -286,5 +462,20 @@ Dec 15 00:29:05 fujitsu kernel: [UFW BLOCK] IN=enp1s0 OUT= SRC=185.10.20.30 DST=
         assert_eq!(drops[0].src, "185.10.20.30");
         assert_eq!(drops[0].dport, Some(22));
         assert_eq!(drops[1].in_if, "br0");
+    }
+
+    #[test]
+    fn aggregates_lan_client_bytes_from_nf_conntrack() {
+        let raw = "\
+ipv4     2 tcp      6 431999 ESTABLISHED src=10.0.0.177 dst=140.82.114.4 sport=51234 dport=443 packets=45 bytes=12000 src=140.82.114.4 dst=10.0.0.177 sport=443 dport=51234 packets=30 bytes=85000 [ASSURED] mark=0 use=1
+ipv4     2 udp      17 29 src=10.0.0.177 dst=1.1.1.1 sport=44444 dport=443 packets=2 bytes=500 src=1.1.1.1 dst=10.0.0.177 sport=443 dport=44444 packets=2 bytes=1500 mark=0 use=1
+ipv4     2 tcp      6 431999 ESTABLISHED src=203.0.113.5 dst=10.0.0.150 sport=44444 dport=8096 packets=10 bytes=4000 src=10.0.0.150 dst=203.0.113.5 sport=8096 dport=44444 packets=10 bytes=20000 [ASSURED] mark=0 use=1
+";
+        let lan = [Ipv4Net::parse("10.0.0.1/24").expect("net")];
+        let mut router = HashSet::new();
+        router.insert("10.0.0.1".parse().expect("ip"));
+        let totals = aggregate_conntrack_by_ip(raw, &lan, &router);
+        assert_eq!(totals.get("10.0.0.177"), Some(&(86500, 12500, 2)));
+        assert_eq!(totals.get("10.0.0.150"), Some(&(4000, 20000, 1)));
     }
 }

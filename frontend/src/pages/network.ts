@@ -14,10 +14,13 @@ import { showToast } from "../toast";
 import type {
   ApiFailure,
   ApplyReport,
+  AppPresetInfo,
   BlocklistState,
   CertInfo,
   CertMode,
+  ClientAdblockMode,
   ConnectedClient,
+  DevicePolicy,
   DnsQueriesResponse,
   FirewallAction,
   FirewallConnectionsReport,
@@ -129,7 +132,11 @@ export function createNetworkPage(): PageHandle {
   let blocklistCache: BlocklistState | null = null;
   let adblockSubTab: "subs" | "custom" | "allow" | "queries" = "subs";
   let clientsCache: ConnectedClient[] | null = null;
+  let clientPresetsCache: AppPresetInfo[] | null = null;
   let clientsFilter = "";
+  let clientsSort: "bandwidth" | "status" | "name" = "bandwidth";
+  let clientsAutoRefresh = true;
+  let clientsTimer: number | null = null;
   let connectionsCache: FirewallConnectionsReport | null = null;
   let connectionsFilter = "";
   let queryLogCache: DnsQueriesResponse | null = null;
@@ -2866,7 +2873,272 @@ export function createNetworkPage(): PageHandle {
 
   // --- tab: connected devices --------------------------------------------
 
+  function fmtNetBytes(bytes: number): string {
+    if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+    if (bytes < 1024) return `${Math.round(bytes)} B`;
+    const units = ["KiB", "MiB", "GiB", "TiB"];
+    let val = bytes / 1024;
+    let idx = 0;
+    while (val >= 1024 && idx < units.length - 1) {
+      val /= 1024;
+      idx++;
+    }
+    return `${val < 10 ? val.toFixed(1) : Math.round(val)} ${units[idx]}`;
+  }
+
+  function fmtRate(bps: number): string {
+    if (!Number.isFinite(bps) || bps <= 0) return "0 B/s";
+    return `${fmtNetBytes(bps)}/s`;
+  }
+
+  function defaultPolicyFor(dev: ConnectedClient): DevicePolicy {
+    if (dev.policy) return structuredClone(dev.policy);
+    return {
+      mac: dev.mac,
+      label: dev.pinned_name || "",
+      blocked: dev.blocked,
+      adblock_mode: "default",
+      blocked_services: [],
+      custom_blocked_domains: [],
+      custom_allowed_domains: [],
+      curfew: { enabled: false, start: "22:00", end: "07:00", days: [] },
+    };
+  }
+
+  function stopClientsPoll(): void {
+    if (clientsTimer !== null) {
+      window.clearInterval(clientsTimer);
+      clientsTimer = null;
+    }
+  }
+
+  function ensureClientsPoll(): void {
+    if (!clientsAutoRefresh || clientsTimer !== null) return;
+    clientsTimer = window.setInterval(() => {
+      if (activeTab !== "clients" || document.visibilityState === "hidden") {
+        stopClientsPoll();
+        return;
+      }
+      void networkApi
+        .clients()
+        .then((list) => {
+          clientsCache = list;
+          if (activeTab === "clients") renderAll();
+        })
+        .catch(() => {});
+    }, 4000);
+  }
+
+  function openDeviceRulesModal(dev: ConnectedClient): void {
+    const presets = clientPresetsCache ?? [
+      { id: "youtube", label: "YouTube", domains: ["youtube.com"] },
+      { id: "tiktok", label: "TikTok", domains: ["tiktok.com"] },
+      { id: "roblox", label: "Roblox", domains: ["roblox.com"] },
+      { id: "instagram", label: "Instagram", domains: ["instagram.com"] },
+      { id: "discord", label: "Discord", domains: ["discord.com"] },
+      { id: "gaming", label: "Gaming stores", domains: ["steampowered.com"] },
+      { id: "reddit", label: "Reddit", domains: ["reddit.com"] },
+      { id: "netflix", label: "Netflix", domains: ["netflix.com"] },
+    ];
+    const draft = defaultPolicyFor(dev);
+    const displayName = dev.pinned_name || dev.hostname || dev.vendor || dev.mac;
+    const modalBody = el("div", { class: "flex flex-col gap-3" });
+    let busySave = false;
+
+    const labelInput = textInput(draft.label, (v) => {
+      draft.label = v;
+    }, { placeholder: "Optional friendly name (e.g. Kids iPad)" });
+
+    const pausedToggle = checkbox(
+      draft.blocked,
+      (v) => {
+        draft.blocked = v;
+      },
+      "Pause all internet forwarding immediately",
+    );
+
+    const adblockSel = select(
+      draft.adblock_mode,
+      [
+        ["default", "Default — follow router blocklists"],
+        ["strict", "Strict — extra ad & tracker sinkhole"],
+        ["bypass", "Bypass — disable ad blocking on this device"],
+      ],
+      (v) => {
+        draft.adblock_mode = v as ClientAdblockMode;
+      },
+    );
+
+    const presetRow = el("div", { class: "flex flex-wrap gap-1.5" });
+    const renderPresets = () => {
+      presetRow.replaceChildren();
+      for (const preset of presets) {
+        const active = draft.blocked_services.includes(preset.id);
+        const pill = el("button", {
+          type: "button",
+          class: active
+            ? "px-2.5 py-1 rounded border text-[12px] font-medium bg-rose-500/20 border-rose-500/50 text-rose-200 cursor-pointer"
+            : "px-2.5 py-1 rounded border text-[12px] border-neutral-800 bg-neutral-900/70 text-neutral-300 hover:border-neutral-700 cursor-pointer",
+          text: active ? `✕ ${preset.label}` : preset.label,
+        });
+        pill.addEventListener("click", () => {
+          if (draft.blocked_services.includes(preset.id)) {
+            draft.blocked_services = draft.blocked_services.filter((s) => s !== preset.id);
+          } else {
+            draft.blocked_services = [...draft.blocked_services, preset.id];
+          }
+          renderPresets();
+        });
+        presetRow.append(pill);
+      }
+    };
+    renderPresets();
+
+    const blockedText = listInput(draft.custom_blocked_domains, (v) => {
+      draft.custom_blocked_domains = v;
+    }, { placeholder: "example.com, tracking.site" });
+
+    const allowedText = listInput(draft.custom_allowed_domains, (v) => {
+      draft.custom_allowed_domains = v;
+    }, { placeholder: "music.youtube.com" });
+
+    const curfewBox = el("div", { class: "flex flex-col gap-2 rounded border border-neutral-800 bg-neutral-950/60 p-2.5" });
+    const curfewTimesRow = el("div", { class: "grid grid-cols-1 sm:grid-cols-2 gap-2" });
+    const startInput = textInput(draft.curfew.start || "22:00", (v) => {
+      draft.curfew.start = v;
+    }, { placeholder: "22:00" });
+    const endInput = textInput(draft.curfew.end || "07:00", (v) => {
+      draft.curfew.end = v;
+    }, { placeholder: "07:00" });
+    curfewTimesRow.append(field("Pause at (HH:MM)", startInput), field("Resume at (HH:MM)", endInput));
+
+    const daysLabel = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const daysRow = el("div", { class: "flex flex-wrap gap-1" });
+    const renderDays = () => {
+      daysRow.replaceChildren();
+      daysLabel.forEach((lbl, idx) => {
+        const selected = draft.curfew.days.includes(idx);
+        const dayBtn = el("button", {
+          type: "button",
+          class: selected
+            ? "px-2 py-0.5 rounded border text-[11px] font-medium bg-amber-500/20 border-amber-500/50 text-amber-200 cursor-pointer"
+            : "px-2 py-0.5 rounded border text-[11px] border-neutral-800 bg-neutral-900 text-neutral-400 hover:text-neutral-200 cursor-pointer",
+          text: lbl,
+        });
+        dayBtn.addEventListener("click", () => {
+          if (draft.curfew.days.includes(idx)) {
+            draft.curfew.days = draft.curfew.days.filter((d) => d !== idx);
+          } else {
+            draft.curfew.days = [...draft.curfew.days, idx].sort((a, b) => a - b);
+          }
+          renderDays();
+        });
+        daysRow.append(dayBtn);
+      });
+    };
+    renderDays();
+
+    const syncCurfewVis = () => {
+      curfewTimesRow.style.display = draft.curfew.enabled ? "" : "none";
+      daysRow.style.display = draft.curfew.enabled ? "" : "none";
+    };
+    const curfewToggle = checkbox(
+      draft.curfew.enabled,
+      (v) => {
+        draft.curfew.enabled = v;
+        syncCurfewVis();
+      },
+      "Enable scheduled bedtime / internet curfew",
+    );
+    syncCurfewVis();
+    curfewBox.append(
+      curfewToggle,
+      curfewTimesRow,
+      field("Active nights / days (leave none selected for every day)", daysRow),
+    );
+
+    const statusErr = el("div", { class: "text-[11px] text-rose-400 min-h-4" });
+
+    modalBody.append(
+      el("div", {
+        class: "rounded border border-neutral-800 bg-neutral-900/50 px-2.5 py-2 text-[11px] text-neutral-400",
+        text: `${dev.ip || "no active IP"} · ${dev.mac} · Drops forwarded traffic without cutting local router/SSH access.`,
+      }),
+      field("Device label", labelInput),
+      pausedToggle,
+      field("DNS AdBlock mode", adblockSel),
+      field("Block apps & platforms on this device", presetRow),
+      el("div", { class: "grid grid-cols-1 sm:grid-cols-2 gap-2" }, [
+        field("Custom blocked domains", blockedText),
+        field("Custom allowed domains (exceptions)", allowedText),
+      ]),
+      field("Internet curfew", curfewBox),
+      statusErr,
+    );
+
+    const modal = openModal(`Device rules — ${displayName}`, "max-w-xl");
+    modal.body.append(
+      modalBody,
+      el("div", { class: "flex justify-end gap-2 border-t border-[var(--line)] pt-3" }, [
+        btn("Cancel", () => modal.close(), "ghost"),
+        btn("Save device rules", async () => {
+          if (busySave) return;
+          busySave = true;
+          statusErr.textContent = "";
+          try {
+            const payload = {
+              label: draft.label,
+              blocked: draft.blocked,
+              adblock_mode: draft.adblock_mode,
+              blocked_services: draft.blocked_services,
+              custom_blocked_domains: draft.custom_blocked_domains,
+              custom_allowed_domains: draft.custom_allowed_domains,
+              curfew: draft.curfew,
+            };
+            const res = await networkApi.updateClientPolicy(dev.mac, payload);
+            clientsCache = await networkApi.clients();
+            modal.close();
+            renderAll();
+            showToast({
+              tone: res.nft_synced ? "ok" : "info",
+              title: "Device rules saved",
+              message: res.nft_detail
+                ? `${displayName} updated (firewall sync note: ${res.nft_detail})`
+                : `${displayName} policy active immediately.`,
+            });
+          } catch (err) {
+            statusErr.textContent = errorText(err);
+          } finally {
+            busySave = false;
+          }
+        }, "primary"),
+      ]),
+    );
+  }
+
+  async function toggleQuickBlock(dev: ConnectedClient): Promise<void> {
+    const base = defaultPolicyFor(dev);
+    const nextBlocked = !dev.blocked;
+    try {
+      const res = await networkApi.updateClientPolicy(dev.mac, {
+        ...base,
+        blocked: nextBlocked,
+      });
+      clientsCache = await networkApi.clients();
+      renderAll();
+      const name = dev.pinned_name || dev.hostname || dev.ip || dev.mac;
+      showToast({
+        tone: res.nft_synced ? "ok" : "info",
+        title: nextBlocked ? "Internet paused" : "Internet resumed",
+        message: res.nft_detail ?? `${name} forwarding ${nextBlocked ? "paused" : "allowed"}`,
+      });
+    } catch (err) {
+      showToast({ tone: "error", title: "Failed to update device state", message: errorText(err) });
+    }
+  }
+
   function buildClients(): HTMLElement {
+    const layout = el("div", { class: "flex flex-col gap-2" });
     const sec = section(
       "net-clients",
       "Connected LAN & Wi-Fi devices",
@@ -2876,7 +3148,12 @@ export function createNetworkPage(): PageHandle {
 
     const loadClients = async () => {
       try {
-        clientsCache = await networkApi.clients();
+        const [list, presets] = await Promise.all([
+          networkApi.clients(),
+          clientPresetsCache ? Promise.resolve(clientPresetsCache) : networkApi.clientPresets().catch(() => null),
+        ]);
+        clientsCache = list;
+        if (presets) clientPresetsCache = presets;
         renderAll();
       } catch (err) {
         showToast({ tone: "error", title: "Device scan failed", message: errorText(err) });
@@ -2884,20 +3161,90 @@ export function createNetworkPage(): PageHandle {
     };
 
     if (!clientsCache) {
-      sec.body.append(emptyNote("Scanning DHCP leases and ARP neighbors…"));
+      sec.body.append(emptyNote("Scanning DHCP leases, ARP neighbors, and conntrack traffic…"));
       void loadClients();
       return sec.root;
     }
+
+    ensureClientsPoll();
+
+    // Top Talkers live KPI strip
+    const allClients = clientsCache;
+    const totalRxBps = allClients.reduce((acc, c) => acc + c.rx_bps, 0);
+    const totalTxBps = allClients.reduce((acc, c) => acc + c.tx_bps, 0);
+    const totalFlows = allClients.reduce((acc, c) => acc + c.active_flows, 0);
+    const blockedCount = allClients.filter((c) => c.blocked).length;
+    const topTalker = [...allClients].sort((a, b) =>
+      (b.rx_bps + b.tx_bps) - (a.rx_bps + a.tx_bps) || (b.rx_bytes + b.tx_bytes) - (a.rx_bytes + a.tx_bytes),
+    )[0];
+
+    const summaryBar = el("div", { class: "grid grid-cols-2 lg:grid-cols-4 gap-2" }, [
+      el("div", { class: "rounded-md border border-neutral-800/80 bg-neutral-900/40 px-3 py-2" }, [
+        el("div", { class: "text-[11px] text-neutral-500", text: "Live LAN throughput" }),
+        el("div", {
+          class: "tabular text-[13px] font-medium text-neutral-100 mt-0.5",
+          text: `↓ ${fmtRate(totalRxBps)} · ↑ ${fmtRate(totalTxBps)}`,
+        }),
+      ]),
+      el("div", { class: "rounded-md border border-neutral-800/80 bg-neutral-900/40 px-3 py-2" }, [
+        el("div", { class: "text-[11px] text-neutral-500", text: "Top talker" }),
+        el("div", {
+          class: "text-[13px] font-medium text-neutral-100 mt-0.5 truncate",
+          text: topTalker && (topTalker.rx_bytes + topTalker.tx_bytes > 0)
+            ? `${topTalker.pinned_name || topTalker.hostname || topTalker.ip || topTalker.mac} (${fmtNetBytes(topTalker.rx_bytes + topTalker.tx_bytes)})`
+            : "Idle / no active conntrack",
+        }),
+      ]),
+      el("div", { class: "rounded-md border border-neutral-800/80 bg-neutral-900/40 px-3 py-2" }, [
+        el("div", { class: "text-[11px] text-neutral-500", text: "Tracked flows" }),
+        el("div", {
+          class: "tabular text-[13px] font-medium text-neutral-100 mt-0.5",
+          text: `${totalFlows} flows · ${allClients.filter((c) => c.state === "online").length} online`,
+        }),
+      ]),
+      el("div", { class: "rounded-md border border-neutral-800/80 bg-neutral-900/40 px-3 py-2" }, [
+        el("div", { class: "text-[11px] text-neutral-500", text: "Device policies" }),
+        el("div", {
+          class: "tabular text-[13px] font-medium text-neutral-100 mt-0.5",
+          text: blockedCount > 0 ? `${blockedCount} paused right now` : "All devices permitted",
+        }),
+      ]),
+    ]);
 
     const searchInput = textInput(clientsFilter, (v) => {
       clientsFilter = v;
       renderList();
     }, { placeholder: "Search hostname, IP, MAC, interface, or vendor…", class: "flex-1 min-w-52" });
 
+    const sortSel = select(
+      clientsSort,
+      [
+        ["bandwidth", "Sort: Top bandwidth"],
+        ["status", "Sort: Status"],
+        ["name", "Sort: Name"],
+      ],
+      (v) => {
+        clientsSort = v as "bandwidth" | "status" | "name";
+        renderList();
+      },
+    );
+
+    const liveBtn = btn(
+      clientsAutoRefresh ? "Live 4s: on" : "Live 4s: off",
+      () => {
+        clientsAutoRefresh = !clientsAutoRefresh;
+        if (!clientsAutoRefresh) stopClientsPoll();
+        else ensureClientsPoll();
+        renderAll();
+      },
+      clientsAutoRefresh ? "default" : "ghost",
+      true,
+    );
+
     const listHost = el("div", { class: "flex flex-col gap-1" });
     const renderList = () => {
       const q = clientsFilter.trim().toLowerCase();
-      const filtered = (clientsCache ?? []).filter((c) =>
+      let filtered = (clientsCache ?? []).filter((c) =>
         !q ||
         c.hostname.toLowerCase().includes(q) ||
         (c.pinned_name ?? "").toLowerCase().includes(q) ||
@@ -2906,6 +3253,20 @@ export function createNetworkPage(): PageHandle {
         c.interface.toLowerCase().includes(q) ||
         (c.vendor ?? "").toLowerCase().includes(q),
       );
+      if (clientsSort === "bandwidth") {
+        filtered = [...filtered].sort((a, b) =>
+          (b.rx_bps + b.tx_bps) - (a.rx_bps + a.tx_bps) ||
+          (b.rx_bytes + b.tx_bytes) - (a.rx_bytes + a.tx_bytes) ||
+          b.active_flows - a.active_flows,
+        );
+      } else if (clientsSort === "name") {
+        filtered = [...filtered].sort((a, b) => {
+          const an = (a.pinned_name || a.hostname || a.mac).toLowerCase();
+          const bn = (b.pinned_name || b.hostname || b.mac).toLowerCase();
+          return an.localeCompare(bn);
+        });
+      }
+
       listHost.replaceChildren();
       if (filtered.length === 0) {
         listHost.append(emptyNote(clientsCache?.length ? "No devices match your filter." : "No LAN or Wi-Fi devices discovered."));
@@ -2913,18 +3274,41 @@ export function createNetworkPage(): PageHandle {
       }
       for (const dev of filtered) {
         const displayName = dev.pinned_name || dev.hostname || dev.vendor || dev.mac;
+        const trafficText =
+          dev.rx_bytes + dev.tx_bytes > 0 || dev.rx_bps + dev.tx_bps > 0
+            ? `↓ ${fmtRate(dev.rx_bps)} · ↑ ${fmtRate(dev.tx_bps)} (${fmtNetBytes(dev.rx_bytes + dev.tx_bytes)} · ${dev.active_flows} flows)`
+            : null;
         const details = [
           dev.ip || "no IPv4",
           dev.mac,
           dev.interface || null,
           dev.vendor && dev.vendor !== displayName ? dev.vendor : null,
           dev.wifi_signal_dbm !== null ? `${dev.wifi_signal_dbm} dBm` : null,
+          trafficText,
         ].filter(Boolean).join(" · ");
 
-        const tags = [
+        const tags: HTMLElement[] = [
           badge(dev.state, dev.state === "online" ? "ok" : dev.state === "offline" ? "muted" : "warn"),
           ...(dev.pinned ? [badge("pinned", "ok")] : []),
+          ...(dev.blocked ? [badge("Paused", "err")] : []),
         ];
+        if (dev.policy?.adblock_mode && dev.policy.adblock_mode !== "default") {
+          tags.push(badge(`AdBlock: ${dev.policy.adblock_mode}`, dev.policy.adblock_mode === "strict" ? "warn" : "muted"));
+        }
+        if (dev.policy?.blocked_services?.length) {
+          tags.push(badge(`${dev.policy.blocked_services.length} app${dev.policy.blocked_services.length > 1 ? "s" : ""} blocked`, "warn"));
+        }
+        if (dev.policy?.curfew?.enabled) {
+          tags.push(badge(`Curfew ${dev.policy.curfew.start}–${dev.policy.curfew.end}`, "muted"));
+        }
+
+        const pauseBtn = btn(
+          dev.blocked ? "Unpause" : "Pause",
+          () => void toggleQuickBlock(dev),
+          dev.blocked ? "danger" : "ghost",
+          true,
+        );
+        const rulesBtn = btn("Rules", () => openDeviceRulesModal(dev), "default", true);
 
         const pinBtn = dev.pinned
           ? btn("Pinned", () => {
@@ -2932,13 +3316,13 @@ export function createNetworkPage(): PageHandle {
               syncSubRoute("network", currentUrlSubSegments());
               renderAll();
             }, "ghost", true)
-          : btn("Pin static IP", () => {
+          : btn("Pin IP", () => {
               openDhcpReservationModal({
                 name: dev.hostname || (dev.vendor ? dev.vendor.split(" ")[0].toLowerCase() : "device"),
                 mac: dev.mac,
                 ip: dev.ip || "",
               });
-            }, "default", true);
+            }, "ghost", true);
 
         const wolBtn = btn("Wake", async () => {
           try {
@@ -2954,7 +3338,7 @@ export function createNetworkPage(): PageHandle {
             name: displayName,
             sub: details,
             tags,
-            actions: [wolBtn, pinBtn],
+            actions: [pauseBtn, rulesBtn, pinBtn, wolBtn],
           }),
         );
       }
@@ -2963,12 +3347,15 @@ export function createNetworkPage(): PageHandle {
     sec.body.append(
       el("div", { class: "mb-2 flex flex-wrap items-center gap-2" }, [
         searchInput,
+        sortSel,
+        liveBtn,
         btn("Refresh", () => void loadClients(), "ghost", true),
       ]),
       listHost,
     );
     renderList();
-    return sec.root;
+    layout.append(summaryBar, sec.root);
+    return layout;
   }
 
   // --- tab: firewall connections & drops ---------------------------------
@@ -3838,6 +4225,7 @@ export function createNetworkPage(): PageHandle {
     },
     onHide: () => {
       stopCountdown();
+      stopClientsPoll();
     },
   };
 }

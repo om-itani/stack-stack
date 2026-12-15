@@ -10,7 +10,7 @@ use std::time::Duration;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Multipart, Path, State};
+use axum::extract::{Extension, Multipart, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use futures_util::{SinkExt, StreamExt};
@@ -22,10 +22,11 @@ use crate::containers::model::{ExecClientMessage, ExecServerMessage};
 use crate::error::ApiError;
 use crate::state::AppState;
 use crate::virtualization::host::{self, HostCapabilities};
-use crate::virtualization::manager::{self, Report, SnapshotAction, VmControl};
+use crate::virtualization::manager::{self, Report, SnapshotAction, VmControl, VmSnapshotEntry};
 use crate::virtualization::model::{
-    CtConfig, Problem, UsbPassthroughDevice, VirtualizationConfig, VmConfig,
+    CtConfig, Problem, SnapshotSchedule, UsbPassthroughDevice, VirtualizationConfig, VmConfig,
 };
+use crate::web::auth::AuthUser;
 use crate::virtualization::qemu::{self, VncTarget};
 use crate::virtualization::sources::{self, CachedImage, ImportResult};
 use crate::virtualization::status::{self, GuestStatus};
@@ -546,13 +547,185 @@ pub async fn vm_delete(
     Ok(Json(report_to_body(report)))
 }
 
+#[derive(Serialize)]
+pub struct VmSnapshotsResponse {
+    pub snapshots: Vec<VmSnapshotEntry>,
+    pub schedule: SnapshotSchedule,
+    pub running: bool,
+    pub disk_format: crate::virtualization::model::DiskFormat,
+}
+
+pub async fn vm_snapshots_list(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<VmSnapshotsResponse>, ApiError> {
+    let (doc, _) = load(&state);
+    let vm = doc.vm(&id).cloned().ok_or_else(|| not_found(&id))?;
+    let cfg = state.config.clone();
+    let runner = state.virt.runner.clone();
+    let running = status::probe_vm(&cfg, &vm).state == "running";
+    let schedule = vm.snapshot_schedule.clone();
+    let disk_format = vm.disk_format;
+    let snapshots =
+        tokio::task::spawn_blocking(move || manager::list_vm_snapshots(&cfg, &vm, runner.as_ref()))
+            .await
+            .map_err(|err| ApiError::internal(format!("snapshot list task failed: {err}")))??;
+    Ok(Json(VmSnapshotsResponse {
+        snapshots,
+        schedule,
+        running,
+        disk_format,
+    }))
+}
+
+pub async fn vm_snapshot_schedule(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthUser>,
+    Path(id): Path<String>,
+    Json(schedule): Json<SnapshotSchedule>,
+) -> Result<Json<SnapshotSchedule>, ApiError> {
+    let (mut doc, _) = load(&state);
+    let mut updated_vm = doc.vm(&id).cloned().ok_or_else(|| not_found(&id))?;
+    let prev_last = updated_vm.snapshot_schedule.last_run_unix;
+    updated_vm.snapshot_schedule = schedule;
+    if updated_vm.snapshot_schedule.last_run_unix.is_none() {
+        updated_vm.snapshot_schedule.last_run_unix = prev_last;
+    }
+    if let Some(entry) = doc.vms.iter_mut().find(|v| v.id == id) {
+        *entry = updated_vm.clone();
+    }
+    let problems = doc.validate();
+    if !problems.is_empty() {
+        return Err(ApiError::bad_request(
+            problems
+                .into_iter()
+                .map(|p| format!("{}: {}", p.field, p.message))
+                .collect::<Vec<_>>()
+                .join("; "),
+        ));
+    }
+    persist(&state, &doc).await?;
+    crate::audit::record(
+        &state.config.audit_path,
+        &caller.username,
+        "virt.snapshot_schedule",
+        &id,
+        &format!(
+            "enabled={} cadence={:?} time={} keep={} quiesce={}",
+            updated_vm.snapshot_schedule.enabled,
+            updated_vm.snapshot_schedule.cadence,
+            updated_vm.snapshot_schedule.time,
+            updated_vm.snapshot_schedule.keep,
+            updated_vm.snapshot_schedule.quiesce_running,
+        ),
+    );
+    Ok(Json(updated_vm.snapshot_schedule))
+}
+
+#[cfg(unix)]
+fn virt_local_time() -> (u64, u16, u8) {
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&now, &mut tm).is_null() {
+            return (now_unix, 0, 0);
+        }
+        let minute = (tm.tm_hour.clamp(0, 23) as u16) * 60 + (tm.tm_min.clamp(0, 59) as u16);
+        let weekday = tm.tm_wday.clamp(0, 6) as u8;
+        (now_unix, minute, weekday)
+    }
+}
+
+#[cfg(not(unix))]
+fn virt_local_time() -> (u64, u16, u8) {
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let minute = ((now_unix % 86_400) / 60) as u16;
+    let weekday = (((now_unix / 86_400) + 4) % 7) as u8;
+    (now_unix, minute, weekday)
+}
+
+/// Evaluate scheduled VM snapshots every 60s. Pure no-op if no VM enables a schedule.
+pub fn spawn_snapshot_scheduler(state: AppState) {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(60));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            ticker.tick().await;
+            let (doc, _) = load(&state);
+            let (now_unix, minute, weekday) = virt_local_time();
+            let due_vms: Vec<VmConfig> = doc
+                .vms
+                .iter()
+                .filter(|vm| vm.snapshot_schedule.is_due_at(now_unix, minute, weekday))
+                .cloned()
+                .collect();
+            if due_vms.is_empty() {
+                continue;
+            }
+            for vm in due_vms {
+                let cfg = state.config.clone();
+                let runner = state.virt.runner.clone();
+                let keep = vm.snapshot_schedule.keep;
+                let quiesce = vm.snapshot_schedule.quiesce_running;
+                let vm_id = vm.id.clone();
+                let Ok(caps) = probe_host(&state).await else {
+                    continue;
+                };
+                let _guard = state.virt.lock.lock().await;
+                let res = blocking(move || {
+                    manager::run_scheduled_snapshot(
+                        &cfg,
+                        &vm,
+                        &caps,
+                        keep,
+                        quiesce,
+                        runner.as_ref(),
+                    )
+                })
+                .await;
+                drop(_guard);
+                match res {
+                    Ok(report) => {
+                        let (mut latest_doc, _) = load(&state);
+                        if let Some(entry) = latest_doc.vms.iter_mut().find(|v| v.id == vm_id) {
+                            entry.snapshot_schedule.last_run_unix = Some(now_unix);
+                            let _ = persist(&state, &latest_doc).await;
+                        }
+                        crate::audit::record(
+                            &state.config.audit_path,
+                            "scheduler",
+                            "virt.snapshot.auto",
+                            &vm_id,
+                            &report.output,
+                        );
+                        tracing::info!(vm = %vm_id, detail = %report.output, "scheduled VM snapshot completed");
+                    }
+                    Err(err) => {
+                        tracing::warn!(vm = %vm_id, %err, "scheduled VM snapshot skipped/failed");
+                    }
+                }
+            }
+        }
+    });
+}
+
 pub async fn vm_snapshot(
     State(state): State<AppState>,
+    Extension(caller): Extension<AuthUser>,
     Path(id): Path<String>,
     Json(request): Json<SnapshotRequest>,
 ) -> Result<Json<ActionReport>, ApiError> {
     let (doc, _) = load(&state);
     let vm = doc.vm(&id).cloned().ok_or_else(|| not_found(&id))?;
+    let action_name = request.action.clone();
+    let snap_label = request.name.clone().unwrap_or_default();
     let action = match request.action.as_str() {
         "create" => SnapshotAction::Create(required_name(&request.name)?),
         "apply" => SnapshotAction::Apply(required_name(&request.name)?),
@@ -570,6 +743,15 @@ pub async fn vm_snapshot(
     let _guard = state.virt.lock.lock().await;
     let report =
         blocking(move || manager::snapshot_vm(&cfg, &vm, &action, runner.as_ref())).await?;
+    if action_name != "list" {
+        crate::audit::record(
+            &state.config.audit_path,
+            &caller.username,
+            &format!("virt.snapshot.{action_name}"),
+            &id,
+            &snap_label,
+        );
+    }
     Ok(Json(report_to_body(report)))
 }
 

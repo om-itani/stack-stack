@@ -8,10 +8,88 @@
 //! Writing must never fail the operation being audited, so every error here is a
 //! warning, not a returned error.
 
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
 use serde_json::json;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditEntry {
+    pub timestamp: String,
+    #[serde(default)]
+    pub unix: u64,
+    pub user: String,
+    pub action: String,
+    #[serde(default)]
+    pub target: String,
+    #[serde(default)]
+    pub detail: String,
+}
+
+/// Read up to `limit` newest audit log entries (tail-capped to avoid loading unbounded logs).
+pub fn read_entries(
+    path: &str,
+    limit: usize,
+    query: Option<&str>,
+    actor: Option<&str>,
+) -> Vec<AuditEntry> {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    if len == 0 {
+        return Vec::new();
+    }
+    const MAX_TAIL_BYTES: u64 = 512 * 1024;
+    let start = len.saturating_sub(MAX_TAIL_BYTES);
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return Vec::new();
+    }
+    let mut raw = String::new();
+    if file.read_to_string(&mut raw).is_err() {
+        return Vec::new();
+    }
+    let slice = if start > 0 {
+        raw.split_once('\n').map(|(_, rest)| rest).unwrap_or("")
+    } else {
+        raw.as_str()
+    };
+
+    let q_norm = query.map(str::trim).filter(|s| !s.is_empty()).map(str::to_ascii_lowercase);
+    let actor_norm = actor.map(str::trim).filter(|s| !s.is_empty()).map(str::to_ascii_lowercase);
+    let cap = limit.clamp(1, 1000);
+
+    let mut out = Vec::new();
+    for line in slice.lines().rev() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_str::<AuditEntry>(trimmed) else {
+            continue;
+        };
+        if let Some(a) = &actor_norm
+            && entry.user.to_ascii_lowercase() != *a
+        {
+            continue;
+        }
+        if let Some(q) = &q_norm {
+            let hit = entry.user.to_ascii_lowercase().contains(q)
+                || entry.action.to_ascii_lowercase().contains(q)
+                || entry.target.to_ascii_lowercase().contains(q)
+                || entry.detail.to_ascii_lowercase().contains(q);
+            if !hit {
+                continue;
+            }
+        }
+        out.push(entry);
+        if out.len() >= cap {
+            break;
+        }
+    }
+    out
+}
 
 /// Create the audit file if needed, enforce 0600, and record the start.
 pub fn init(path: &str) {
@@ -165,5 +243,14 @@ mod tests {
             assert!(value["action"].is_string());
             assert!(value["timestamp"].is_string());
         }
+
+        let all = read_entries(&path_str, 50, None, None);
+        assert_eq!(all.len(), 2);
+        // Newest-first ordering
+        assert_eq!(all[0].action, "container.remove");
+        assert_eq!(all[1].action, "stack.deploy");
+        let filtered = read_entries(&path_str, 50, Some("redis"), Some("admin"));
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].target, "redis");
     }
 }

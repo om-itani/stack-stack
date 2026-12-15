@@ -23,7 +23,7 @@
 //! table is an immutable snapshot behind an `RwLock`, which means a running
 //! `:53` listener survives a blocklist refresh without a restart.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
@@ -41,7 +41,7 @@ use tokio::time::timeout;
 
 use crate::networking::blocklists;
 use crate::networking::ipmath;
-use crate::networking::model::{DnsConfig, DnsRewrite};
+use crate::networking::model::{ClientAdblockMode, DevicePolicy, DnsConfig, DnsRewrite};
 
 /// Port clients talk to when the built-in filter is the front door.
 pub const DNS_PORT: u16 = 53;
@@ -511,6 +511,184 @@ pub enum Decision {
     Forward,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct AppPresetInfo {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub domains: &'static [&'static str],
+}
+
+pub const APP_PRESETS: &[AppPresetInfo] = &[
+    AppPresetInfo {
+        id: "youtube",
+        label: "YouTube",
+        domains: &[
+            "youtube.com",
+            "youtu.be",
+            "googlevideo.com",
+            "ytimg.com",
+            "yt3.ggpht.com",
+            "youtubei.googleapis.com",
+            "youtube-nocookie.com",
+        ],
+    },
+    AppPresetInfo {
+        id: "tiktok",
+        label: "TikTok",
+        domains: &[
+            "tiktok.com",
+            "tiktokv.com",
+            "tiktokcdn.com",
+            "tiktokcdn-us.com",
+            "musical.ly",
+            "byteoversea.com",
+            "ibytedtos.com",
+        ],
+    },
+    AppPresetInfo {
+        id: "roblox",
+        label: "Roblox",
+        domains: &["roblox.com", "rbxcdn.com", "robloxlabs.com", "rbxinfra.net"],
+    },
+    AppPresetInfo {
+        id: "instagram",
+        label: "Instagram",
+        domains: &["instagram.com", "cdninstagram.com", "ig.me"],
+    },
+    AppPresetInfo {
+        id: "discord",
+        label: "Discord",
+        domains: &[
+            "discord.com",
+            "discordapp.com",
+            "discordapp.net",
+            "discord.gg",
+            "discord.media",
+            "discordstatus.com",
+        ],
+    },
+    AppPresetInfo {
+        id: "gaming",
+        label: "Gaming stores",
+        domains: &[
+            "steampowered.com",
+            "steamcommunity.com",
+            "steamstatic.com",
+            "epicgames.com",
+            "unrealengine.com",
+            "ea.com",
+            "riotgames.com",
+            "blizzard.com",
+            "battle.net",
+            "playstation.net",
+            "xboxlive.com",
+        ],
+    },
+    AppPresetInfo {
+        id: "reddit",
+        label: "Reddit",
+        domains: &[
+            "reddit.com",
+            "redd.it",
+            "redditmedia.com",
+            "redditstatic.com",
+        ],
+    },
+    AppPresetInfo {
+        id: "netflix",
+        label: "Netflix",
+        domains: &[
+            "netflix.com",
+            "nflxvideo.net",
+            "nflximg.net",
+            "nflxext.com",
+        ],
+    },
+];
+
+const STRICT_TRACKER_DOMAINS: &[&str] = &[
+    "doubleclick.net",
+    "googlesyndication.com",
+    "googleadservices.com",
+    "adservice.google.com",
+    "app-measurement.com",
+    "pixel.facebook.com",
+    "an.facebook.com",
+    "analytics.tiktok.com",
+    "ads-api.tiktok.com",
+    "telemetry.microsoft.com",
+    "vortex.data.microsoft.com",
+    "metrics.icloud.com",
+    "ads.yahoo.com",
+    "analytics.twitter.com",
+    "ads.linkedin.com",
+];
+
+pub fn app_preset_domains(id: &str) -> &'static [&'static str] {
+    let needle = id.trim().to_ascii_lowercase();
+    APP_PRESETS
+        .iter()
+        .find(|p| p.id == needle)
+        .map(|p| p.domains)
+        .unwrap_or(&[])
+}
+
+pub fn available_app_presets() -> Vec<AppPresetInfo> {
+    APP_PRESETS.to_vec()
+}
+
+/// Per-device DNS override rules keyed by client IP.
+#[derive(Debug, Default)]
+pub struct ClientRules {
+    pub mode: ClientAdblockMode,
+    pub blocked: DomainSet,
+    pub allowed: DomainSet,
+}
+
+impl ClientRules {
+    pub fn from_policy(policy: &DevicePolicy) -> Self {
+        let mut blocked_list: Vec<&str> = Vec::new();
+        for service in &policy.blocked_services {
+            blocked_list.extend_from_slice(app_preset_domains(service));
+        }
+        for domain in &policy.custom_blocked_domains {
+            let trimmed = domain.trim();
+            if !trimmed.is_empty() {
+                blocked_list.push(trimmed);
+            }
+        }
+        if policy.adblock_mode == ClientAdblockMode::Strict {
+            blocked_list.extend_from_slice(STRICT_TRACKER_DOMAINS);
+        }
+        let allowed_list: Vec<&str> = policy
+            .custom_allowed_domains
+            .iter()
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .collect();
+        Self {
+            mode: policy.adblock_mode,
+            blocked: DomainSet::build(blocked_list),
+            allowed: DomainSet::build(allowed_list),
+        }
+    }
+}
+
+pub fn build_client_rule_map(policies: &[(IpAddr, DevicePolicy)]) -> HashMap<IpAddr, ClientRules> {
+    let mut map = HashMap::new();
+    for (ip, policy) in policies {
+        if policy.adblock_mode != ClientAdblockMode::Default
+            || !policy.blocked_services.is_empty()
+            || !policy.custom_blocked_domains.is_empty()
+            || !policy.custom_allowed_domains.is_empty()
+        {
+            map.insert(*ip, ClientRules::from_policy(policy));
+        }
+    }
+    map
+}
+
 /// The immutable rule snapshot served to every listener task.
 #[derive(Debug, Default)]
 pub struct Rules {
@@ -583,6 +761,37 @@ impl Rules {
         Decision::Forward
     }
 
+    /// Evaluate per-client override rules on top of global rules.
+    /// Returns `(Decision, telemetry_action_if_decided_blocked)`.
+    pub fn decide_for_client(
+        &self,
+        client: Option<&ClientRules>,
+        qname: &str,
+        global_paused: bool,
+    ) -> (Decision, Option<&'static str>) {
+        if qname.is_empty() || self.matches_rewrite(qname) {
+            return (Decision::Forward, None);
+        }
+        if let Some(cr) = client {
+            if cr.allowed.contains_name_or_parent(qname) {
+                return (Decision::Forward, None);
+            }
+            if cr.blocked.contains_name_or_parent(qname) {
+                return (Decision::NxDomain, Some("client_blocked"));
+            }
+            if cr.mode == ClientAdblockMode::Bypass {
+                return (Decision::Forward, None);
+            }
+        }
+        if matches!(self.decide(qname), Decision::NxDomain) {
+            if global_paused {
+                return (Decision::Forward, Some("paused"));
+            }
+            return (Decision::NxDomain, Some("blocked"));
+        }
+        (Decision::Forward, None)
+    }
+
     fn matches_rewrite(&self, qname: &str) -> bool {
         self.rewrites.iter().any(|rule| {
             if rule.subtree {
@@ -637,6 +846,7 @@ struct Inner {
     upstream: RwLock<SocketAddr>,
     pin_upstream: bool,
     rules: Arc<RwLock<Arc<Rules>>>,
+    client_rules: Arc<RwLock<Arc<HashMap<IpAddr, ClientRules>>>>,
     listening: Mutex<Option<Listening>>,
     telemetry: Arc<TelemetryState>,
 }
@@ -661,6 +871,7 @@ impl DnsFilter {
                 upstream: RwLock::new(SocketAddr::from((Ipv4Addr::LOCALHOST, UPSTREAM_PORT))),
                 pin_upstream: false,
                 rules: Arc::new(RwLock::new(Arc::new(Rules::empty()))),
+                client_rules: Arc::new(RwLock::new(Arc::new(HashMap::new()))),
                 listening: Mutex::new(None),
                 telemetry: Arc::new(TelemetryState::new()),
             }),
@@ -673,10 +884,21 @@ impl DnsFilter {
                 upstream: RwLock::new(upstream),
                 pin_upstream: true,
                 rules: Arc::new(RwLock::new(Arc::new(Rules::empty()))),
+                client_rules: Arc::new(RwLock::new(Arc::new(HashMap::new()))),
                 listening: Mutex::new(None),
                 telemetry: Arc::new(TelemetryState::new()),
             }),
         }
+    }
+
+    /// Replace per-client DNS rules atomically without reloading global blocklists.
+    pub fn set_client_rules(&self, map: HashMap<IpAddr, ClientRules>) {
+        let mut guard = self
+            .inner
+            .client_rules
+            .write()
+            .expect("dns filter client rules lock");
+        *guard = Arc::new(map);
     }
 
     fn upstream_addr(&self) -> SocketAddr {
@@ -804,6 +1026,7 @@ impl DnsFilter {
             tasks.push(tokio::spawn(serve_udp(
                 socket,
                 self.inner.rules.clone(),
+                self.inner.client_rules.clone(),
                 Arc::clone(&self.inner.telemetry),
                 upstream,
                 receiver,
@@ -816,6 +1039,7 @@ impl DnsFilter {
             tasks.push(tokio::spawn(serve_tcp(
                 listener,
                 self.inner.rules.clone(),
+                self.inner.client_rules.clone(),
                 Arc::clone(&self.inner.telemetry),
                 upstream,
                 receiver,
@@ -903,6 +1127,7 @@ impl DnsFilter {
 async fn serve_udp(
     socket: UdpSocket,
     rules: Arc<RwLock<Arc<Rules>>>,
+    client_rules: Arc<RwLock<Arc<HashMap<IpAddr, ClientRules>>>>,
     telemetry: Arc<TelemetryState>,
     upstream: SocketAddr,
     mut shutdown: watch::Receiver<bool>,
@@ -932,11 +1157,21 @@ async fn serve_udp(
         };
         let query = buffer[..length].to_vec();
         let rules = Arc::clone(&rules);
+        let client_rules = Arc::clone(&client_rules);
         let telemetry = Arc::clone(&telemetry);
         let socket = Arc::clone(&socket);
         tokio::spawn(async move {
             let _permit = permit;
-            if let Some(answer) = answer(&rules, Some(&telemetry), peer.ip(), upstream, &query, false).await
+            if let Some(answer) = answer(
+                &rules,
+                &client_rules,
+                Some(&telemetry),
+                peer.ip(),
+                upstream,
+                &query,
+                false,
+            )
+            .await
                 && let Err(err) = socket.send_to(&answer, peer).await
             {
                 tracing::debug!(%err, "dns filter udp send failed");
@@ -948,6 +1183,7 @@ async fn serve_udp(
 async fn serve_tcp(
     listener: TcpListener,
     rules: Arc<RwLock<Arc<Rules>>>,
+    client_rules: Arc<RwLock<Arc<HashMap<IpAddr, ClientRules>>>>,
     telemetry: Arc<TelemetryState>,
     upstream: SocketAddr,
     mut shutdown: watch::Receiver<bool>,
@@ -974,10 +1210,13 @@ async fn serve_tcp(
             }
         };
         let rules = Arc::clone(&rules);
+        let client_rules = Arc::clone(&client_rules);
         let telemetry = Arc::clone(&telemetry);
         tokio::spawn(async move {
             let _permit = permit;
-            if let Err(err) = handle_tcp(stream, rules, telemetry, peer.ip(), upstream).await {
+            if let Err(err) =
+                handle_tcp(stream, rules, client_rules, telemetry, peer.ip(), upstream).await
+            {
                 tracing::debug!(%peer, %err, "dns filter tcp client ended with an error");
             }
         });
@@ -987,6 +1226,7 @@ async fn serve_tcp(
 async fn handle_tcp(
     mut stream: TcpStream,
     rules: Arc<RwLock<Arc<Rules>>>,
+    client_rules: Arc<RwLock<Arc<HashMap<IpAddr, ClientRules>>>>,
     telemetry: Arc<TelemetryState>,
     client_ip: IpAddr,
     upstream: SocketAddr,
@@ -1007,7 +1247,17 @@ async fn handle_tcp(
             _ => return Ok(()),
         }
 
-        let Some(answer) = answer(&rules, Some(&telemetry), client_ip, upstream, &query, true).await else {
+        let Some(answer) = answer(
+            &rules,
+            &client_rules,
+            Some(&telemetry),
+            client_ip,
+            upstream,
+            &query,
+            true,
+        )
+        .await
+        else {
             return Ok(());
         };
         if answer.len() > u16::MAX as usize {
@@ -1027,6 +1277,7 @@ async fn handle_tcp(
 /// response can be produced (an unparseable datagram, a dead upstream).
 async fn answer(
     rules: &Arc<RwLock<Arc<Rules>>>,
+    client_rules: &Arc<RwLock<Arc<HashMap<IpAddr, ClientRules>>>>,
     telemetry: Option<&Arc<TelemetryState>>,
     client_ip: IpAddr,
     upstream: SocketAddr,
@@ -1035,11 +1286,13 @@ async fn answer(
 ) -> Option<Vec<u8>> {
     let started = Instant::now();
     let snapshot = Arc::clone(&rules.read().expect("dns filter rules lock"));
+    let clients = Arc::clone(&client_rules.read().expect("dns filter client rules lock"));
     let parsed = question(query);
     if let Some((ref qname, qtype, _)) = parsed {
-        let decision = snapshot.decide(qname);
         let paused = telemetry.is_some_and(|t| t.is_paused(now_unix_secs()));
-        if matches!(decision, Decision::NxDomain) && !paused {
+        let (decision, action_override) =
+            snapshot.decide_for_client(clients.get(&client_ip), qname, paused);
+        if matches!(decision, Decision::NxDomain) {
             tracing::trace!(%qname, "dns filter sinkholed a query");
             let resp = nxdomain_response(query);
             if let Some(t) = telemetry {
@@ -1048,7 +1301,7 @@ async fn answer(
                     client_ip: client_ip.to_string(),
                     qname: qname.clone(),
                     qtype: format_qtype(qtype),
-                    action: "blocked",
+                    action: action_override.unwrap_or("blocked"),
                     latency_us: started.elapsed().as_micros() as u64,
                 });
             }
@@ -1059,8 +1312,8 @@ async fn answer(
         } else {
             forward_udp(upstream, query).await
         };
-        let action = if matches!(decision, Decision::NxDomain) && paused {
-            "paused"
+        let action = if let Some(ov) = action_override {
+            ov
         } else if snapshot.matches_rewrite(qname) {
             "rewritten"
         } else {
@@ -1824,5 +2077,41 @@ mod tests {
         assert!(!filter.query_snapshot(10).paused);
         filter.stop();
         mock.abort();
+    }
+
+    #[test]
+    fn per_client_rules_enforce_presets_bypass_and_allow_precedence() {
+        let global = rules(&["ads.example.com"], &[], &[]);
+        let bypass = ClientRules::from_policy(&DevicePolicy {
+            mac: "aa:bb:cc:dd:ee:01".to_string(),
+            adblock_mode: ClientAdblockMode::Bypass,
+            ..Default::default()
+        });
+        assert_eq!(
+            global.decide_for_client(Some(&bypass), "ads.example.com", false),
+            (Decision::Forward, None)
+        );
+
+        let restricted = ClientRules::from_policy(&DevicePolicy {
+            mac: "aa:bb:cc:dd:ee:02".to_string(),
+            adblock_mode: ClientAdblockMode::Strict,
+            blocked_services: vec!["youtube".to_string()],
+            custom_allowed_domains: vec!["music.youtube.com".to_string()],
+            ..Default::default()
+        });
+        assert_eq!(
+            global.decide_for_client(Some(&restricted), "www.youtube.com", false),
+            (Decision::NxDomain, Some("client_blocked"))
+        );
+        // Custom per-device allow overrides the preset block.
+        assert_eq!(
+            global.decide_for_client(Some(&restricted), "music.youtube.com", false),
+            (Decision::Forward, None)
+        );
+        // Strict mode blocks telemetry even when not in the global blocklist.
+        assert_eq!(
+            global.decide_for_client(Some(&restricted), "doubleclick.net", false),
+            (Decision::NxDomain, Some("client_blocked"))
+        );
     }
 }

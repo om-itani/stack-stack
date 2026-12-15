@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use serde::Serialize;
+
 use crate::config::Config;
 use crate::error::ApiError;
 use crate::networking::runner::Runner;
@@ -694,6 +696,188 @@ pub fn snapshot_vm(
     } else {
         output
     }))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VmSnapshotEntry {
+    pub id: String,
+    pub name: String,
+    pub vm_size: String,
+    pub date: String,
+    pub time: String,
+    pub vm_clock: String,
+    pub auto: bool,
+}
+
+/// Parse `qemu-img snapshot -l <disk>` stdout lines cleanly.
+pub fn parse_qemu_img_snapshots(text: &str) -> Vec<VmSnapshotEntry> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("Snapshot list:")
+            || trimmed.starts_with("ID ")
+            || trimmed.starts_with("ID\t")
+        {
+            continue;
+        }
+        let cols: Vec<&str> = trimmed.split_whitespace().collect();
+        // Format: ID TAG VM_SIZE UNIT? DATE TIME VM_CLOCK ...
+        // e.g. `1 pre-upgrade 0 B 2026-12-15 03:00:01 00:00:00.000 0`
+        if cols.len() < 6 || !cols[0].chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let id = cols[0].to_string();
+        let name = cols[1].to_string();
+        let date_idx = cols
+            .iter()
+            .position(|tok| tok.len() == 10 && tok.as_bytes().get(4) == Some(&b'-'));
+        let (vm_size, date, time, vm_clock) = match date_idx {
+            Some(idx) if idx >= 3 => (
+                cols[2..idx].join(" "),
+                cols[idx].to_string(),
+                cols.get(idx + 1).copied().unwrap_or("").to_string(),
+                cols.get(idx + 2).copied().unwrap_or("").to_string(),
+            ),
+            _ => (
+                cols[2].to_string(),
+                String::new(),
+                String::new(),
+                String::new(),
+            ),
+        };
+        let auto = name.starts_with("auto-");
+        out.push(VmSnapshotEntry {
+            id,
+            name,
+            vm_size,
+            date,
+            time,
+            vm_clock,
+            auto,
+        });
+    }
+    out
+}
+
+/// Inspect existing qcow2 internal snapshots (read-only; works even while running via `-U`).
+pub fn list_vm_snapshots(
+    cfg: &Config,
+    vm: &VmConfig,
+    runner: &dyn Runner,
+) -> Result<Vec<VmSnapshotEntry>, ApiError> {
+    require_unix()?;
+    let disk = store::disk_path(cfg, vm);
+    if !disk.exists() {
+        return Ok(Vec::new());
+    }
+    let disk_arg = disk.display().to_string();
+    let args_shared = paths(&["snapshot", "-l", "-U", &disk_arg]);
+    let raw = match run_ok(runner, "qemu-img", &args_shared, SHORT_TIMEOUT) {
+        Ok(out) => out,
+        Err(_) => {
+            let args_plain = paths(&["snapshot", "-l", &disk_arg]);
+            run_ok(runner, "qemu-img", &args_plain, SHORT_TIMEOUT)?
+        }
+    };
+    Ok(parse_qemu_img_snapshots(&raw))
+}
+
+fn local_snapshot_stamp() -> String {
+    #[cfg(unix)]
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if !libc::localtime_r(&now, &mut tm).is_null() {
+            return format!(
+                "auto-{:04}{:02}{:02}-{:02}{:02}{:02}",
+                tm.tm_year + 1900,
+                tm.tm_mon + 1,
+                tm.tm_mday,
+                tm.tm_hour,
+                tm.tm_min,
+                tm.tm_sec
+            );
+        }
+    }
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("auto-{secs}")
+}
+
+/// Run an automated snapshot for `vm`, optionally quiescing a running VM via graceful shutdown
+/// + snapshot + restart, and pruning oldest `auto-*` snapshots beyond `keep`.
+pub fn run_scheduled_snapshot(
+    cfg: &Config,
+    vm: &VmConfig,
+    caps: &HostCapabilities,
+    keep: u16,
+    quiesce_running: bool,
+    runner: &dyn Runner,
+) -> Result<Report, ApiError> {
+    require_unix()?;
+    let was_running = status::probe_vm(cfg, vm).state == "running";
+    if was_running && !quiesce_running {
+        return Err(ApiError::bad_request(format!(
+            "{} is running and quiesce_running is disabled; skipped scheduled snapshot",
+            vm.id
+        )));
+    }
+    if was_running {
+        control_vm(cfg, vm, VmControl::Shutdown, runner)?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            if status::probe_vm(cfg, vm).state != "running" {
+                break;
+            }
+            thread::sleep(Duration::from_secs(1));
+        }
+        if status::probe_vm(cfg, vm).state == "running" {
+            return Err(ApiError::bad_request(format!(
+                "{} did not shut down within 30s; aborted scheduled snapshot cleanly",
+                vm.id
+            )));
+        }
+    }
+
+    let snap_name = local_snapshot_stamp();
+    let create_res = snapshot_vm(cfg, vm, &SnapshotAction::Create(snap_name.clone()), runner);
+
+    // Always try to bring the VM back up if we shut it down cleanly.
+    if was_running {
+        if let Err(start_err) = start_vm(cfg, vm, caps, runner) {
+            return Err(ApiError::internal(format!(
+                "snapshot finished ({snap_name}), but restart of {} failed: {start_err}",
+                vm.id
+            )));
+        }
+    }
+
+    create_res?;
+
+    // Prune oldest `auto-*` snapshots above `keep` when VM is stopped (or best-effort offline).
+    let keep_usize = keep.max(1) as usize;
+    if !was_running && let Ok(entries) = list_vm_snapshots(cfg, vm, runner) {
+        let mut autos: Vec<String> = entries
+            .into_iter()
+            .filter(|e| e.auto)
+            .map(|e| e.name)
+            .collect();
+        autos.sort();
+        if autos.len() > keep_usize {
+            let excess = autos.len() - keep_usize;
+            for old_name in autos.into_iter().take(excess) {
+                let _ = snapshot_vm(cfg, vm, &SnapshotAction::Delete(old_name), runner);
+            }
+        }
+    }
+
+    Ok(Report::note(format!(
+        "created scheduled snapshot {snap_name} for {}",
+        vm.id
+    )))
 }
 
 /// Grow a VM disk. Shrinking is refused: `qemu-img resize` cannot safely reclaim
@@ -1679,5 +1863,23 @@ mod tests {
         assert_eq!(cloned_ct.mac, None);
         assert_eq!(cloned_ct.ip_mode, NetMode::Dhcp);
         assert_eq!(cloned_ct.address, None);
+    }
+
+    #[test]
+    fn parses_qemu_img_snapshot_table() {
+        let raw = "\
+Snapshot list:
+ID        TAG               VM SIZE                DATE     VM CLOCK     ICOUNT
+1         baseline              0 B 2026-12-15 03:00:01 00:00:00.000          0
+2         auto-20261215-030000 1.2 GiB 2026-12-15 03:00:05 00:12:44.120          0
+";
+        let snaps = parse_qemu_img_snapshots(raw);
+        assert_eq!(snaps.len(), 2);
+        assert_eq!(snaps[0].name, "baseline");
+        assert_eq!(snaps[0].vm_size, "0 B");
+        assert!(!snaps[0].auto);
+        assert_eq!(snaps[1].name, "auto-20261215-030000");
+        assert_eq!(snaps[1].vm_size, "1.2 GiB");
+        assert!(snaps[1].auto);
     }
 }

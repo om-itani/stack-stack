@@ -96,8 +96,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     web::smart::spawn_scheduler(app_state.clone());
     web::ddns::spawn_scheduler(app_state.clone());
     web::network::spawn_blocklist_scheduler(app_state.clone());
+    web::network::spawn_curfew_scheduler(app_state.clone());
     web::updates::spawn_scheduler(app_state.clone());
     web::tasks::spawn_scheduler(app_state.clone());
+    web::virtualization::spawn_snapshot_scheduler(app_state.clone());
 
     #[cfg(unix)]
     services::ssh_guard::spawn_ssh_guard();
@@ -126,6 +128,18 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .network
                 .dns_filter
                 .reload(&boot_state.network.config_path, &net_cfg.dns);
+            if !net_cfg.device_policies.is_empty() {
+                let runner = boot_state.network.runner.clone();
+                let cfg_clone = net_cfg.clone();
+                let filter = boot_state.network.dns_filter.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let discovered = networking::clients::discover(&cfg_clone, runner.as_ref());
+                    let client_rules =
+                        networking::clients::build_dns_client_rules(&cfg_clone, &discovered);
+                    filter.set_client_rules(client_rules);
+                })
+                .await;
+            }
 
             #[cfg(unix)]
             if net_cfg.dns.filter_active() {

@@ -7,7 +7,16 @@
  */
 
 import { caApi, containersApi, networkApi, proxyApi } from "../api";
-import type { CaState, CertInfo, Container, LeafInfo, ProxyRoute, ProxyState, StepResult } from "../api";
+import type {
+  CaState,
+  CertInfo,
+  Container,
+  LeafInfo,
+  ProxyRoute,
+  ProxyState,
+  RouteHealth,
+  StepResult,
+} from "../api";
 import { showToast } from "../toast";
 import {
   badge,
@@ -348,9 +357,31 @@ export function createProxyTab(): ProxyTabHandle {
     return networkCerts.find((c) => c.sans.some((s) => matchHostPattern(s, route.hostname)));
   }
 
+  function healthFor(hostname: string): RouteHealth | undefined {
+    return state!.health?.find((item) => item.hostname.toLowerCase() === hostname.toLowerCase());
+  }
+
+  function formatCompactBytes(bytes: number): string {
+    if (!Number.isFinite(bytes) || bytes <= 0) return "";
+    if (bytes < 1024) return `${bytes} B`;
+    const units = ["KiB", "MiB", "GiB", "TiB"];
+    let val = bytes / 1024;
+    let idx = 0;
+    while (val >= 1024 && idx < units.length - 1) {
+      val /= 1024;
+      idx++;
+    }
+    return `${val < 10 ? val.toFixed(1) : Math.round(val)} ${units[idx]}`;
+  }
+
   function routesSection(): HTMLElement {
     const routes = state!.config.routes;
-    const sec = section("proxy-routes", "Proxy routes", `${routes.length} configured`, true);
+    const upCount = state!.health?.filter((h) => h.status === "up").length ?? 0;
+    const enabledCount = routes.filter((r) => r.enabled).length;
+    const metaText = enabledCount > 0 && state!.health
+      ? `${routes.length} configured · ${upCount}/${enabledCount} up`
+      : `${routes.length} configured`;
+    const sec = section("proxy-routes", "Proxy routes", metaText, true);
 
     const rows = routes.map((route) => {
       const upstream =
@@ -383,6 +414,27 @@ export function createProxyTab(): ProxyTabHandle {
               ? `${leaf.ca_signed ? "CA" : "extern"} · ${leaf.days_remaining ?? "?"}d${leaf.needs_renewal ? " (renew)" : ""}`
               : "cert missing";
 
+      const routeHealth = healthFor(route.hostname);
+      const healthTags: HTMLElement[] = [];
+      if (routeHealth && route.enabled) {
+        if (routeHealth.status === "up") {
+          const latency = routeHealth.latency_ms !== null ? ` · ${routeHealth.latency_ms}ms` : "";
+          const badgeEl = badge(`up${latency}`, "ok");
+          if (routeHealth.resolved_addr) badgeEl.title = `Resolved to ${routeHealth.resolved_addr}`;
+          healthTags.push(badgeEl);
+        } else if (routeHealth.status === "down") {
+          const badgeEl = badge("offline", "err");
+          if (routeHealth.detail || routeHealth.resolved_addr) {
+            badgeEl.title = [routeHealth.resolved_addr, routeHealth.detail].filter(Boolean).join(" — ");
+          }
+          healthTags.push(badgeEl);
+        }
+        const totalBytes = routeHealth.bytes_in + routeHealth.bytes_out;
+        const traffic = formatCompactBytes(totalBytes);
+        const metricLabel = `${routeHealth.requests} req${routeHealth.errors_502 > 0 ? ` · ${routeHealth.errors_502} 502` : ""}${traffic ? ` · ${traffic}` : ""}`;
+        healthTags.push(badge(metricLabel, routeHealth.errors_502 > 0 ? "warn" : "muted"));
+      }
+
       const openUrl = `${route.tls === "off" ? "http" : "https"}://${route.hostname}`;
       const openLink = el("a", {
         href: openUrl,
@@ -399,6 +451,7 @@ export function createProxyTab(): ProxyTabHandle {
           toggleBadge(route.enabled, async () => {
             await submitRoute({ ...route, enabled: !route.enabled }, false);
           }, route.hostname || route.id),
+          ...healthTags,
           badge(certLabel, certTone),
         ],
         actions: [

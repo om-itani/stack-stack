@@ -17,9 +17,12 @@ use crate::networking::blocklists::{self, BlocklistStats};
 use crate::networking::certs::{self, CertInfo, CertUpload};
 use crate::networking::clients::{self, ConnectedClient};
 use crate::networking::conntrack::{self, FirewallConnectionsReport};
-use crate::networking::dns_filter::DnsQueryEntry;
+use crate::networking::dns_filter::{self, AppPresetInfo, DnsQueryEntry};
 use crate::networking::interfaces::{self, InterfaceInfo};
-use crate::networking::model::{BlocklistSource, NetworkConfig, Problem};
+use crate::networking::ipmath::MacAddr;
+use crate::networking::model::{
+    BlocklistSource, ClientAdblockMode, CurfewWindow, DevicePolicy, NetworkConfig, Problem,
+};
 use crate::networking::status::{self, NetworkStatus};
 use crate::networking::{self, NetworkContext, PreviewBundle, store};
 use crate::state::AppState;
@@ -691,11 +694,176 @@ pub async fn clients(State(state): State<AppState>) -> Result<Json<Vec<Connected
     let ctx = state.network.clone();
     let list = tokio::task::spawn_blocking(move || {
         let (cfg, _) = store::load(&ctx.config_path);
-        clients::discover(&cfg, ctx.runner.as_ref())
+        let mut discovered = clients::discover(&cfg, ctx.runner.as_ref());
+        let traffic = ctx
+            .traffic_tracker
+            .sample(&cfg.lan_networks(), &clients::router_ipv4_addrs(&cfg));
+        clients::attach_traffic(&mut discovered, &traffic);
+        discovered
     })
     .await
     .map_err(|err| ApiError::internal(format!("client discovery task failed: {err}")))?;
     Ok(Json(list))
+}
+
+pub async fn client_presets() -> Json<Vec<AppPresetInfo>> {
+    Json(dns_filter::available_app_presets())
+}
+
+#[derive(Deserialize)]
+pub struct DevicePolicyInput {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub blocked: bool,
+    #[serde(default)]
+    pub adblock_mode: ClientAdblockMode,
+    #[serde(default)]
+    pub blocked_services: Vec<String>,
+    #[serde(default)]
+    pub custom_blocked_domains: Vec<String>,
+    #[serde(default)]
+    pub custom_allowed_domains: Vec<String>,
+    #[serde(default)]
+    pub curfew: CurfewWindow,
+}
+
+#[derive(Serialize)]
+pub struct PolicyUpdateResponse {
+    pub ok: bool,
+    pub mac: String,
+    pub blocked_ips: Vec<String>,
+    pub nft_synced: bool,
+    pub nft_detail: Option<String>,
+}
+
+pub async fn update_client_policy(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthUser>,
+    Path(raw_mac): Path<String>,
+    Json(input): Json<DevicePolicyInput>,
+) -> Result<Response, ApiError> {
+    let mac = MacAddr::parse(&raw_mac)
+        .map_err(ApiError::bad_request)?
+        .to_string();
+    let policy = DevicePolicy {
+        mac: mac.clone(),
+        label: input.label.trim().to_string(),
+        blocked: input.blocked,
+        adblock_mode: input.adblock_mode,
+        blocked_services: input
+            .blocked_services
+            .into_iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect(),
+        custom_blocked_domains: input
+            .custom_blocked_domains
+            .into_iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect(),
+        custom_allowed_domains: input
+            .custom_allowed_domains
+            .into_iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect(),
+        curfew: input.curfew,
+    };
+
+    let ctx = state.network.clone();
+    let audit_path = state.config.audit_path.clone();
+    let user = caller.username.clone();
+    let outcome = tokio::task::spawn_blocking(move || -> Result<Response, ApiError> {
+        let (mut config, _) = store::load(&ctx.config_path);
+        config.device_policies.retain(|existing| {
+            MacAddr::parse(&existing.mac)
+                .map(|m| m.to_string())
+                .unwrap_or_else(|_| existing.mac.to_ascii_lowercase())
+                != mac
+        });
+        if !policy.is_neutral() {
+            config.device_policies.push(policy.clone());
+        }
+        let problems = config.validate();
+        if !problems.is_empty() {
+            return Ok(invalid(problems));
+        }
+        store::save(&ctx.config_path, &config)?;
+
+        let discovered = clients::discover(&config, ctx.runner.as_ref());
+        let client_rules = clients::build_dns_client_rules(&config, &discovered);
+        ctx.dns_filter.set_client_rules(client_rules);
+
+        let blocked_ips = clients::blocked_client_ips(&config, &discovered);
+        #[cfg(unix)]
+        let (nft_synced, nft_detail) = match clients::sync_blocked_clients(&blocked_ips, ctx.runner.as_ref()) {
+            Ok(()) => (true, None),
+            Err(err) => (false, Some(err)),
+        };
+        #[cfg(not(unix))]
+        let (nft_synced, nft_detail): (bool, Option<String>) = (true, None);
+
+        let detail = format!(
+            "blocked={} mode={:?} services={} curfew={}",
+            policy.blocked,
+            policy.adblock_mode,
+            policy.blocked_services.join(","),
+            policy.curfew.enabled
+        );
+        crate::audit::record(&audit_path, &user, "network.client_policy", &mac, &detail);
+
+        Ok(Json(PolicyUpdateResponse {
+            ok: true,
+            mac,
+            blocked_ips: blocked_ips.into_iter().map(|ip| ip.to_string()).collect(),
+            nft_synced,
+            nft_detail,
+        })
+        .into_response())
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("policy task failed: {err}")))??;
+
+    Ok(outcome)
+}
+
+/// Evaluate device curfews and refresh IP-bound DNS/nftables client policies every 60s.
+pub fn spawn_curfew_scheduler(state: AppState) {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut last_blocked: Option<Vec<std::net::Ipv4Addr>> = None;
+        loop {
+            ticker.tick().await;
+            let ctx = state.network.clone();
+            let prev = last_blocked.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                let (config, _) = store::load(&ctx.config_path);
+                if config.device_policies.is_empty() && prev.as_ref().is_none_or(Vec::is_empty) {
+                    return prev;
+                }
+                let discovered = clients::discover(&config, ctx.runner.as_ref());
+                let client_rules = clients::build_dns_client_rules(&config, &discovered);
+                ctx.dns_filter.set_client_rules(client_rules);
+
+                let blocked_ips = clients::blocked_client_ips(&config, &discovered);
+                if prev.as_ref() != Some(&blocked_ips) {
+                    #[cfg(unix)]
+                    if let Err(err) = clients::sync_blocked_clients(&blocked_ips, ctx.runner.as_ref()) {
+                        tracing::warn!(%err, "failed to sync @blocked_clients curfew set");
+                    }
+                }
+                Some(blocked_ips)
+            })
+            .await;
+
+            if let Ok(next) = result {
+                last_blocked = next;
+            }
+        }
+    });
 }
 
 pub async fn wake_on_lan(

@@ -39,6 +39,12 @@ export function navigatePath(segments: string[], replace = false): void {
   }
 }
 
+/** Navigate to another page/subtab and trigger the global router shell switch. */
+export function navigateAndShow(segments: string[]): void {
+  navigatePath(segments);
+  window.dispatchEvent(new PopStateEvent("popstate"));
+}
+
 /** Update sub-segments under `pageId`, only when `pageId` owns the active route. */
 export function syncSubRoute(pageId: string, subSegments: string[], replace = false): void {
   const current = getSegments();

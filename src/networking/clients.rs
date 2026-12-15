@@ -5,15 +5,17 @@
 //! [`NetworkConfig`] into a single sorted list so the Static Lease modal can
 //! pick connected devices in one click.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::net::UdpSocket;
+use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 
 use serde::Serialize;
 
 use crate::error::ApiError;
-use crate::networking::ipmath::MacAddr;
-use crate::networking::model::NetworkConfig;
+use crate::networking::conntrack::ClientTrafficStat;
+use crate::networking::dns_filter::{self, ClientRules};
+use crate::networking::ipmath::{Ipv4Net, MacAddr};
+use crate::networking::model::{DevicePolicy, NetworkConfig};
 use crate::networking::runner::Runner;
 
 const LEASE_FILES: [&str; 2] = [
@@ -34,6 +36,13 @@ pub struct ConnectedClient {
     pub pinned: bool,
     pub pinned_name: Option<String>,
     pub wifi_signal_dbm: Option<i32>,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub rx_bps: u64,
+    pub tx_bps: u64,
+    pub active_flows: u32,
+    pub blocked: bool,
+    pub policy: Option<DevicePolicy>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -232,6 +241,13 @@ pub fn merge_clients(
                 pinned: false,
                 pinned_name: None,
                 wifi_signal_dbm: None,
+                rx_bytes: 0,
+                tx_bytes: 0,
+                rx_bps: 0,
+                tx_bps: 0,
+                active_flows: 0,
+                blocked: false,
+                policy: None,
             });
         entry.ip = lease.ip.clone();
         if entry.hostname.is_empty() && !lease.hostname.is_empty() {
@@ -256,6 +272,13 @@ pub fn merge_clients(
                 pinned: false,
                 pinned_name: None,
                 wifi_signal_dbm: None,
+                rx_bytes: 0,
+                tx_bytes: 0,
+                rx_bps: 0,
+                tx_bps: 0,
+                active_flows: 0,
+                blocked: false,
+                policy: None,
             });
         if entry.ip.is_empty() {
             entry.ip = arp.ip.clone();
@@ -284,6 +307,13 @@ pub fn merge_clients(
                 pinned: false,
                 pinned_name: None,
                 wifi_signal_dbm: sta.signal_dbm,
+                rx_bytes: 0,
+                tx_bytes: 0,
+                rx_bps: 0,
+                tx_bps: 0,
+                active_flows: 0,
+                blocked: false,
+                policy: None,
             });
         if sta.signal_dbm.is_some() {
             entry.wifi_signal_dbm = sta.signal_dbm;
@@ -321,6 +351,56 @@ pub fn merge_clients(
                     pinned: true,
                     pinned_name: (!res.name.trim().is_empty()).then(|| res.name.trim().to_string()),
                     wifi_signal_dbm: None,
+                    rx_bytes: 0,
+                    tx_bytes: 0,
+                    rx_bps: 0,
+                    tx_bps: 0,
+                    active_flows: 0,
+                    blocked: false,
+                    policy: None,
+                },
+            );
+        }
+    }
+
+    for policy in &config.device_policies {
+        let Ok(mac) = MacAddr::parse(&policy.mac) else {
+            continue;
+        };
+        let mac_key = mac.to_string();
+        let effective_blocked = policy.is_effectively_blocked_now();
+        if let Some(entry) = by_mac.get_mut(&mac_key) {
+            entry.blocked = effective_blocked;
+            entry.policy = Some(policy.clone());
+            if !policy.label.trim().is_empty() && entry.pinned_name.is_none() {
+                entry.pinned_name = Some(policy.label.trim().to_string());
+                if entry.hostname.is_empty() {
+                    entry.hostname = policy.label.trim().to_string();
+                }
+            }
+        } else {
+            by_mac.insert(
+                mac_key.clone(),
+                ConnectedClient {
+                    ip: String::new(),
+                    mac: mac_key.clone(),
+                    hostname: policy.label.trim().to_string(),
+                    vendor: infer_vendor(&mac_key),
+                    interface: config.dhcp.interface.clone(),
+                    sources: vec!["policy".to_string()],
+                    state: "offline".to_string(),
+                    lease_expires_at: None,
+                    pinned: false,
+                    pinned_name: (!policy.label.trim().is_empty())
+                        .then(|| policy.label.trim().to_string()),
+                    wifi_signal_dbm: None,
+                    rx_bytes: 0,
+                    tx_bytes: 0,
+                    rx_bps: 0,
+                    tx_bps: 0,
+                    active_flows: 0,
+                    blocked: effective_blocked,
+                    policy: Some(policy.clone()),
                 },
             );
         }
@@ -380,6 +460,196 @@ pub fn discover(config: &NetworkConfig, runner: &dyn Runner) -> Vec<ConnectedCli
     };
 
     merge_clients(config, &leases, &neigh, &wifi)
+}
+
+/// Merge conntrack traffic stats onto discovered clients by IP.
+pub fn attach_traffic(clients: &mut [ConnectedClient], stats: &HashMap<String, ClientTrafficStat>) {
+    for client in clients {
+        if let Some(stat) = stats.get(&client.ip) {
+            client.rx_bytes = stat.rx_bytes;
+            client.tx_bytes = stat.tx_bytes;
+            client.rx_bps = stat.rx_bps;
+            client.tx_bps = stat.tx_bps;
+            client.active_flows = stat.active_flows;
+        }
+    }
+}
+
+/// Static IPv4 addresses configured on the router itself (never permitted in `@blocked_clients`).
+pub fn router_ipv4_addrs(config: &NetworkConfig) -> HashSet<Ipv4Addr> {
+    let mut set = HashSet::new();
+    set.insert(Ipv4Addr::LOCALHOST);
+    for raw in config
+        .interfaces
+        .iter()
+        .filter_map(|i| i.address.as_deref())
+        .chain(config.vlans.iter().filter_map(|v| v.address.as_deref()))
+        .chain(config.bridges.iter().filter_map(|b| b.address.as_deref()))
+    {
+        if let Ok(net) = Ipv4Net::parse(raw) {
+            set.insert(net.addr());
+        }
+    }
+    set
+}
+
+fn resolve_policy_ips(
+    config: &NetworkConfig,
+    discovered: &[ConnectedClient],
+    mac: &str,
+    router_ips: &HashSet<Ipv4Addr>,
+) -> Vec<Ipv4Addr> {
+    let mut ips = Vec::new();
+    for client in discovered {
+        if client.mac.eq_ignore_ascii_case(mac)
+            && let Ok(ip) = client.ip.parse::<Ipv4Addr>()
+            && !ip.is_loopback()
+            && !ip.is_unspecified()
+            && !ip.is_multicast()
+            && !router_ips.contains(&ip)
+            && !ips.contains(&ip)
+        {
+            ips.push(ip);
+        }
+    }
+    for res in &config.dhcp.reservations {
+        if MacAddr::parse(&res.mac).ok().map(|m| m.to_string()).as_deref() == Some(mac)
+            && let Ok(ip) = res.ip.parse::<Ipv4Addr>()
+            && !ip.is_loopback()
+            && !ip.is_unspecified()
+            && !ip.is_multicast()
+            && !router_ips.contains(&ip)
+            && !ips.contains(&ip)
+        {
+            ips.push(ip);
+        }
+    }
+    ips
+}
+
+/// Safe list of client IPv4 addresses currently paused manually or inside an active curfew.
+pub fn blocked_client_ips(config: &NetworkConfig, discovered: &[ConnectedClient]) -> Vec<Ipv4Addr> {
+    let router_ips = router_ipv4_addrs(config);
+    let mut out = Vec::new();
+    for policy in &config.device_policies {
+        if !policy.is_effectively_blocked_now() {
+            continue;
+        }
+        let Ok(mac) = MacAddr::parse(&policy.mac) else {
+            continue;
+        };
+        for ip in resolve_policy_ips(config, discovered, &mac.to_string(), &router_ips) {
+            if !out.contains(&ip) {
+                out.push(ip);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Build per-IP DNS overrides from `config.device_policies` + live/reserved client IPs.
+pub fn build_dns_client_rules(
+    config: &NetworkConfig,
+    discovered: &[ConnectedClient],
+) -> HashMap<IpAddr, ClientRules> {
+    let router_ips = router_ipv4_addrs(config);
+    let mut pairs = Vec::new();
+    for policy in &config.device_policies {
+        let Ok(mac) = MacAddr::parse(&policy.mac) else {
+            continue;
+        };
+        for ip in resolve_policy_ips(config, discovered, &mac.to_string(), &router_ips) {
+            pairs.push((IpAddr::V4(ip), policy.clone()));
+        }
+    }
+    dns_filter::build_client_rule_map(&pairs)
+}
+
+/// Update `nftables` `set blocked_clients` in `table inet stackstack` without touching `chain input`
+/// or reloading the whole table.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub fn sync_blocked_clients(ips: &[Ipv4Addr], runner: &dyn Runner) -> Result<(), String> {
+    let table_check = runner.call("nft", &["list", "table", "inet", "stackstack"])?;
+    if !table_check.success() {
+        return Ok(());
+    }
+    let set_check = runner.call(
+        "nft",
+        &["list", "set", "inet", "stackstack", "blocked_clients"],
+    )?;
+    if !set_check.success() {
+        let add_set = runner.call(
+            "nft",
+            &[
+                "add",
+                "set",
+                "inet",
+                "stackstack",
+                "blocked_clients",
+                "{ type ipv4_addr; }",
+            ],
+        )?;
+        if !add_set.success() {
+            return Err(format!("nft add set failed: {}", add_set.combined().trim()));
+        }
+        let ins_rule = runner.call(
+            "nft",
+            &[
+                "insert",
+                "rule",
+                "inet",
+                "stackstack",
+                "forward",
+                "ip",
+                "saddr",
+                "@blocked_clients",
+                "drop",
+            ],
+        )?;
+        if !ins_rule.success() {
+            return Err(format!(
+                "nft insert forward rule failed: {}",
+                ins_rule.combined().trim()
+            ));
+        }
+    }
+    let flush = runner.call(
+        "nft",
+        &["flush", "set", "inet", "stackstack", "blocked_clients"],
+    )?;
+    if !flush.success() {
+        return Err(format!(
+            "nft flush blocked_clients failed: {}",
+            flush.combined().trim()
+        ));
+    }
+    if !ips.is_empty() {
+        let elements = ips
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let elem_expr = format!("{{ {elements} }}");
+        let add_elems = runner.call(
+            "nft",
+            &[
+                "add",
+                "element",
+                "inet",
+                "stackstack",
+                "blocked_clients",
+                &elem_expr,
+            ],
+        )?;
+        if !add_elems.success() {
+            return Err(format!(
+                "nft add blocked_clients elements failed: {}",
+                add_elems.combined().trim()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Broadcast a Wake-on-LAN magic packet for `mac` on UDP port 9.
@@ -469,5 +739,39 @@ bad line here
         assert_eq!(merged[0].pinned_name.as_deref(), Some("Workstation"));
         assert_eq!(merged[0].hostname, "Omars-Lenovo");
         assert_eq!(merged[1].wifi_signal_dbm, Some(-52));
+    }
+
+    #[test]
+    fn blocked_client_ips_excludes_router_and_unblocked_devices() {
+        let mut cfg = NetworkConfig::default();
+        cfg.bridges.push(crate::networking::model::BridgeConfig {
+            name: "br0".to_string(),
+            members: vec![],
+            address: Some("10.0.0.1/24".to_string()),
+            stp: false,
+            comment: String::new(),
+        });
+        cfg.dhcp.reservations.push(DhcpReservation {
+            mac: "aa:bb:cc:dd:ee:01".to_string(),
+            ip: "10.0.0.1".to_string(), // router IP must be refused
+            name: "GatewayGuard".to_string(),
+        });
+        cfg.dhcp.reservations.push(DhcpReservation {
+            mac: "aa:bb:cc:dd:ee:02".to_string(),
+            ip: "10.0.0.50".to_string(),
+            name: "KidTablet".to_string(),
+        });
+        cfg.device_policies.push(DevicePolicy {
+            mac: "aa:bb:cc:dd:ee:01".to_string(),
+            blocked: true,
+            ..Default::default()
+        });
+        cfg.device_policies.push(DevicePolicy {
+            mac: "aa:bb:cc:dd:ee:02".to_string(),
+            blocked: true,
+            ..Default::default()
+        });
+        let ips = blocked_client_ips(&cfg, &[]);
+        assert_eq!(ips, vec!["10.0.0.50".parse::<Ipv4Addr>().expect("ip")]);
     }
 }

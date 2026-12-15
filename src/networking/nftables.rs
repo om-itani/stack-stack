@@ -11,6 +11,7 @@
 //! * the configured management ports stay reachable from every LAN.
 
 use std::fmt::Write;
+use std::net::Ipv4Addr;
 
 use crate::networking::ipmath::Ipv4Net;
 use crate::networking::model::{FirewallPolicy, FirewallRule, NetworkConfig};
@@ -19,6 +20,10 @@ use crate::networking::model::{FirewallPolicy, FirewallRule, NetworkConfig};
 pub const TABLE: &str = "stackstack";
 
 pub fn render(config: &NetworkConfig) -> String {
+    render_with_blocked_clients(config, &[])
+}
+
+pub fn render_with_blocked_clients(config: &NetworkConfig, blocked_clients: &[Ipv4Addr]) -> String {
     let lan_interfaces = config.lan_interfaces();
     let lan_networks: Vec<Ipv4Net> = config.lan_networks();
     let wan = config.wan_interface();
@@ -30,7 +35,7 @@ pub fn render(config: &NetworkConfig) -> String {
     );
     let _ = writeln!(out, "table inet {TABLE} {{");
 
-    render_sets(&mut out, &lan_networks);
+    render_sets(&mut out, &lan_networks, blocked_clients);
     render_input(&mut out, config, &lan_interfaces, &lan_networks);
     render_forward(&mut out, config, wan, &lan_networks);
     render_output(&mut out);
@@ -41,19 +46,29 @@ pub fn render(config: &NetworkConfig) -> String {
     out
 }
 
-fn render_sets(out: &mut String, lan_networks: &[Ipv4Net]) {
-    if lan_networks.is_empty() {
-        return;
+fn render_sets(out: &mut String, lan_networks: &[Ipv4Net], blocked_clients: &[Ipv4Addr]) {
+    if !lan_networks.is_empty() {
+        let elements = lan_networks
+            .iter()
+            .map(Ipv4Net::network_cidr)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(out, "  set lan_nets {{");
+        let _ = writeln!(out, "    type ipv4_addr");
+        let _ = writeln!(out, "    flags interval");
+        let _ = writeln!(out, "    elements = {{ {elements} }}");
+        let _ = writeln!(out, "  }}");
     }
-    let elements = lan_networks
-        .iter()
-        .map(Ipv4Net::network_cidr)
-        .collect::<Vec<_>>()
-        .join(", ");
-    let _ = writeln!(out, "  set lan_nets {{");
+    let _ = writeln!(out, "  set blocked_clients {{");
     let _ = writeln!(out, "    type ipv4_addr");
-    let _ = writeln!(out, "    flags interval");
-    let _ = writeln!(out, "    elements = {{ {elements} }}");
+    if !blocked_clients.is_empty() {
+        let elements = blocked_clients
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(out, "    elements = {{ {elements} }}");
+    }
     let _ = writeln!(out, "  }}");
 }
 
@@ -181,6 +196,7 @@ fn render_forward(
         out,
         "    type filter hook forward priority filter; policy drop;"
     );
+    let _ = writeln!(out, "    ip saddr @blocked_clients drop");
     let _ = writeln!(out, "    ct state established,related accept");
 
     for policy in config
@@ -728,5 +744,24 @@ mod tests {
         config.firewall.lan_interface = Some("enp1s0".to_string());
         let ruleset = render(&config);
         assert!(ruleset.contains("iifname \"enp1s0\" accept"), "{ruleset}");
+    }
+
+    #[test]
+    fn blocked_clients_set_drops_in_forward_before_established() {
+        let config = router_config();
+        let ip: Ipv4Addr = "10.0.0.159".parse().expect("ip");
+        let ruleset = render_with_blocked_clients(&config, &[ip]);
+        assert!(ruleset.contains("set blocked_clients {"));
+        assert!(ruleset.contains("elements = { 10.0.0.159 }"));
+        let drop_pos = ruleset
+            .find("ip saddr @blocked_clients drop")
+            .expect("drop rule");
+        let fwd_est = ruleset[drop_pos..]
+            .find("ct state established,related accept")
+            .expect("established after drop");
+        assert!(fwd_est > 0);
+        // Never added to chain input so admin/router stay reachable.
+        let fwd_pos = ruleset.find("chain forward").expect("forward");
+        assert!(!ruleset[..fwd_pos].contains("@blocked_clients"));
     }
 }

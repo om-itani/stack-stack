@@ -336,7 +336,9 @@ fn apply_firewall(
     steps: &mut Vec<StepResult>,
 ) -> Option<String> {
     let outcome = (|| -> Result<(String, Option<String>), String> {
-        let ruleset = nftables::render(config);
+        let discovered = crate::networking::clients::discover(config, runner);
+        let blocked_ips = crate::networking::clients::blocked_client_ips(config, &discovered);
+        let ruleset = nftables::render_with_blocked_clients(config, &blocked_ips);
         crate::networking::store::write_atomic(&paths.nftables, ruleset.as_bytes())
             .map_err(|err| format!("cannot write {}: {err}", paths.nftables.display()))?;
 
