@@ -16,6 +16,7 @@
  */
 
 import { remoteAccessApi, secretsApi, vpnOutboundApi, wireguardApi } from "../api";
+import { getSegments, onRouteChange, syncSubRoute } from "../router";
 import type {
   ClientExport,
   RemoteAccessOverview,
@@ -100,6 +101,17 @@ export function createVpnPage(): PageHandle {
   const root = el("div", { class: "flex min-h-0 flex-1 flex-col gap-2 overflow-auto p-3" });
 
   let activeTab: VpnTab = "wireguard";
+  const applyUrlSegments = (segs: string[]): boolean => {
+    const sub = segs[1];
+    if (sub === "wireguard" || sub === "tailscale" || sub === "netbird" || sub === "outbound") {
+      if (activeTab !== sub) {
+        activeTab = sub;
+        return true;
+      }
+    }
+    return false;
+  };
+  applyUrlSegments(getSegments());
   let state: WgState | null = null;
   let outbound: VpnOutboundState | null = null;
   let remoteOverview: RemoteAccessOverview | null = null;
@@ -184,6 +196,7 @@ export function createVpnPage(): PageHandle {
         tabGroupItem(group.label, group.id === activeGroup.id, () => {
           if (activeTab !== group.tabs[0].id) {
             activeTab = group.tabs[0].id;
+            syncSubRoute("vpn", [activeTab]);
             render();
           }
         }),
@@ -201,6 +214,7 @@ export function createVpnPage(): PageHandle {
           tab(entry.label, entry.id === activeTab, () => {
             if (activeTab !== entry.id) {
               activeTab = entry.id;
+              syncSubRoute("vpn", [activeTab]);
               render();
             }
           }),
@@ -1241,9 +1255,20 @@ export function createVpnPage(): PageHandle {
     );
   }
 
+  onRouteChange((segs) => {
+    if (segs[0] === "vpn" && applyUrlSegments(segs)) {
+      render();
+    }
+  });
+
   return {
     root,
     onShow: () => {
+      if (applyUrlSegments(getSegments())) {
+        render();
+      } else {
+        syncSubRoute("vpn", [activeTab], true);
+      }
       void load();
     },
     onHide: () => {

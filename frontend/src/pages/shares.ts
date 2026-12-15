@@ -7,6 +7,7 @@
  */
 
 import { networkApi, nfsApi, sambaApi } from "../api";
+import { getSegments, onRouteChange, syncSubRoute } from "../router";
 import type { NetworkState, NfsState, SambaState, SmbConfig, SmbShare, StepResult } from "../api";
 import { showToast } from "../toast";
 import {
@@ -59,6 +60,16 @@ export function createSharesPage(): PageHandle {
   const root = el("div", { class: "flex min-h-0 flex-1 flex-col gap-2 p-3" });
 
   let activeTab: "samba" | "nfs" = "samba";
+  const applyUrlSegments = (segs: string[]): boolean => {
+    const sub = segs[1];
+    if ((sub === "samba" || sub === "nfs") && activeTab !== sub) {
+      activeTab = sub;
+      steps = null;
+      return true;
+    }
+    return false;
+  };
+  applyUrlSegments(getSegments());
   let samba: SambaState | null = null;
   let nfs: NfsState | null = null;
   let networkInfo: NetworkState | null = null;
@@ -234,6 +245,7 @@ export function createSharesPage(): PageHandle {
         tabButton(entry === "samba" ? "Samba" : "NFS", entry === activeTab, () => {
           activeTab = entry;
           steps = null;
+          syncSubRoute("shares", [activeTab]);
           render();
         }),
       );
@@ -941,5 +953,21 @@ export function createSharesPage(): PageHandle {
     }
   }
 
-  return { root, onShow: () => void load(false) };
+  onRouteChange((segs) => {
+    if (segs[0] === "shares" && applyUrlSegments(segs)) {
+      render();
+    }
+  });
+
+  return {
+    root,
+    onShow: () => {
+      if (applyUrlSegments(getSegments())) {
+        render();
+      } else {
+        syncSubRoute("shares", [activeTab], true);
+      }
+      void load(false);
+    },
+  };
 }

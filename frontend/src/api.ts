@@ -524,6 +524,50 @@ export interface CertUpload {
   key_pem: string;
 }
 
+export interface ConnectedClient {
+  ip: string;
+  mac: string;
+  hostname: string;
+  vendor: string | null;
+  interface: string;
+  sources: string[];
+  state: string;
+  lease_expires_at: number | null;
+  pinned: boolean;
+  pinned_name: string | null;
+  wifi_signal_dbm: number | null;
+}
+
+export interface ConntrackFlow {
+  protocol: string;
+  state: string;
+  src: string;
+  sport: number | null;
+  dst: string;
+  dport: number | null;
+  packets: number;
+  bytes: number;
+  assured: boolean;
+}
+
+export interface FirewallDropEvent {
+  time: string;
+  in_if: string;
+  out_if: string;
+  src: string;
+  dst: string;
+  protocol: string;
+  sport: number | null;
+  dport: number | null;
+}
+
+export interface FirewallConnectionsReport {
+  source: string;
+  total_flows: number;
+  flows: ConntrackFlow[];
+  drops: FirewallDropEvent[];
+}
+
 export const networkApi = {
   state: () => request<NetworkState>("/api/network"),
   save: (config: NetworkConfig) => jsonRequest<NetworkState>("/api/network", "PUT", config),
@@ -532,6 +576,11 @@ export const networkApi = {
   apply: (config: NetworkConfig) =>
     jsonRequest<ApplyReport>("/api/network/apply", "POST", config, { timeoutMs: 180_000 }),
   confirm: () => post<ConfirmResult>("/api/network/confirm"),
+  clients: () => request<ConnectedClient[]>("/api/network/clients"),
+  wakeOnLan: (mac: string) =>
+    jsonRequest<{ ok: boolean; mac: string }>("/api/network/wol", "POST", { mac }),
+  firewallConnections: () =>
+    request<FirewallConnectionsReport>("/api/network/firewall/connections"),
   certificates: () => request<CertInfo[]>("/api/network/certificates"),
   importCertificate: (upload: CertUpload) =>
     jsonRequest<CertInfo>("/api/network/certificates", "POST", upload),
@@ -1995,8 +2044,29 @@ export interface BlocklistLookup {
   exact: boolean;
 }
 
+export interface DnsQueryEntry {
+  ts_ms: number;
+  client_ip: string;
+  client_name: string | null;
+  qname: string;
+  qtype: string;
+  action: "allowed" | "blocked" | "rewritten" | "paused";
+  latency_us: number;
+}
+
+export interface DnsQueriesResponse {
+  total_queries: number;
+  blocked_queries: number;
+  paused: boolean;
+  paused_until: number;
+  entries: DnsQueryEntry[];
+}
+
 export const blocklistsApi = {
   state: () => request<BlocklistState>("/api/network/blocklists"),
+  queries: (limit = 200) => request<DnsQueriesResponse>(`/api/network/dns/queries?limit=${limit}`),
+  pause: (minutes: number) =>
+    jsonRequest<{ paused: boolean; paused_until: number }>("/api/network/dns/pause", "POST", { minutes }),
   saveSources: (
     sources: { name: string; url: string; enabled: boolean; builtin: boolean }[],
   ) => jsonRequest<BlocklistState>("/api/network/blocklists/sources", "POST", { sources }),

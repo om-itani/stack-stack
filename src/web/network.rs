@@ -5,7 +5,8 @@
 //! Everything that forks a process happens on the blocking pool.
 
 use axum::Json;
-use axum::extract::{Path, State};
+use crate::web::auth::AuthUser;
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
@@ -14,6 +15,9 @@ use crate::error::ApiError;
 use crate::networking::apply::PendingInfo;
 use crate::networking::blocklists::{self, BlocklistStats};
 use crate::networking::certs::{self, CertInfo, CertUpload};
+use crate::networking::clients::{self, ConnectedClient};
+use crate::networking::conntrack::{self, FirewallConnectionsReport};
+use crate::networking::dns_filter::DnsQueryEntry;
 use crate::networking::interfaces::{self, InterfaceInfo};
 use crate::networking::model::{BlocklistSource, NetworkConfig, Problem};
 use crate::networking::status::{self, NetworkStatus};
@@ -629,6 +633,164 @@ pub fn spawn_blocklist_scheduler(state: AppState) {
             }
         }
     });
+}
+
+// ---------------------------------------------------------------------------
+// Connected devices, DNS query log, and live firewall connections
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct WolRequest {
+    pub mac: String,
+}
+
+#[derive(Serialize)]
+pub struct WolResult {
+    pub ok: bool,
+    pub mac: String,
+}
+
+#[derive(Deserialize)]
+pub struct DnsQueriesParams {
+    #[serde(default = "default_query_limit")]
+    pub limit: usize,
+}
+
+fn default_query_limit() -> usize {
+    200
+}
+
+#[derive(Serialize)]
+pub struct EnrichedDnsQuery {
+    #[serde(flatten)]
+    pub entry: DnsQueryEntry,
+    pub client_name: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct DnsQueriesResponse {
+    pub total_queries: u64,
+    pub blocked_queries: u64,
+    pub paused: bool,
+    pub paused_until: u64,
+    pub entries: Vec<EnrichedDnsQuery>,
+}
+
+#[derive(Deserialize)]
+pub struct DnsPauseRequest {
+    pub minutes: u64,
+}
+
+#[derive(Serialize)]
+pub struct DnsPauseResponse {
+    pub paused: bool,
+    pub paused_until: u64,
+}
+
+pub async fn clients(State(state): State<AppState>) -> Result<Json<Vec<ConnectedClient>>, ApiError> {
+    let ctx = state.network.clone();
+    let list = tokio::task::spawn_blocking(move || {
+        let (cfg, _) = store::load(&ctx.config_path);
+        clients::discover(&cfg, ctx.runner.as_ref())
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("client discovery task failed: {err}")))?;
+    Ok(Json(list))
+}
+
+pub async fn wake_on_lan(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthUser>,
+    Json(body): Json<WolRequest>,
+) -> Result<Json<WolResult>, ApiError> {
+    let mac_input = body.mac;
+    let mac = tokio::task::spawn_blocking(move || clients::send_wol(&mac_input))
+        .await
+        .map_err(|err| ApiError::internal(format!("wol task failed: {err}")))??;
+    crate::audit::record(
+        &state.config.audit_path,
+        &caller.username,
+        "network.wol",
+        &mac,
+        "sent Wake-on-LAN magic packet",
+    );
+    Ok(Json(WolResult { ok: true, mac }))
+}
+
+pub async fn dns_queries(
+    State(state): State<AppState>,
+    Query(params): Query<DnsQueriesParams>,
+) -> Result<Json<DnsQueriesResponse>, ApiError> {
+    let snap = state.network.dns_filter.query_snapshot(params.limit);
+    let ctx = state.network.clone();
+    let client_list = tokio::task::spawn_blocking(move || {
+        let (cfg, _) = store::load(&ctx.config_path);
+        clients::discover(&cfg, ctx.runner.as_ref())
+    })
+    .await
+    .unwrap_or_default();
+
+    let ip_names: std::collections::HashMap<String, String> = client_list
+        .into_iter()
+        .filter(|c| !c.ip.is_empty())
+        .filter_map(|c| {
+            let name = c
+                .pinned_name
+                .filter(|n| !n.is_empty())
+                .or_else(|| (!c.hostname.is_empty()).then_some(c.hostname))?;
+            Some((c.ip, name))
+        })
+        .collect();
+
+    let entries = snap
+        .entries
+        .into_iter()
+        .map(|entry| {
+            let client_name = ip_names.get(&entry.client_ip).cloned();
+            EnrichedDnsQuery { entry, client_name }
+        })
+        .collect();
+
+    Ok(Json(DnsQueriesResponse {
+        total_queries: snap.total_queries,
+        blocked_queries: snap.blocked_queries,
+        paused: snap.paused,
+        paused_until: snap.paused_until,
+        entries,
+    }))
+}
+
+pub async fn dns_pause(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthUser>,
+    Json(body): Json<DnsPauseRequest>,
+) -> Json<DnsPauseResponse> {
+    let mins = body.minutes.min(24 * 60);
+    let paused_until = state
+        .network
+        .dns_filter
+        .pause_for(mins.saturating_mul(60));
+    crate::audit::record(
+        &state.config.audit_path,
+        &caller.username,
+        "network.dns_pause",
+        if mins == 0 { "resume" } else { "pause" },
+        &format!("{mins}m"),
+    );
+    Json(DnsPauseResponse {
+        paused: paused_until > 0,
+        paused_until,
+    })
+}
+
+pub async fn firewall_connections(
+    State(state): State<AppState>,
+) -> Result<Json<FirewallConnectionsReport>, ApiError> {
+    let runner = state.network.runner.clone();
+    let report = tokio::task::spawn_blocking(move || conntrack::probe(runner.as_ref()))
+        .await
+        .map_err(|err| ApiError::internal(format!("conntrack probe task failed: {err}")))?;
+    Ok(Json(report))
 }
 
 // ---------------------------------------------------------------------------

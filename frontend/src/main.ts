@@ -17,6 +17,7 @@ import { createSystemPage } from "./pages/system";
 import { clearToasts, showToast } from "./toast";
 import { createBell } from "./notifications";
 import type { Bell } from "./notifications";
+import { emitRouteChange, getSegments, navigatePath } from "./router";
 import { Telemetry, fetchVersion } from "./telemetry";
 import type { LinkState, Snapshot } from "./telemetry";
 import { brandMark, button, el, field, must, textInput, uptime } from "./ui";
@@ -466,7 +467,7 @@ function startShell(): void {
     handle.onShow?.();
   }
 
-  function show(id: string, updateHash = true): void {
+  function show(id: string, updateUrl = true): void {
     const resolved = pages.some((page) => page.id === id) ? id : pages[0].id;
     if (mobileDrawerOpen) {
       setMobileDrawer(false);
@@ -487,9 +488,8 @@ function startShell(): void {
     const hostSuffix = hostName ? ` · ${hostName}` : "";
     document.title = activeDef ? `${activeDef.label}${hostSuffix} · stack-stack` : "stack-stack";
 
-    const target = `#/${resolved}`;
-    if (updateHash && location.hash !== target) {
-      location.hash = target;
+    if (updateUrl && getSegments()[0] !== resolved) {
+      navigatePath([resolved]);
     }
 
     // 2. Hide previously visible pages and pause their timers/subscriptions
@@ -541,12 +541,18 @@ function startShell(): void {
       });
   }
 
-  function idFromHash(): string {
-    return location.hash.replace(/^#\/?/, "") || pages[0].id;
+  function idFromUrl(): string {
+    const seg = getSegments()[0];
+    if (seg === "overview") return pages[0].id;
+    return seg || pages[0].id;
   }
 
-  const onHashChange = (): void => show(idFromHash(), false);
-  window.addEventListener("hashchange", onHashChange);
+  const onUrlChange = (): void => {
+    show(idFromUrl(), false);
+    emitRouteChange();
+  };
+  window.addEventListener("popstate", onUrlChange);
+  window.addEventListener("hashchange", onUrlChange);
 
   // Suspend polling and streaming when the browser tab is hidden/minimized
   const onVisibilityChange = (): void => {
@@ -562,7 +568,8 @@ function startShell(): void {
   shellCleanup?.();
   shellCleanup = () => {
     window.removeEventListener("resize", onResize);
-    window.removeEventListener("hashchange", onHashChange);
+    window.removeEventListener("popstate", onUrlChange);
+    window.removeEventListener("hashchange", onUrlChange);
     document.removeEventListener("visibilitychange", onVisibilityChange);
     for (const handle of built.values()) {
       handle.onHide?.();
@@ -604,7 +611,7 @@ function startShell(): void {
     versionEl.textContent = version;
   });
 
-  show(idFromHash(), false);
+  show(idFromUrl(), getSegments().length === 0);
   tl.start();
 }
 

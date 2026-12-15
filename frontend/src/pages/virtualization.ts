@@ -13,6 +13,7 @@
  */
 
 import { virtApi, hostApi, imagesApi, blankVm, blankCt } from "../api";
+import { getSegments, onRouteChange, syncSubRoute } from "../router";
 import { showToast } from "../toast";
 import type {
   ActionReport,
@@ -117,6 +118,15 @@ export function createVirtualizationPage(): PageHandle {
 
   let state: VirtState | null = null;
   let activeTab = "guests";
+  const applyUrlSegments = (segs: string[]): boolean => {
+    const sub = segs[1];
+    if ((sub === "guests" || sub === "images" || sub === "host") && activeTab !== sub) {
+      activeTab = sub;
+      return true;
+    }
+    return false;
+  };
+  applyUrlSegments(getSegments());
   let busy = false;
 
   const head = pageHead("Virtualization", "");
@@ -567,6 +577,7 @@ export function createVirtualizationPage(): PageHandle {
       tabBar.append(
         tabButton(tab.label, tab.id === activeTab, () => {
           activeTab = tab.id;
+          syncSubRoute("virtualization", [activeTab]);
           renderTabs(true);
         }),
       );
@@ -1650,9 +1661,20 @@ export function createVirtualizationPage(): PageHandle {
     }
   };
 
+  onRouteChange((segs) => {
+    if (segs[0] === "virtualization" && applyUrlSegments(segs)) {
+      renderTabs(true);
+    }
+  });
+
   return {
     root,
     onShow: () => {
+      if (applyUrlSegments(getSegments())) {
+        renderTabs(true);
+      } else {
+        syncSubRoute("virtualization", [activeTab], true);
+      }
       startPolling();
       void load();
     },

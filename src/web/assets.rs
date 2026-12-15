@@ -141,13 +141,15 @@ mod tests {
 
     #[tokio::test]
     async fn client_side_routes_fallback_to_spa_index() {
-        let headers = HeaderMap::new();
-        let uri: Uri = "/containers".parse().unwrap();
-        let res = serve(headers, uri).await;
-        assert_eq!(res.status(), StatusCode::OK);
-        assert_eq!(
-            res.headers().get(header::CONTENT_TYPE).unwrap(),
-            "text/html"
-        );
+        for path in ["/containers", "/network/services/adblock/queries", "/vpn/wireguard"] {
+            let headers = HeaderMap::new();
+            let uri: Uri = path.parse().unwrap();
+            let res = serve(headers, uri).await;
+            assert_eq!(res.status(), StatusCode::OK, "path={path}");
+            assert_eq!(
+                res.headers().get(header::CONTENT_TYPE).unwrap(),
+                "text/html"
+            );
+        }
     }
 }

@@ -172,6 +172,14 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/network/apply", post(network::apply))
         .route("/api/network/confirm", post(network::confirm))
+        .route("/api/network/clients", get(network::clients))
+        .route("/api/network/wol", post(network::wake_on_lan))
+        .route("/api/network/dns/queries", get(network::dns_queries))
+        .route("/api/network/dns/pause", post(network::dns_pause))
+        .route(
+            "/api/network/firewall/connections",
+            get(network::firewall_connections),
+        )
         .route(
             "/api/network/certificates",
             get(network::certificate_list).post(network::certificate_import),

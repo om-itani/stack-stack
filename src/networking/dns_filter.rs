@@ -23,12 +23,15 @@
 //! table is an immutable snapshot behind an `RwLock`, which means a running
 //! `:53` listener survives a blocklist refresh without a restart.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::io::Write;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::Serialize;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
@@ -53,6 +56,93 @@ const MAX_INFLIGHT: usize = 512;
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(4);
 /// How long a TCP client may keep a connection open between questions.
 const TCP_IDLE: Duration = Duration::from_secs(30);
+/// Maximum number of recent queries held in memory for the live UI query log.
+const MAX_QUERY_LOG: usize = 500;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DnsQueryEntry {
+    pub ts_ms: u64,
+    pub client_ip: String,
+    pub qname: String,
+    pub qtype: String,
+    pub action: &'static str,
+    pub latency_us: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DnsQuerySnapshot {
+    pub total_queries: u64,
+    pub blocked_queries: u64,
+    pub paused: bool,
+    pub paused_until: u64,
+    pub entries: Vec<DnsQueryEntry>,
+}
+
+struct TelemetryState {
+    total_queries: AtomicU64,
+    blocked_queries: AtomicU64,
+    pause_until: AtomicU64,
+    log: Mutex<VecDeque<DnsQueryEntry>>,
+}
+
+impl TelemetryState {
+    fn new() -> Self {
+        Self {
+            total_queries: AtomicU64::new(0),
+            blocked_queries: AtomicU64::new(0),
+            pause_until: AtomicU64::new(0),
+            log: Mutex::new(VecDeque::with_capacity(MAX_QUERY_LOG)),
+        }
+    }
+
+    fn is_paused(&self, now_secs: u64) -> bool {
+        self.pause_until.load(Ordering::Relaxed) > now_secs
+    }
+
+    fn record(&self, entry: DnsQueryEntry) {
+        self.total_queries.fetch_add(1, Ordering::Relaxed);
+        if entry.action == "blocked" {
+            self.blocked_queries.fetch_add(1, Ordering::Relaxed);
+        }
+        let mut guard = self.log.lock().expect("dns filter query log lock");
+        if guard.len() >= MAX_QUERY_LOG {
+            guard.pop_front();
+        }
+        guard.push_back(entry);
+    }
+}
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn format_qtype(qtype: u16) -> String {
+    match qtype {
+        1 => "A".to_string(),
+        2 => "NS".to_string(),
+        5 => "CNAME".to_string(),
+        6 => "SOA".to_string(),
+        12 => "PTR".to_string(),
+        15 => "MX".to_string(),
+        16 => "TXT".to_string(),
+        28 => "AAAA".to_string(),
+        33 => "SRV".to_string(),
+        64 => "SVCB".to_string(),
+        65 => "HTTPS".to_string(),
+        255 => "ANY".to_string(),
+        other => format!("TYPE{other}"),
+    }
+}
 
 // ---------------------------------------------------------------------------
 // DNS wire format
@@ -548,6 +638,7 @@ struct Inner {
     pin_upstream: bool,
     rules: Arc<RwLock<Arc<Rules>>>,
     listening: Mutex<Option<Listening>>,
+    telemetry: Arc<TelemetryState>,
 }
 
 /// Handle to the built-in filter. Cloneable and cheap; every clone shares the
@@ -571,6 +662,7 @@ impl DnsFilter {
                 pin_upstream: false,
                 rules: Arc::new(RwLock::new(Arc::new(Rules::empty()))),
                 listening: Mutex::new(None),
+                telemetry: Arc::new(TelemetryState::new()),
             }),
         }
     }
@@ -582,6 +674,7 @@ impl DnsFilter {
                 pin_upstream: true,
                 rules: Arc::new(RwLock::new(Arc::new(Rules::empty()))),
                 listening: Mutex::new(None),
+                telemetry: Arc::new(TelemetryState::new()),
             }),
         }
     }
@@ -711,6 +804,7 @@ impl DnsFilter {
             tasks.push(tokio::spawn(serve_udp(
                 socket,
                 self.inner.rules.clone(),
+                Arc::clone(&self.inner.telemetry),
                 upstream,
                 receiver,
                 addr,
@@ -722,6 +816,7 @@ impl DnsFilter {
             tasks.push(tokio::spawn(serve_tcp(
                 listener,
                 self.inner.rules.clone(),
+                Arc::clone(&self.inner.telemetry),
                 upstream,
                 receiver,
                 addr,
@@ -764,6 +859,41 @@ impl DnsFilter {
     pub fn is_listening(&self) -> bool {
         self.bound_addrs().is_some()
     }
+
+    /// Pause ad blocking for `seconds` (`0` resumes immediately).
+    pub fn pause_for(&self, seconds: u64) -> u64 {
+        let until = if seconds == 0 {
+            0
+        } else {
+            now_unix_secs().saturating_add(seconds)
+        };
+        self.inner.telemetry.pause_until.store(until, Ordering::Relaxed);
+        until
+    }
+
+    pub fn paused_until(&self) -> u64 {
+        let until = self.inner.telemetry.pause_until.load(Ordering::Relaxed);
+        if until > now_unix_secs() { until } else { 0 }
+    }
+
+    /// Return recent DNS queries (newest first) and cumulative counters.
+    pub fn query_snapshot(&self, limit: usize) -> DnsQuerySnapshot {
+        let until = self.paused_until();
+        let guard = self.inner.telemetry.log.lock().expect("dns filter query log lock");
+        let entries = guard
+            .iter()
+            .rev()
+            .take(limit.clamp(1, MAX_QUERY_LOG))
+            .cloned()
+            .collect();
+        DnsQuerySnapshot {
+            total_queries: self.inner.telemetry.total_queries.load(Ordering::Relaxed),
+            blocked_queries: self.inner.telemetry.blocked_queries.load(Ordering::Relaxed),
+            paused: until > 0,
+            paused_until: until,
+            entries,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -773,6 +903,7 @@ impl DnsFilter {
 async fn serve_udp(
     socket: UdpSocket,
     rules: Arc<RwLock<Arc<Rules>>>,
+    telemetry: Arc<TelemetryState>,
     upstream: SocketAddr,
     mut shutdown: watch::Receiver<bool>,
     local: SocketAddr,
@@ -801,10 +932,11 @@ async fn serve_udp(
         };
         let query = buffer[..length].to_vec();
         let rules = Arc::clone(&rules);
+        let telemetry = Arc::clone(&telemetry);
         let socket = Arc::clone(&socket);
         tokio::spawn(async move {
             let _permit = permit;
-            if let Some(answer) = answer(&rules, upstream, &query, false).await
+            if let Some(answer) = answer(&rules, Some(&telemetry), peer.ip(), upstream, &query, false).await
                 && let Err(err) = socket.send_to(&answer, peer).await
             {
                 tracing::debug!(%err, "dns filter udp send failed");
@@ -816,6 +948,7 @@ async fn serve_udp(
 async fn serve_tcp(
     listener: TcpListener,
     rules: Arc<RwLock<Arc<Rules>>>,
+    telemetry: Arc<TelemetryState>,
     upstream: SocketAddr,
     mut shutdown: watch::Receiver<bool>,
     local: SocketAddr,
@@ -841,9 +974,10 @@ async fn serve_tcp(
             }
         };
         let rules = Arc::clone(&rules);
+        let telemetry = Arc::clone(&telemetry);
         tokio::spawn(async move {
             let _permit = permit;
-            if let Err(err) = handle_tcp(stream, rules, upstream).await {
+            if let Err(err) = handle_tcp(stream, rules, telemetry, peer.ip(), upstream).await {
                 tracing::debug!(%peer, %err, "dns filter tcp client ended with an error");
             }
         });
@@ -853,6 +987,8 @@ async fn serve_tcp(
 async fn handle_tcp(
     mut stream: TcpStream,
     rules: Arc<RwLock<Arc<Rules>>>,
+    telemetry: Arc<TelemetryState>,
+    client_ip: IpAddr,
     upstream: SocketAddr,
 ) -> std::io::Result<()> {
     loop {
@@ -871,7 +1007,7 @@ async fn handle_tcp(
             _ => return Ok(()),
         }
 
-        let Some(answer) = answer(&rules, upstream, &query, true).await else {
+        let Some(answer) = answer(&rules, Some(&telemetry), client_ip, upstream, &query, true).await else {
             return Ok(());
         };
         if answer.len() > u16::MAX as usize {
@@ -891,17 +1027,58 @@ async fn handle_tcp(
 /// response can be produced (an unparseable datagram, a dead upstream).
 async fn answer(
     rules: &Arc<RwLock<Arc<Rules>>>,
+    telemetry: Option<&Arc<TelemetryState>>,
+    client_ip: IpAddr,
     upstream: SocketAddr,
     query: &[u8],
     tcp: bool,
 ) -> Option<Vec<u8>> {
+    let started = Instant::now();
     let snapshot = Arc::clone(&rules.read().expect("dns filter rules lock"));
-    if let Some(qname) = extract_qname(query)
-        && matches!(snapshot.decide(&qname), Decision::NxDomain)
-    {
-        tracing::trace!(%qname, "dns filter sinkholed a query");
-        return nxdomain_response(query);
+    let parsed = question(query);
+    if let Some((ref qname, qtype, _)) = parsed {
+        let decision = snapshot.decide(qname);
+        let paused = telemetry.is_some_and(|t| t.is_paused(now_unix_secs()));
+        if matches!(decision, Decision::NxDomain) && !paused {
+            tracing::trace!(%qname, "dns filter sinkholed a query");
+            let resp = nxdomain_response(query);
+            if let Some(t) = telemetry {
+                t.record(DnsQueryEntry {
+                    ts_ms: now_unix_ms(),
+                    client_ip: client_ip.to_string(),
+                    qname: qname.clone(),
+                    qtype: format_qtype(qtype),
+                    action: "blocked",
+                    latency_us: started.elapsed().as_micros() as u64,
+                });
+            }
+            return resp;
+        }
+        let forwarded = if tcp {
+            forward_tcp(upstream, query).await
+        } else {
+            forward_udp(upstream, query).await
+        };
+        let action = if matches!(decision, Decision::NxDomain) && paused {
+            "paused"
+        } else if snapshot.matches_rewrite(qname) {
+            "rewritten"
+        } else {
+            "allowed"
+        };
+        if let Some(t) = telemetry {
+            t.record(DnsQueryEntry {
+                ts_ms: now_unix_ms(),
+                client_ip: client_ip.to_string(),
+                qname: qname.clone(),
+                qtype: format_qtype(qtype),
+                action,
+                latency_us: started.elapsed().as_micros() as u64,
+            });
+        }
+        return forwarded.or_else(|| servfail_response(query));
     }
+
     let forwarded = if tcp {
         forward_tcp(upstream, query).await
     } else {
@@ -1599,6 +1776,53 @@ mod tests {
         filter.stop();
         assert!(!filter.is_listening());
         assert_eq!(filter.is_blocked("ads.example.com"), None);
+        mock.abort();
+    }
+
+    #[tokio::test]
+    async fn query_log_records_queries_and_pause_bypasses_sinkhole() {
+        let (upstream, mock) = mock_upstream_udp(Arc::new(AtomicUsize::new(0))).await;
+        let filter = DnsFilter::with_upstream(upstream);
+        filter.install(rules(&["ads.example.com"], &[], &[]));
+        let bound = filter
+            .ensure_listening(&[SocketAddr::from((Ipv4Addr::LOCALHOST, 0))])
+            .await
+            .expect("listen");
+
+        let client = UdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+            .await
+            .expect("client");
+
+        // 1. Blocked while active
+        client
+            .send_to(&query(0x6001, "tracker.ads.example.com", 1), bound[0])
+            .await
+            .expect("send1");
+        let mut buf = [0u8; UDP_BUFFER];
+        let n1 = client.recv(&mut buf).await.expect("recv1");
+        assert_eq!(u16::from_be_bytes([buf[2], buf[3]]) & 0x0F, 3);
+        assert!(n1 >= 12);
+
+        // 2. Paused -> forwarded
+        filter.pause_for(60);
+        client
+            .send_to(&query(0x6002, "tracker.ads.example.com", 1), bound[0])
+            .await
+            .expect("send2");
+        let n2 = client.recv(&mut buf).await.expect("recv2");
+        assert_eq!(u16::from_be_bytes([buf[2], buf[3]]) & 0x0F, 0);
+        assert!(n2 >= 12);
+
+        let snap = filter.query_snapshot(10);
+        assert!(snap.paused);
+        assert_eq!(snap.total_queries, 2);
+        assert_eq!(snap.blocked_queries, 1);
+        assert_eq!(snap.entries[0].action, "paused");
+        assert_eq!(snap.entries[1].action, "blocked");
+
+        filter.pause_for(0);
+        assert!(!filter.query_snapshot(10).paused);
+        filter.stop();
         mock.abort();
     }
 }

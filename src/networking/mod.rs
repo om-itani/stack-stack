@@ -17,7 +17,9 @@
 pub mod apply;
 pub mod blocklists;
 pub mod certs;
+pub mod clients;
 pub mod cloudflared;
+pub mod conntrack;
 pub mod dns_filter;
 pub mod dnsmasq;
 pub mod hostapd;

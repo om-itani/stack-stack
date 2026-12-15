@@ -222,6 +222,10 @@ impl MacAddr {
         }
         Ok(Self(octets))
     }
+
+    pub fn octets(&self) -> [u8; 6] {
+        self.0
+    }
 }
 
 impl fmt::Display for MacAddr {

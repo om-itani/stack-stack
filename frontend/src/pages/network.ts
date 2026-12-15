@@ -9,6 +9,7 @@
  */
 
 import { blocklistsApi, networkApi } from "../api";
+import { getSegments, onRouteChange, syncSubRoute } from "../router";
 import { showToast } from "../toast";
 import type {
   ApiFailure,
@@ -16,7 +17,10 @@ import type {
   BlocklistState,
   CertInfo,
   CertMode,
+  ConnectedClient,
+  DnsQueriesResponse,
   FirewallAction,
+  FirewallConnectionsReport,
   FirewallPolicy,
   InterfaceInfo,
   InterfaceRole,
@@ -122,8 +126,78 @@ export function createNetworkPage(): PageHandle {
   let previewFile: keyof PreviewBundle = "nftables";
   let report: ApplyReport | null = null;
   let blocklistCache: BlocklistState | null = null;
-  let adblockSubTab: "subs" | "custom" | "allow" = "subs";
+  let adblockSubTab: "subs" | "custom" | "allow" | "queries" = "subs";
+  let clientsCache: ConnectedClient[] | null = null;
+  let clientsFilter = "";
+  let connectionsCache: FirewallConnectionsReport | null = null;
+  let connectionsFilter = "";
+  let queryLogCache: DnsQueriesResponse | null = null;
+  let queryLogFilter = "";
   let proxyTab: ProxyTabHandle | null = null;
+
+  const TAB_URL_MAP: Record<string, [string, string]> = {
+    interfaces: ["routing", "interfaces"],
+    dhcp: ["routing", "dhcp"],
+    clients: ["routing", "clients"],
+    dns: ["routing", "dns"],
+    firewall: ["firewall", "rules"],
+    connections: ["firewall", "connections"],
+    sqm: ["firewall", "qos"],
+    certs: ["services", "certificates"],
+    proxy: ["services", "proxy"],
+    tunnel: ["services", "cloudflared"],
+    adblock: ["services", "adblock"],
+    preview: ["status", "files"],
+    status: ["status", "live"],
+  };
+
+  function currentUrlSubSegments(): string[] {
+    const base = TAB_URL_MAP[activeTab] ?? ["routing", "interfaces"];
+    if (activeTab === "adblock") {
+      return [...base, adblockSubTab];
+    }
+    if (activeTab === "preview") {
+      return [...base, previewFile];
+    }
+    return base;
+  }
+
+  function applyUrlSegments(segs: string[]): boolean {
+    if (segs[0] !== "network" || segs.length < 2) return false;
+    const grp = segs[1];
+    const sub = segs[2] ?? "";
+    let nextTab: string | null = null;
+    for (const [tabId, [g, t]] of Object.entries(TAB_URL_MAP)) {
+      if (g === grp && (!sub || t === sub)) {
+        nextTab = tabId;
+        break;
+      }
+    }
+    if (!nextTab && grp in TAB_URL_MAP) {
+      nextTab = grp;
+    }
+    let changed = false;
+    if (nextTab && nextTab !== activeTab) {
+      activeTab = nextTab;
+      changed = true;
+    }
+    if (activeTab === "adblock" && segs[3]) {
+      const ad = segs[3];
+      if ((ad === "subs" || ad === "custom" || ad === "allow" || ad === "queries") && ad !== adblockSubTab) {
+        adblockSubTab = ad;
+        changed = true;
+      }
+    }
+    if (activeTab === "preview" && segs[3]) {
+      const f = segs[3] as keyof PreviewBundle;
+      if (["nftables", "dnsmasq", "unbound", "cloudflared", "sqm"].includes(f) && f !== previewFile) {
+        previewFile = f;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+  applyUrlSegments(getSegments());
 
   const openSections = new Map<string, boolean>();
   function section(id: string, title: string, meta: string, startOpen = false) {
@@ -207,6 +281,12 @@ export function createNetworkPage(): PageHandle {
           build: buildDhcp,
         },
         {
+          id: "clients",
+          label: "Connected devices",
+          hint: "Live LAN & Wi-Fi clients merged from DHCP leases and ARP neighbors — pin static IPs or send Wake-on-LAN.",
+          build: buildClients,
+        },
+        {
           id: "dns",
           label: "DNS",
           hint: "Configure the local Unbound resolver, upstream forwarders, and internal hostname rewrites.",
@@ -223,6 +303,12 @@ export function createNetworkPage(): PageHandle {
           label: "Rules",
           hint: "Control incoming connections, trusted local ports, and internet port forwards with automatic rollback.",
           build: buildFirewall,
+        },
+        {
+          id: "connections",
+          label: "Connections",
+          hint: "Inspect live active flows (conntrack) and recent blocked packets without digging through kernel logs.",
+          build: buildConnections,
         },
         {
           id: "sqm",
@@ -575,6 +661,7 @@ export function createNetworkPage(): PageHandle {
       groupBar.append(
         tabGroupItem(group.label, group.id === activeGroup.id, () => {
           activeTab = group.tabs[0].id;
+          syncSubRoute("network", currentUrlSubSegments());
           renderAll();
         }),
       );
@@ -588,6 +675,7 @@ export function createNetworkPage(): PageHandle {
         inner.append(
           tab(entry.label, entry.id === activeTab, () => {
             activeTab = entry.id;
+            syncSubRoute("network", currentUrlSubSegments());
             renderAll();
           }),
         );
@@ -703,8 +791,8 @@ export function createNetworkPage(): PageHandle {
   }
 
   function openFirewallRuleModal(existing?: NetworkConfig["firewall"]["rules"][number], idx?: number): void {
-    const isNew = existing === undefined;
-    const modal = openModal(isNew ? "Add firewall input rule" : `Edit firewall rule · ${existing.id}`, "max-w-md");
+    const isNew = idx === undefined;
+    const modal = openModal(isNew ? "Add firewall input rule" : `Edit firewall rule · ${existing?.id || "rule"}`, "max-w-md");
     modal.body.className = "flex flex-col gap-3";
 
     const row = existing
@@ -768,8 +856,8 @@ export function createNetworkPage(): PageHandle {
   }
 
   function openDhcpReservationModal(existing?: NetworkConfig["dhcp"]["reservations"][number], idx?: number): void {
-    const isNew = existing === undefined;
-    const modal = openModal(isNew ? "Pin static DHCP lease" : `Edit lease · ${existing.name || existing.mac}`, "max-w-md");
+    const isNew = idx === undefined;
+    const modal = openModal(isNew ? "Pin static DHCP lease" : `Edit lease · ${existing?.name || existing?.mac || "device"}`, "max-w-lg");
     modal.body.className = "flex flex-col gap-3";
 
     const row = existing ? structuredClone(existing) : { mac: "", ip: "", name: "" };
@@ -777,6 +865,96 @@ export function createNetworkPage(): PageHandle {
     const macInput = textInput(row.mac, (v) => { row.mac = v; }, { placeholder: "52:54:00:12:34:56" });
     const ipInput = textInput(row.ip, (v) => { row.ip = v; }, { placeholder: "192.168.0.50" });
     const errorEl = el("div", { class: "text-xs text-rose-400 min-h-4" });
+
+    // Connected devices quick-picker for new leases so operators never have to
+    // inspect MAC addresses on their phone.
+    if (isNew) {
+      const pickerWrap = el("div", { class: "rounded-md border border-[var(--line)] bg-[var(--bg)] p-2.5 flex flex-col gap-2" });
+      let pickerQuery = "";
+      const listHost = el("div", { class: "flex max-h-40 flex-col gap-1 overflow-y-auto" }, [
+        emptyNote("Loading connected devices…"),
+      ]);
+      const renderPicker = (devices: ConnectedClient[]) => {
+        const q = pickerQuery.trim().toLowerCase();
+        const filtered = devices.filter((c) =>
+          !q ||
+          c.hostname.toLowerCase().includes(q) ||
+          c.ip.toLowerCase().includes(q) ||
+          c.mac.toLowerCase().includes(q) ||
+          (c.vendor ?? "").toLowerCase().includes(q),
+        );
+        listHost.replaceChildren();
+        if (filtered.length === 0) {
+          listHost.append(emptyNote(devices.length ? "No connected devices match that search." : "No active DHCP/ARP devices discovered yet."));
+          return;
+        }
+        for (const dev of filtered) {
+          const label = dev.pinned_name || dev.hostname || dev.vendor || dev.mac;
+          const alreadyPinned = Boolean(draft?.dhcp.reservations.some((r) => r.mac.toLowerCase() === dev.mac.toLowerCase()));
+          const itemBtn = document.createElement("button");
+          itemBtn.type = "button";
+          itemBtn.className = "flex w-full items-center justify-between gap-2 rounded border border-[var(--line)] bg-[var(--surface-2)] px-2.5 py-1.5 text-left text-xs transition-colors hover:border-sky-500/60 hover:bg-sky-950/20";
+          itemBtn.append(
+            el("div", { class: "min-w-0 flex-1" }, [
+              el("div", { class: "truncate font-medium text-neutral-100", text: label }),
+              el("div", {
+                class: "truncate font-mono text-[10.5px] text-neutral-400",
+                text: `${dev.ip || "no IP"} · ${dev.mac}${dev.interface ? ` · ${dev.interface}` : ""}`,
+              }),
+            ]),
+            el("div", { class: "flex shrink-0 items-center gap-1.5" }, [
+              badge(dev.state, dev.state === "online" ? "ok" : "muted"),
+              ...(alreadyPinned ? [badge("pinned", "warn")] : []),
+            ]),
+          );
+          itemBtn.addEventListener("click", () => {
+            const suggestedName = dev.pinned_name || dev.hostname || (dev.vendor ? dev.vendor.split(" ")[0].toLowerCase() : "device");
+            row.name = suggestedName;
+            row.mac = dev.mac;
+            if (dev.ip) row.ip = dev.ip;
+            nameInput.value = row.name;
+            macInput.value = row.mac;
+            ipInput.value = row.ip;
+            errorEl.textContent = "";
+          });
+          listHost.append(itemBtn);
+        }
+      };
+
+      const filterBox = textInput("", (v) => {
+        pickerQuery = v;
+        if (clientsCache) renderPicker(clientsCache);
+      }, { placeholder: "Search connected devices (name, IP, MAC, vendor)…", class: "w-full" });
+
+      pickerWrap.append(
+        el("div", { class: "flex items-center justify-between gap-2" }, [
+          el("span", { class: "text-[11px] font-medium text-neutral-300", text: "Pick from connected devices" }),
+          btn("Refresh", () => {
+            listHost.replaceChildren(emptyNote("Refreshing…"));
+            void networkApi.clients().then((list) => {
+              clientsCache = list;
+              renderPicker(list);
+            }).catch((err) => {
+              listHost.replaceChildren(emptyNote(errorText(err)));
+            });
+          }, "ghost", true),
+        ]),
+        filterBox,
+        listHost,
+      );
+      modal.body.append(pickerWrap);
+
+      if (clientsCache) {
+        renderPicker(clientsCache);
+      } else {
+        void networkApi.clients().then((list) => {
+          clientsCache = list;
+          renderPicker(list);
+        }).catch((err) => {
+          listHost.replaceChildren(emptyNote(errorText(err)));
+        });
+      }
+    }
 
     modal.body.append(
       field("Device name", nameInput, "Friendly hostname for this client."),
@@ -2196,11 +2374,43 @@ export function createNetworkPage(): PageHandle {
     const memory = state.memory_bytes != null
       ? ` · ${(state.memory_bytes / 1024 / 1024).toFixed(1)} MiB in the filter`
       : "";
+    const pausedUntil = queryLogCache?.paused_until ?? 0;
+    const isPaused = Boolean(queryLogCache?.paused && pausedUntil * 1000 > Date.now());
     const engine = !state.filter_enabled
       ? { label: "DNS off", tone: "warn" as const }
-      : state.builtin_filter
-        ? { label: "Built-in filter", tone: "ok" as const }
-        : { label: "Unbound zones", tone: "warn" as const };
+      : isPaused
+        ? { label: `Paused until ${new Date(pausedUntil * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`, tone: "warn" as const }
+        : state.builtin_filter
+          ? { label: "Built-in filter", tone: "ok" as const }
+          : { label: "Unbound zones", tone: "warn" as const };
+
+    const setPause = async (minutes: number): Promise<void> => {
+      try {
+        const res = await blocklistsApi.pause(minutes);
+        if (queryLogCache) {
+          queryLogCache.paused = res.paused;
+          queryLogCache.paused_until = res.paused_until;
+        } else {
+          queryLogCache = await blocklistsApi.queries(200);
+        }
+        showToast({
+          tone: "ok",
+          title: minutes === 0 ? "Ad blocking resumed" : `Ad blocking paused for ${minutes}m`,
+          message: minutes === 0 ? "DNS sinkhole filtering is active again." : "DNS rules remain loaded and resume automatically.",
+        });
+        renderBlocklists(host, state);
+      } catch (err) {
+        showToast({ tone: "error", title: "Pause failed", message: errorText(err) });
+      }
+    };
+
+    const pauseControls = isPaused
+      ? [btn("Resume now", () => void setPause(0), "primary", true)]
+      : [
+          btn("Pause 5m", () => void setPause(5), "ghost", true),
+          btn("Pause 15m", () => void setPause(15), "ghost", true),
+        ];
+
     statusSec.body.append(
       rowLine({
         name: `${state.total.toLocaleString()} blocked domains`,
@@ -2208,21 +2418,23 @@ export function createNetworkPage(): PageHandle {
           (state.compiled_file ? ` · ${state.compiled_file}` : "") +
           memory,
         tags: [badge(engine.label, engine.tone)],
-        actions: [btn("Refresh", () => void refreshBlocklists(host), "ghost", true), essentialsBtn, updateBtn],
+        actions: [...pauseControls, btn("Refresh", () => void refreshBlocklists(host), "ghost", true), essentialsBtn, updateBtn],
       }),
     );
     host.append(statusSec.root);
 
-    // --- Inner Sub-tabs: Subscriptions / Custom rules / Allowlist & lookup ---
+    // --- Inner Sub-tabs: Subscriptions / Custom rules / Allowlist & lookup / Query log ---
     const subBar = tabBar();
     const subBody = el("div", { class: "flex flex-col gap-2" });
-    const subTabs: Array<{ id: "subs" | "custom" | "allow"; label: string }> = [
+    const subTabs: Array<{ id: "subs" | "custom" | "allow" | "queries"; label: string }> = [
       { id: "subs", label: `Subscriptions (${state.sources.filter((s) => s.enabled).length}/${state.sources.length})` },
       { id: "custom", label: `Custom rules (${(state.blocked_domains ?? []).length})` },
       { id: "allow", label: `Allowlist & lookup (${state.allowlist.length})` },
+      { id: "queries", label: "Query log" },
     ];
-    const switchSub = (id: "subs" | "custom" | "allow"): void => {
+    const switchSub = (id: "subs" | "custom" | "allow" | "queries"): void => {
       adblockSubTab = id;
+      syncSubRoute("network", currentUrlSubSegments());
       renderAdblockSub();
     };
 
@@ -2476,6 +2688,7 @@ export function createNetworkPage(): PageHandle {
         return;
       }
 
+      if (adblockSubTab === "allow") {
       // Allowlist & domain lookup sub-tab
       const allowSec = section("adblock-allow", "Allowlist & domain lookup", `${state.allowlist.length} allowed`, true);
 
@@ -2546,10 +2759,308 @@ export function createNetworkPage(): PageHandle {
         ]),
       );
       subBody.append(allowSec.root);
+      return;
+    }
+
+      // Live DNS Query log sub-tab
+      const queriesSec = section("adblock-queries", "Live DNS query log", queryLogCache ? `${queryLogCache.total_queries.toLocaleString()} total` : "loading…", true);
+      const loadQueries = async () => {
+        try {
+          queryLogCache = await blocklistsApi.queries(200);
+          renderBlocklists(host, state);
+        } catch (err) {
+          showToast({ tone: "error", title: "Failed to load DNS queries", message: errorText(err) });
+        }
+      };
+
+      if (!queryLogCache) {
+        queriesSec.body.append(emptyNote("Loading recent DNS queries…"));
+        subBody.append(queriesSec.root);
+        void loadQueries();
+        return;
+      }
+
+      const snap = queryLogCache;
+      const pct = snap.total_queries > 0
+        ? ((snap.blocked_queries / snap.total_queries) * 100).toFixed(1)
+        : "0.0";
+
+      const filterInput = textInput(queryLogFilter, (v) => {
+        queryLogFilter = v;
+        renderRows();
+      }, { placeholder: "Filter by domain, client IP/name, or action (blocked/allowed)…", class: "flex-1 min-w-52" });
+
+      const rowsHost = el("div", { class: "flex flex-col gap-1" });
+      const renderRows = () => {
+        const needle = queryLogFilter.trim().toLowerCase();
+        const filtered = snap.entries.filter((e) =>
+          !needle ||
+          e.qname.toLowerCase().includes(needle) ||
+          e.client_ip.toLowerCase().includes(needle) ||
+          (e.client_name ?? "").toLowerCase().includes(needle) ||
+          e.action.toLowerCase().includes(needle),
+        );
+        rowsHost.replaceChildren();
+        if (filtered.length === 0) {
+          rowsHost.append(emptyNote(snap.entries.length === 0 ? "No DNS queries logged since service start." : "No matching queries."));
+          return;
+        }
+        for (const q of filtered.slice(0, 120)) {
+          const clientLabel = q.client_name ? `${q.client_name} (${q.client_ip})` : q.client_ip;
+          const timeStr = new Date(q.ts_ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+          const actTone = q.action === "blocked" ? "err" : q.action === "paused" ? "warn" : q.action === "rewritten" ? "ok" : "muted";
+          const quickBtn = q.action === "blocked"
+            ? btn("Allow", async () => {
+                const updated = Array.from(new Set([...state.allowlist, q.qname]));
+                const next = await blocklistsApi.saveAllowlist(updated);
+                showToast({ tone: "ok", title: "Allowed", message: `${q.qname} added to allowlist.` });
+                renderBlocklists(host, next);
+              }, "ghost", true)
+            : btn("Block", async () => {
+                const updated = Array.from(new Set([...(state.blocked_domains ?? []), q.qname]));
+                const next = await blocklistsApi.saveBlockedDomains(updated);
+                showToast({ tone: "ok", title: "Blocked", message: `${q.qname} added to custom block rules.` });
+                renderBlocklists(host, next);
+              }, "ghost", true);
+
+          rowsHost.append(
+            rowLine({
+              name: q.qname,
+              sub: `${timeStr} · ${clientLabel} · ${q.qtype} · ${(q.latency_us / 1000).toFixed(1)} ms`,
+              tags: [badge(q.action, actTone)],
+              actions: [quickBtn],
+            }),
+          );
+        }
+      };
+
+      queriesSec.body.append(
+        el("div", { class: "flex flex-wrap items-center justify-between gap-2 pb-2" }, [
+          el("div", { class: "flex items-center gap-2 text-xs text-neutral-400" }, [
+            badge(`${snap.total_queries.toLocaleString()} queries`, "muted"),
+            badge(`${snap.blocked_queries.toLocaleString()} blocked (${pct}%)`, "err"),
+          ]),
+          el("div", { class: "flex items-center gap-2" }, [
+            btn("Refresh", () => void loadQueries(), "ghost", true),
+          ]),
+        ]),
+        el("div", { class: "mb-2 flex items-center gap-2" }, [filterInput]),
+        rowsHost,
+      );
+      renderRows();
+      subBody.append(queriesSec.root);
     }
 
     renderAdblockSub();
     host.append(subBar, subBody);
+  }
+
+  // --- tab: connected devices --------------------------------------------
+
+  function buildClients(): HTMLElement {
+    const sec = section(
+      "net-clients",
+      "Connected LAN & Wi-Fi devices",
+      clientsCache ? `${clientsCache.length} devices` : "loading…",
+      true,
+    );
+
+    const loadClients = async () => {
+      try {
+        clientsCache = await networkApi.clients();
+        renderAll();
+      } catch (err) {
+        showToast({ tone: "error", title: "Device scan failed", message: errorText(err) });
+      }
+    };
+
+    if (!clientsCache) {
+      sec.body.append(emptyNote("Scanning DHCP leases and ARP neighbors…"));
+      void loadClients();
+      return sec.root;
+    }
+
+    const searchInput = textInput(clientsFilter, (v) => {
+      clientsFilter = v;
+      renderList();
+    }, { placeholder: "Search hostname, IP, MAC, interface, or vendor…", class: "flex-1 min-w-52" });
+
+    const listHost = el("div", { class: "flex flex-col gap-1" });
+    const renderList = () => {
+      const q = clientsFilter.trim().toLowerCase();
+      const filtered = (clientsCache ?? []).filter((c) =>
+        !q ||
+        c.hostname.toLowerCase().includes(q) ||
+        (c.pinned_name ?? "").toLowerCase().includes(q) ||
+        c.ip.toLowerCase().includes(q) ||
+        c.mac.toLowerCase().includes(q) ||
+        c.interface.toLowerCase().includes(q) ||
+        (c.vendor ?? "").toLowerCase().includes(q),
+      );
+      listHost.replaceChildren();
+      if (filtered.length === 0) {
+        listHost.append(emptyNote(clientsCache?.length ? "No devices match your filter." : "No LAN or Wi-Fi devices discovered."));
+        return;
+      }
+      for (const dev of filtered) {
+        const displayName = dev.pinned_name || dev.hostname || dev.vendor || dev.mac;
+        const details = [
+          dev.ip || "no IPv4",
+          dev.mac,
+          dev.interface || null,
+          dev.vendor && dev.vendor !== displayName ? dev.vendor : null,
+          dev.wifi_signal_dbm !== null ? `${dev.wifi_signal_dbm} dBm` : null,
+        ].filter(Boolean).join(" · ");
+
+        const tags = [
+          badge(dev.state, dev.state === "online" ? "ok" : dev.state === "offline" ? "muted" : "warn"),
+          ...(dev.pinned ? [badge("pinned", "ok")] : []),
+        ];
+
+        const pinBtn = dev.pinned
+          ? btn("Pinned", () => {
+              activeTab = "dhcp";
+              syncSubRoute("network", currentUrlSubSegments());
+              renderAll();
+            }, "ghost", true)
+          : btn("Pin static IP", () => {
+              openDhcpReservationModal({
+                name: dev.hostname || (dev.vendor ? dev.vendor.split(" ")[0].toLowerCase() : "device"),
+                mac: dev.mac,
+                ip: dev.ip || "",
+              });
+            }, "default", true);
+
+        const wolBtn = btn("Wake", async () => {
+          try {
+            await networkApi.wakeOnLan(dev.mac);
+            showToast({ tone: "ok", title: "Wake-on-LAN sent", message: `Magic packet broadcast to ${dev.mac}` });
+          } catch (err) {
+            showToast({ tone: "error", title: "WoL failed", message: errorText(err) });
+          }
+        }, "ghost", true);
+
+        listHost.append(
+          rowLine({
+            name: displayName,
+            sub: details,
+            tags,
+            actions: [wolBtn, pinBtn],
+          }),
+        );
+      }
+    };
+
+    sec.body.append(
+      el("div", { class: "mb-2 flex flex-wrap items-center gap-2" }, [
+        searchInput,
+        btn("Refresh", () => void loadClients(), "ghost", true),
+      ]),
+      listHost,
+    );
+    renderList();
+    return sec.root;
+  }
+
+  // --- tab: firewall connections & drops ---------------------------------
+
+  function buildConnections(): HTMLElement {
+    const layout = el("div", { class: "flex flex-col gap-2" });
+    const loadConnections = async () => {
+      try {
+        connectionsCache = await networkApi.firewallConnections();
+        renderAll();
+      } catch (err) {
+        showToast({ tone: "error", title: "Failed to probe connections", message: errorText(err) });
+      }
+    };
+
+    if (!connectionsCache) {
+      const loadingSec = section("fw-conn-loading", "Live connections & blocked drops", "loading…", true);
+      loadingSec.body.append(emptyNote("Reading conntrack table and kernel drops…"));
+      layout.append(loadingSec.root);
+      void loadConnections();
+      return layout;
+    }
+
+    const rep = connectionsCache;
+    const fmtBytes = (b: number) =>
+      b >= 1024 * 1024 ? `${(b / 1024 / 1024).toFixed(1)} MiB` : b >= 1024 ? `${(b / 1024).toFixed(1)} KiB` : `${b} B`;
+
+    const toolbar = el("div", { class: "flex flex-wrap items-center justify-between gap-2" }, [
+      textInput(connectionsFilter, (v) => {
+        connectionsFilter = v;
+        paint();
+      }, { placeholder: "Filter IP, port, protocol, or interface…", class: "flex-1 min-w-52" }),
+      el("div", { class: "flex items-center gap-2" }, [
+        badge(`${rep.total_flows} active (${rep.source})`, "muted"),
+        badge(`${rep.drops.length} recent drops`, rep.drops.length ? "warn" : "muted"),
+        btn("Refresh", () => void loadConnections(), "ghost", true),
+      ]),
+    ]);
+    layout.append(toolbar);
+
+    const dropsSec = section("fw-drops", "Recent blocked packets", `${rep.drops.length} drops`, true);
+    const flowsSec = section("fw-flows", "Active flows", `${rep.flows.length} shown`, true);
+
+    const paint = () => {
+      const q = connectionsFilter.trim().toLowerCase();
+      const matchStr = (parts: Array<string | number | null | undefined>) =>
+        !q || parts.some((p) => String(p ?? "").toLowerCase().includes(q));
+
+      dropsSec.body.replaceChildren();
+      const filteredDrops = rep.drops.filter((d) =>
+        matchStr([d.time, d.in_if, d.out_if, d.src, d.dst, d.protocol, d.sport, d.dport]),
+      );
+      if (filteredDrops.length === 0) {
+        dropsSec.body.append(emptyNote(rep.drops.length ? "No drops match your filter." : "No recent [UFW BLOCK] drops logged."));
+      } else {
+        for (const d of filteredDrops.slice(0, 60)) {
+          dropsSec.body.append(
+            rowLine({
+              name: `${d.protocol.toUpperCase()} ${d.src}${d.sport ? `:${d.sport}` : ""} → ${d.dst}${d.dport ? `:${d.dport}` : ""}`,
+              sub: `${d.time || "recent"} · in:${d.in_if || "-"} out:${d.out_if || "-"}`,
+              tags: [badge("drop", "err")],
+              actions: [
+                btn("+ Allow rule", () => {
+                  openFirewallRuleModal({
+                    id: `allow-${d.protocol}-${d.dport ?? "port"}`.slice(0, 32),
+                    action: "accept",
+                    protocol: d.protocol === "tcp" || d.protocol === "udp" || d.protocol === "icmp" ? d.protocol : "tcp",
+                    port: d.dport,
+                    source: d.src || null,
+                    comment: `Allowed from drop log (${d.in_if || "lan"})`,
+                    enabled: true,
+                  });
+                }, "ghost", true),
+              ],
+            }),
+          );
+        }
+      }
+
+      flowsSec.body.replaceChildren();
+      const filteredFlows = rep.flows.filter((f) =>
+        matchStr([f.protocol, f.state, f.src, f.sport, f.dst, f.dport]),
+      );
+      if (filteredFlows.length === 0) {
+        flowsSec.body.append(emptyNote(rep.flows.length ? "No flows match your filter." : "No active connections reported."));
+      } else {
+        for (const f of filteredFlows.slice(0, 100)) {
+          flowsSec.body.append(
+            rowLine({
+              name: `${f.protocol.toUpperCase()} ${f.src}${f.sport ? `:${f.sport}` : ""} → ${f.dst}${f.dport ? `:${f.dport}` : ""}`,
+              sub: `${f.packets} pkts · ${fmtBytes(f.bytes)}`,
+              tags: [badge(f.state, f.assured ? "ok" : "muted")],
+            }),
+          );
+        }
+      }
+    };
+
+    paint();
+    layout.append(dropsSec.root, flowsSec.root);
+    return layout;
   }
 
   // --- tab: sqm ----------------------------------------------------------
@@ -3043,6 +3554,7 @@ export function createNetworkPage(): PageHandle {
       bar.append(
         tab(file, file === previewFile, () => {
           previewFile = file;
+          syncSubRoute("network", currentUrlSubSegments());
           renderAll();
         }),
       );
@@ -3290,11 +3802,22 @@ export function createNetworkPage(): PageHandle {
     }
   };
 
+  onRouteChange((segs) => {
+    if (segs[0] === "network" && applyUrlSegments(segs)) {
+      renderAll();
+    }
+  });
+
   renderAll();
 
   return {
     root,
     onShow: () => {
+      if (applyUrlSegments(getSegments())) {
+        renderAll();
+      } else {
+        syncSubRoute("network", currentUrlSubSegments(), true);
+      }
       if (pending) startCountdown();
       // Re-read the proxy tab on re-visit so container/cert lists are current.
       proxyRefreshPending = true;
