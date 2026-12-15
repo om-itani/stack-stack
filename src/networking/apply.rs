@@ -262,6 +262,8 @@ fn ensure_address(runner: &dyn Runner, name: &str, address: &str) -> Result<(), 
 /// idempotent (checked before adding) and scoped to one direction, so it does
 /// not weaken the host's own filtering.
 fn apply_forwarding(config: &NetworkConfig, runner: &dyn Runner, steps: &mut Vec<StepResult>) {
+    #[cfg(unix)]
+    let _ = std::fs::write("/proc/sys/net/netfilter/nf_conntrack_acct", b"1");
     let outcome = (|| -> Result<String, String> {
         let Some(wan) = config
             .interfaces

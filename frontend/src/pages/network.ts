@@ -3038,9 +3038,10 @@ export function createNetworkPage(): PageHandle {
     };
     renderDays();
 
+    const curfewDaysField = field("Active nights / days (leave none selected for every day)", daysRow);
     const syncCurfewVis = () => {
       curfewTimesRow.style.display = draft.curfew.enabled ? "" : "none";
-      daysRow.style.display = draft.curfew.enabled ? "" : "none";
+      curfewDaysField.style.display = draft.curfew.enabled ? "" : "none";
     };
     const curfewToggle = checkbox(
       draft.curfew.enabled,
@@ -3054,7 +3055,7 @@ export function createNetworkPage(): PageHandle {
     curfewBox.append(
       curfewToggle,
       curfewTimesRow,
-      field("Active nights / days (leave none selected for every day)", daysRow),
+      curfewDaysField,
     );
 
     const statusErr = el("div", { class: "text-[11px] text-rose-400 min-h-4" });
@@ -3175,7 +3176,9 @@ export function createNetworkPage(): PageHandle {
     const totalFlows = allClients.reduce((acc, c) => acc + c.active_flows, 0);
     const blockedCount = allClients.filter((c) => c.blocked).length;
     const topTalker = [...allClients].sort((a, b) =>
-      (b.rx_bps + b.tx_bps) - (a.rx_bps + a.tx_bps) || (b.rx_bytes + b.tx_bytes) - (a.rx_bytes + a.tx_bytes),
+      (b.rx_bps + b.tx_bps) - (a.rx_bps + a.tx_bps)
+      || (b.rx_bytes + b.tx_bytes) - (a.rx_bytes + a.tx_bytes)
+      || b.active_flows - a.active_flows,
     )[0];
 
     const summaryBar = el("div", { class: "grid grid-cols-2 lg:grid-cols-4 gap-2" }, [
@@ -3190,8 +3193,8 @@ export function createNetworkPage(): PageHandle {
         el("div", { class: "text-[11px] text-neutral-500", text: "Top talker" }),
         el("div", {
           class: "text-[13px] font-medium text-neutral-100 mt-0.5 truncate",
-          text: topTalker && (topTalker.rx_bytes + topTalker.tx_bytes > 0)
-            ? `${topTalker.pinned_name || topTalker.hostname || topTalker.ip || topTalker.mac} (${fmtNetBytes(topTalker.rx_bytes + topTalker.tx_bytes)})`
+          text: topTalker && (topTalker.rx_bytes + topTalker.tx_bytes > 0 || topTalker.active_flows > 0)
+            ? `${topTalker.pinned_name || topTalker.hostname || topTalker.ip || topTalker.mac} (${topTalker.rx_bytes + topTalker.tx_bytes > 0 ? fmtNetBytes(topTalker.rx_bytes + topTalker.tx_bytes) : `${topTalker.active_flows} flows`})`
             : "Idle / no active conntrack",
         }),
       ]),
@@ -3277,7 +3280,9 @@ export function createNetworkPage(): PageHandle {
         const trafficText =
           dev.rx_bytes + dev.tx_bytes > 0 || dev.rx_bps + dev.tx_bps > 0
             ? `↓ ${fmtRate(dev.rx_bps)} · ↑ ${fmtRate(dev.tx_bps)} (${fmtNetBytes(dev.rx_bytes + dev.tx_bytes)} · ${dev.active_flows} flows)`
-            : null;
+            : dev.active_flows > 0
+              ? `${dev.active_flows} flows`
+              : null;
         const details = [
           dev.ip || "no IPv4",
           dev.mac,
