@@ -12,10 +12,12 @@
 use axum::Json;
 use axum::extract::{Request, State};
 use axum::http::header::{COOKIE, HOST, ORIGIN, SET_COOKIE};
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
+
+const X_FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host");
 
 use crate::auth::{AuthContext, COOKIE_NAME};
 use crate::error::{ApiError, ErrorResponse};
@@ -49,10 +51,31 @@ fn is_exempt(path: &str) -> bool {
     )
 }
 
+fn authority_matches(origin_authority: &str, scheme: &str, candidate_host: &str) -> bool {
+    let host = candidate_host.trim();
+    if host.is_empty() {
+        return false;
+    }
+    if origin_authority.eq_ignore_ascii_case(host) {
+        return true;
+    }
+    let default_port = if scheme == "https" { ":443" } else { ":80" };
+    let norm_origin = origin_authority
+        .strip_suffix(default_port)
+        .unwrap_or(origin_authority);
+    let norm_host = host.strip_suffix(default_port).unwrap_or(host);
+    norm_origin.eq_ignore_ascii_case(norm_host)
+}
+
 /// Reject cross-origin WebSocket upgrades or state-mutating browser requests
 /// (blocks sibling-subdomain CSWSH/CSRF such as an untrusted `*.example.dev` app
 /// targeting `stack.example.dev` with a `SameSite=Lax` cookie).
-fn origin_matches_host(headers: &HeaderMap) -> bool {
+///
+/// Requests arriving from our own loopback TLS front-door (`127.0.0.1` / `::1`)
+/// carry a stripped+rewritten `X-Forwarded-Host` while `Host` points at the
+/// local upstream socket (`127.0.0.1:8553`), so `X-Forwarded-Host` is accepted
+/// only on loopback connections.
+fn origin_matches_host(headers: &HeaderMap, trusted_loopback: bool) -> bool {
     let Some(raw_origin) = headers.get(ORIGIN).and_then(|v| v.to_str().ok()) else {
         return true;
     };
@@ -68,17 +91,17 @@ fn origin_matches_host(headers: &HeaderMap) -> bool {
     if origin_authority.is_empty() || origin_authority.contains('/') {
         return false;
     }
-    let Some(raw_host) = headers.get(HOST).and_then(|v| v.to_str().ok()) else {
-        return false;
-    };
-    let host = raw_host.trim();
-    if origin_authority.eq_ignore_ascii_case(host) {
+    if let Some(raw_host) = headers.get(HOST).and_then(|v| v.to_str().ok())
+        && authority_matches(origin_authority, scheme, raw_host)
+    {
         return true;
     }
-    let default_port = if scheme == "https" { ":443" } else { ":80" };
-    let norm_origin = origin_authority.strip_suffix(default_port).unwrap_or(origin_authority);
-    let norm_host = host.strip_suffix(default_port).unwrap_or(host);
-    norm_origin.eq_ignore_ascii_case(norm_host)
+    if trusted_loopback
+        && let Some(forwarded) = headers.get(&X_FORWARDED_HOST).and_then(|v| v.to_str().ok())
+    {
+        return authority_matches(origin_authority, scheme, forwarded);
+    }
+    false
 }
 
 /// The login gate. Non-`/api/` paths (the embedded SPA) pass through so the
@@ -102,7 +125,12 @@ pub async fn gate(State(state): State<AppState>, mut request: Request, next: Nex
             | axum::http::Method::PATCH
     );
 
-    if (is_upgrade || is_mutating) && !origin_matches_host(request.headers()) {
+    let trusted_loopback = request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .is_some_and(|info| info.0.ip().is_loopback());
+
+    if (is_upgrade || is_mutating) && !origin_matches_host(request.headers(), trusted_loopback) {
         return (
             StatusCode::FORBIDDEN,
             Json(ErrorResponse::new(
@@ -472,18 +500,28 @@ mod tests {
         let mut h = HeaderMap::new();
         h.insert(HOST, HeaderValue::from_static("stack.omaritani.dev"));
         h.insert(ORIGIN, HeaderValue::from_static("https://stack.omaritani.dev"));
-        assert!(origin_matches_host(&h));
+        assert!(origin_matches_host(&h, false));
 
         h.insert(ORIGIN, HeaderValue::from_static("https://seerr.omaritani.dev"));
-        assert!(!origin_matches_host(&h));
+        assert!(!origin_matches_host(&h, false));
 
         h.insert(ORIGIN, HeaderValue::from_static("null"));
-        assert!(!origin_matches_host(&h));
+        assert!(!origin_matches_host(&h, false));
 
         let mut local = HeaderMap::new();
         local.insert(HOST, HeaderValue::from_static("192.168.0.3:8553"));
         local.insert(ORIGIN, HeaderValue::from_static("http://192.168.0.3:8553"));
-        assert!(origin_matches_host(&local));
+        assert!(origin_matches_host(&local, false));
+
+        let mut proxied = HeaderMap::new();
+        proxied.insert(HOST, HeaderValue::from_static("127.0.0.1:8553"));
+        proxied.insert(
+            X_FORWARDED_HOST,
+            HeaderValue::from_static("stack.omaritani.dev"),
+        );
+        proxied.insert(ORIGIN, HeaderValue::from_static("https://stack.omaritani.dev"));
+        assert!(origin_matches_host(&proxied, true));
+        assert!(!origin_matches_host(&proxied, false));
     }
 
     #[tokio::test]

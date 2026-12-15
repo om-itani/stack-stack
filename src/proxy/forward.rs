@@ -183,7 +183,11 @@ pub fn rewrite_head(
     for (name, value) in &head.headers {
         let lower = name.to_ascii_lowercase();
         // Replaced below.
-        if lower == "host" || lower == "x-forwarded-for" || lower == "x-forwarded-proto" {
+        if lower == "host"
+            || lower == "x-forwarded-host"
+            || lower == "x-forwarded-for"
+            || lower == "x-forwarded-proto"
+        {
             continue;
         }
         if HOP_BY_HOP.contains(&lower.as_str()) {

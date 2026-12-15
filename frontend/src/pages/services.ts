@@ -128,16 +128,24 @@ export function createServicesPage(): PageHandle {
     const sortTh = (label: string, key: SortKey, extraClass = ""): HTMLElement => {
       const active = sortKey === key;
       const arrow = active ? (sortAsc ? "▲" : "▼") : "↕";
-      return el("th", { class: extraClass }, [
+      const th = el("th", {
+        class: `cursor-pointer select-none ${extraClass}`,
+        onclick: (e: Event) => {
+          if ((e.target as HTMLElement)?.closest("button")) return;
+          toggleSort(key);
+        },
+      }, [
         el("button", {
           type: "button",
-          class: `inline-flex items-center gap-1 font-semibold hover:text-neutral-200 ${active ? "text-neutral-100" : "text-neutral-500"}`,
+          class: `inline-flex w-full items-center gap-1 font-semibold hover:text-neutral-200 ${active ? "text-neutral-100" : "text-neutral-500"}`,
           onclick: () => toggleSort(key),
         }, [
           el("span", { text: label }),
           el("span", { class: "text-[9px] opacity-80", text: arrow }),
         ]),
       ]);
+      th.setAttribute("aria-sort", active ? (sortAsc ? "ascending" : "descending") : "none");
+      return th;
     };
 
     const tableWrap = el("div", { class: "min-w-0 overflow-x-auto" });

@@ -279,7 +279,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Release `:53` immediately when shutdown is requested rather than waiting
     // for long-lived browser WebSockets to drain.
     let stop_filter = dns_filter.clone();
-    axum::serve(listener, app)
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
         .with_graceful_shutdown(async move {
             shutdown_signal().await;
             stop_filter.stop();

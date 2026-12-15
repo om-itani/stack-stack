@@ -163,6 +163,7 @@ function renderLogin(): void {
     class: "w-full",
     placeholder: "admin",
   });
+  userInput.addEventListener("focus", () => userInput.select());
   const input = textInput("", (value) => (password = value), { type: "password", class: "w-full" });
   body.append(field("Username", userInput), field("Password", input));
 

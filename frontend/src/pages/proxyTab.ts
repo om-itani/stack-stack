@@ -137,6 +137,17 @@ export function createProxyTab(): ProxyTabHandle {
 
   async function toggleFrontDoor(): Promise<void> {
     if (!state || busy) return;
+    if (state.running && location.protocol === "https:") {
+      const ok = await confirmDialog({
+        title: "Stop HTTPS front door?",
+        message:
+          `Stopping the reverse-proxy front door while connected over HTTPS will disconnect "${location.hostname}". ` +
+          `Confirm you can still reach stack·stack directly on port 8553 (HTTP) before stopping it.`,
+        confirmLabel: "Stop front door",
+        danger: true,
+      });
+      if (!ok) return;
+    }
     busy = true;
     setStatus(state.running ? "stopping front door…" : "starting front door…");
     render();
@@ -152,7 +163,31 @@ export function createProxyTab(): ProxyTabHandle {
     }
   }
 
+  function isProtectedAdminRoute(route: ProxyRoute): boolean {
+    const host = route.hostname.trim().toLowerCase();
+    if (!host) return false;
+    const browserHost = location.hostname.trim().toLowerCase();
+    const adminHost = state?.admin_hostname?.trim().toLowerCase() ?? "";
+    return host === browserHost || (adminHost.length > 0 && host === adminHost);
+  }
+
+  async function confirmRouteDisruption(route: ProxyRoute, actionLabel: string): Promise<boolean> {
+    if (!isProtectedAdminRoute(route)) return true;
+    return confirmDialog({
+      title: `Disable primary route "${route.hostname}"?`,
+      message:
+        `Toggling "${route.hostname}" off will immediately cut off HTTPS access to this control panel over "${route.hostname}". ` +
+        `Confirm you can still reach stack·stack directly via your local IP (for example http://${location.hostname === route.hostname ? "192.168.0.3" : location.hostname}:8553) before continuing.`,
+      confirmLabel: actionLabel,
+      danger: true,
+    });
+  }
+
   async function submitRoute(route: ProxyRoute, isNew: boolean): Promise<void> {
+    if (!route.enabled && !isNew && !(await confirmRouteDisruption(route, "Yes, disable route"))) {
+      render();
+      return;
+    }
     busy = true;
     setStatus("saving route…");
     render();
@@ -174,6 +209,9 @@ export function createProxyTab(): ProxyTabHandle {
   }
 
   async function removeRoute(route: ProxyRoute): Promise<void> {
+    if (!(await confirmRouteDisruption(route, "Remove primary route"))) {
+      return;
+    }
     const confirmed = await confirmDialog({
       title: "Delete proxy route",
       message: `Stop routing "${route.hostname}" through the reverse proxy? Its TLS certificate will no longer be served here.`,
@@ -358,7 +396,9 @@ export function createProxyTab(): ProxyTabHandle {
         name: route.hostname || route.id,
         sub: `${upstream}${route.comment ? ` · ${route.comment}` : ""}`,
         tags: [
-          toggleBadge(route.enabled, () => submitRoute({ ...route, enabled: !route.enabled }, false), route.hostname || route.id),
+          toggleBadge(route.enabled, async () => {
+            await submitRoute({ ...route, enabled: !route.enabled }, false);
+          }, route.hostname || route.id),
           badge(certLabel, certTone),
         ],
         actions: [

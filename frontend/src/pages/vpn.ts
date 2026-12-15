@@ -292,14 +292,19 @@ export function createVpnPage(): PageHandle {
     busy = true;
     status = "working…";
     renderChrome();
+    let hadError = false;
     try {
       return await work();
     } catch (err) {
+      hadError = true;
       status = errorText(err);
       return null;
     } finally {
       busy = false;
-      renderChrome();
+      if (!hadError && status === "working…") {
+        status = "";
+      }
+      render();
     }
   }
 
@@ -884,10 +889,8 @@ export function createVpnPage(): PageHandle {
         actions: nb.running
           ? [
               btn("Disconnect", async () => {
-                await withBusy(async () => {
-                  await remoteAccessApi.netbirdDown();
-                  await load();
-                });
+                await withBusy(() => remoteAccessApi.netbirdDown());
+                await load();
               }, "danger", true),
             ]
           : [btn("Connect", () => openNetBirdConnectModal(), "primary", true)],
@@ -931,10 +934,10 @@ export function createVpnPage(): PageHandle {
         sub: cfg.enabled
           ? `${cfg.routed.length} workload(s) routed · ${cfg.countries.join(", ") || "any server"}`
           : "containers connect directly to the internet",
-        tags: [toggleBadge(cfg.enabled, () => withBusy(async () => {
+        tags: [toggleBadge(cfg.enabled, async () => {
           await vpnOutboundApi.save({ ...cfg, enabled: !cfg.enabled });
-          await load();
-        }), "Outbound VPN")],
+          await loadOutbound();
+        }, "Outbound VPN")],
         actions: [btn("configure", () => openOutboundWizard(), "ghost", true)],
       }),
     );
