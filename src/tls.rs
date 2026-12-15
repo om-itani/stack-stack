@@ -984,6 +984,12 @@ where
     }
 
     let (mut parts, ()) = req.into_parts();
+    if !parts.headers.contains_key(axum::http::header::HOST)
+        && let Some(authority) = parts.uri.authority()
+        && let Ok(val) = axum::http::HeaderValue::from_str(authority.as_str())
+    {
+        parts.headers.insert(axum::http::header::HOST, val);
+    }
     parts.headers.insert(
         axum::http::header::HeaderName::from_static("x-forwarded-proto"),
         axum::http::header::HeaderValue::from_static("https"),
@@ -1200,6 +1206,12 @@ where
         let alt_value = alt_value.clone();
         async move {
             let (mut parts, body) = request.into_parts();
+            if !parts.headers.contains_key(axum::http::header::HOST)
+                && let Some(authority) = parts.uri.authority()
+                && let Ok(val) = axum::http::HeaderValue::from_str(authority.as_str())
+            {
+                parts.headers.insert(axum::http::header::HOST, val);
+            }
             parts.headers.insert(
                 axum::http::header::HeaderName::from_static("x-forwarded-proto"),
                 axum::http::header::HeaderValue::from_static("https"),

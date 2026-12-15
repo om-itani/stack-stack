@@ -81,7 +81,11 @@ fn authority_matches(origin_authority: &str, scheme: &str, candidate_host: &str)
 /// carry a stripped+rewritten `X-Forwarded-Host` while `Host` points at the
 /// local upstream socket (`127.0.0.1:8553`), so `X-Forwarded-Host` is accepted
 /// only on loopback connections.
-fn origin_matches_host(headers: &HeaderMap, trusted_loopback: bool) -> bool {
+fn origin_matches_request(
+    headers: &HeaderMap,
+    uri_authority: Option<&str>,
+    trusted_loopback: bool,
+) -> bool {
     let Some(raw_origin) = headers.get(ORIGIN).and_then(|v| v.to_str().ok()) else {
         return true;
     };
@@ -102,12 +106,22 @@ fn origin_matches_host(headers: &HeaderMap, trusted_loopback: bool) -> bool {
     {
         return true;
     }
+    if let Some(authority) = uri_authority
+        && authority_matches(origin_authority, scheme, authority)
+    {
+        return true;
+    }
     if trusted_loopback
         && let Some(forwarded) = headers.get(&X_FORWARDED_HOST).and_then(|v| v.to_str().ok())
     {
         return authority_matches(origin_authority, scheme, forwarded);
     }
     false
+}
+
+#[cfg(test)]
+fn origin_matches_host(headers: &HeaderMap, trusted_loopback: bool) -> bool {
+    origin_matches_request(headers, None, trusted_loopback)
 }
 
 /// The login gate. Non-`/api/` paths (the embedded SPA) pass through so the
@@ -136,7 +150,13 @@ pub async fn gate(State(state): State<AppState>, mut request: Request, next: Nex
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
         .is_some_and(|info| info.0.ip().is_loopback());
 
-    if (is_upgrade || is_mutating) && !origin_matches_host(request.headers(), trusted_loopback) {
+    let uri_authority = request
+        .uri()
+        .authority()
+        .map(|a| a.as_str().to_string());
+    if (is_upgrade || is_mutating)
+        && !origin_matches_request(request.headers(), uri_authority.as_deref(), trusted_loopback)
+    {
         return (
             StatusCode::FORBIDDEN,
             Json(ErrorResponse::new(
@@ -758,17 +778,22 @@ pub async fn change_password(
 // Cookie helpers
 // ---------------------------------------------------------------------------
 
-/// Read one cookie value out of the `Cookie` header.
+/// Read one cookie value across all `Cookie` headers (HTTP/2 and HTTP/3 may
+/// emit multiple `cookie:` header fields per RFC 9113 / RFC 9114).
 fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
-    let raw = headers.get(COOKIE)?.to_str().ok()?;
-    for pair in raw.split(';') {
-        let pair = pair.trim();
-        if let Some((key, value)) = pair.split_once('=')
-            && key.trim() == name
-        {
-            let value = value.trim();
-            if !value.is_empty() {
-                return Some(value.to_string());
+    for header_val in headers.get_all(COOKIE) {
+        let Ok(raw) = header_val.to_str() else {
+            continue;
+        };
+        for pair in raw.split(';') {
+            let pair = pair.trim();
+            if let Some((key, value)) = pair.split_once('=')
+                && key.trim() == name
+            {
+                let value = value.trim();
+                if !value.is_empty() {
+                    return Some(value.to_string());
+                }
             }
         }
     }
@@ -913,6 +938,37 @@ mod tests {
         proxied.insert(ORIGIN, HeaderValue::from_static("https://stack.omaritani.dev"));
         assert!(origin_matches_host(&proxied, true));
         assert!(!origin_matches_host(&proxied, false));
+    }
+
+    #[test]
+    fn cookie_parsing_checks_all_http2_cookie_headers() {
+        let mut headers = HeaderMap::new();
+        headers.append(COOKIE, HeaderValue::from_static("cf_clearance=xyz"));
+        headers.append(
+            COOKIE,
+            HeaderValue::from_static("stack_stack_session=tok-h2-999"),
+        );
+        assert_eq!(
+            cookie_value(&headers, COOKIE_NAME).as_deref(),
+            Some("tok-h2-999")
+        );
+        assert_eq!(
+            cookie_value(&headers, "cf_clearance").as_deref(),
+            Some("xyz")
+        );
+
+        let mut h2_headers = HeaderMap::new();
+        h2_headers.insert(ORIGIN, HeaderValue::from_static("https://stack.omaritani.dev"));
+        assert!(origin_matches_request(
+            &h2_headers,
+            Some("stack.omaritani.dev"),
+            false
+        ));
+        assert!(!origin_matches_request(
+            &h2_headers,
+            Some("other.omaritani.dev"),
+            false
+        ));
     }
 
     #[tokio::test]
