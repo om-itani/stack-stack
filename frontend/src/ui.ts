@@ -185,6 +185,7 @@ export interface Wizard {
 export interface WizardOptions {
   width?: string;
   finishLabel?: string;
+  initialStep?: number;
 }
 
 /**
@@ -210,11 +211,12 @@ export function wizard(
   const modal = openModal(title, width);
   modal.body.className = "flex flex-col gap-4";
 
-  let active = 0;
+  const startStep = Math.max(0, Math.min(steps.length - 1, opts.initialStep ?? 0));
+  let active = startStep;
   // Furthest step the user has legitimately reached. A step becomes clickable
   // once visited, in either direction — otherwise going back to 1 strands you
   // there, because only steps *behind* the cursor were ever wired up.
-  let reached = 0;
+  let reached = startStep;
 
   const stepper = document.createElement("div");
   stepper.className = "wz-steps";

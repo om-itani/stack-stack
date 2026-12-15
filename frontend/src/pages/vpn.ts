@@ -1038,7 +1038,7 @@ export function createVpnPage(): PageHandle {
       });
     });
     routed.body.append(
-      sectionList(rows, "route a container", () => openOutboundWizard(), "No workload is routed through the VPN."),
+      sectionList(rows, "route a container", () => openOutboundWizard(2), "No workload is routed through the VPN."),
     );
     wrap.append(routed.root);
 
@@ -1079,7 +1079,7 @@ export function createVpnPage(): PageHandle {
   }
 
   /** The configure flow: provider, credentials, then which containers route. */
-  function openOutboundWizard(): void {
+  function openOutboundWizard(initialStep = 0): void {
     if (!outbound) {
       return;
     }
@@ -1272,6 +1272,7 @@ export function createVpnPage(): PageHandle {
         await loadOutbound();
         showToast({ tone: "ok", title: "Saved", message: "Outbound VPN configuration updated" });
       },
+      { initialStep, finishLabel: initialStep > 0 ? "Save changes" : undefined },
     );
   }
 
