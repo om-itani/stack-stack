@@ -1821,15 +1821,55 @@ export function createVirtualizationPage(): PageHandle {
     );
     layout.append(hw.root);
 
+    const usb = collapsible("Host USB devices", true);
+    usb.meta.textContent = "scanning…";
+    usb.body.append(emptyNote("Scanning host USB bus via lsusb…"));
+    void virtApi
+      .hostUsb()
+      .then((devs) => {
+        usb.meta.textContent = `${devs.length} device${devs.length === 1 ? "" : "s"}`;
+        usb.body.replaceChildren();
+        if (devs.length === 0) {
+          usb.body.append(
+            emptyNote("No external USB devices detected (lsusb returned only root hubs)."),
+          );
+          return;
+        }
+        for (const d of devs) {
+          usb.body.append(
+            rowLine({
+              name: d.description,
+              sub: `Bus ${d.bus} Dev ${d.device} · ${d.vendor_id}:${d.product_id}`,
+              tags:
+                d.attached_to.length > 0
+                  ? [badge(`attached: ${d.attached_to.join(", ")}`, "info")]
+                  : [badge("available", "ok")],
+            }),
+          );
+        }
+      })
+      .catch((err) => {
+        usb.meta.textContent = "unavailable";
+        usb.body.replaceChildren(emptyNote(`USB probe failed: ${errorText(err)}`));
+      });
+    layout.append(usb.root);
+
     return layout;
   }
 
   function row(label: string, value: string, ok?: boolean): HTMLElement {
+    if (ok !== undefined && value.length > 24) {
+      return rowLine({
+        name: label,
+        sub: value,
+        tags: [badge(ok ? "installed" : "missing", ok ? "ok" : "muted")],
+      });
+    }
     return rowLine({
       name: label,
       tags: [
         ok === undefined
-          ? el("span", { class: "tabular text-[11px] text-neutral-300", text: value })
+          ? el("span", { class: "tabular break-all text-right text-[11px] text-neutral-300", text: value })
           : badge(value, ok ? "ok" : "muted"),
       ],
     });

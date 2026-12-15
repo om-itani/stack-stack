@@ -364,7 +364,7 @@ export function createUsersPage(): PageHandle {
         ]),
         el("div", {
           class: "font-mono text-[11px] text-neutral-400",
-          text: `Example: curl -H "Authorization: Bearer ${tok.token}" https://${location.host}/api/metrics/snapshot`,
+          text: `Example: curl -H "Authorization: Bearer ${tok.token}" https://${location.host}/api/system/snapshot`,
         }),
       );
       panelWrap.append(revealBox);
