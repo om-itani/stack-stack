@@ -222,7 +222,10 @@ export function createVirtualizationPage(): PageHandle {
     let customName = entry.name;
     let cores = entry.cpu || 2;
     let memoryMb = entry.ram_mb || 1024;
-    let bridge = bridgeOptions()[0]?.[0] ?? "br0";
+    let bridge = bridgeOptions().find(([b]) => b === "br0")?.[0]
+      ?? bridgeOptions().find(([b]) => b === "lxcbr0")?.[0]
+      ?? bridgeOptions()[0]?.[0]
+      ?? "br0";
     let password = "";
 
     const feedback = el("div", { class: "tabular text-[11px] text-neutral-400 min-h-4" });

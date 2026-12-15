@@ -1830,7 +1830,14 @@ pub async fn community_scripts_deploy(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-        .or_else(|| caps.bridges.first().cloned())
+        .or_else(|| {
+            caps.bridges
+                .iter()
+                .find(|b| b.as_str() == "br0")
+                .or_else(|| caps.bridges.iter().find(|b| b.as_str() == "lxcbr0"))
+                .or_else(|| caps.bridges.first())
+                .cloned()
+        })
         .unwrap_or_else(|| "br0".to_string());
 
     let ct = CtConfig {
