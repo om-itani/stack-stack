@@ -6,6 +6,7 @@
 //! up on the next frame.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -29,18 +30,31 @@ pub fn spawn_sampler(state: AppState, cfg: Config) {
     let telemetry = state.telemetry.clone();
     let latest = state.latest.clone();
     let history = state.history;
+    let ws_clients = Arc::clone(&state.ws_clients);
+    let wake = Arc::clone(&state.telemetry_wake);
 
     tokio::spawn(async move {
         let mut sampler = Sampler::new();
-        // When the last minute-resolution history point was recorded; 0 means the
-        // very first sample seeds the buffer immediately.
         let mut last_history_ms: u64 = 0;
-        let mut ticker =
-            tokio::time::interval(Duration::from_millis(cfg.sample_interval_ms.max(100)));
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let active_interval = Duration::from_millis(cfg.sample_interval_ms.max(100));
+        // When zero browser UI sockets are connected, sample every 15 s instead of 1 s
+        // so threshold alerts and 1-minute history stay accurate with ~93% fewer idle wakeups.
+        let idle_interval = Duration::from_secs(15);
+        let mut first = true;
 
         loop {
-            ticker.tick().await;
+            if !first {
+                let wait = if ws_clients.load(Ordering::Relaxed) > 0 {
+                    active_interval
+                } else {
+                    idle_interval
+                };
+                tokio::select! {
+                    _ = tokio::time::sleep(wait) => {}
+                    _ = wake.notified() => {}
+                }
+            }
+            first = false;
 
             // `/proc` reads are cheap and smartctl is cached, but the whole
             // collection is still a blocking fork+parse: keep it off the
@@ -103,13 +117,30 @@ pub fn spawn_sampler(state: AppState, cfg: Config) {
     });
 }
 
+struct WsClientGuard(Arc<std::sync::atomic::AtomicUsize>);
+impl Drop for WsClientGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 pub async fn telemetry_ws(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
     tracing::debug!("telemetry_ws upgrade request received");
     let stream = state.telemetry.subscribe();
     let jobs_stream = state.jobs.subscribe();
     let notify_stream = state.notify.subscribe();
     let initial = state.latest_snapshot();
-    ws.on_upgrade(move |socket| handler(socket, stream, jobs_stream, notify_stream, initial))
+    let ws_clients = Arc::clone(&state.ws_clients);
+    let wake = Arc::clone(&state.telemetry_wake);
+    ws.on_upgrade(move |socket| {
+        ws_clients.fetch_add(1, Ordering::Relaxed);
+        wake.notify_one();
+        let guard = WsClientGuard(ws_clients);
+        async move {
+            let _guard = guard;
+            handler(socket, stream, jobs_stream, notify_stream, initial).await;
+        }
+    })
 }
 
 async fn handler(

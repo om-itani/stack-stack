@@ -17,10 +17,15 @@ futures-util = "0.3.34"
 # external terminator binary) is explicitly out of scope. ring is the single
 # crypto backend; nothing else in the crate is allowed to reach for the network
 # or a crypto crate. Everything is confined to `src/tls.rs`.
-hyper = { version = "1.12.0", default-features = false, features = ["http1", "server"] }
-# `TokioIo` adapts a tokio stream to hyper's runtime traits; needed to serve the
-# admin app over a TLS stream.
-hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
+hyper = { version = "1.12.0", default-features = false, features = ["http1", "http2", "server"] }
+# `TokioIo` and `auto::Builder` adapt tokio streams for HTTP/1.1 + HTTP/2 ALPN.
+hyper-util = { version = "0.1.21", default-features = false, features = ["http1", "http2", "server-auto", "tokio"] }
+# HTTP/3 (QUIC) reuses `rustls` + `ring` without adding a second crypto stack.
+bytes = "1"
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+h3 = "0.0.9"
+h3-quinn = "0.0.12"
+mimalloc = { version = "0.1", default-features = false }
 libc = "0.2.191"
 mime_guess = "2.0.5"
 ring = "0.17.14"
@@ -34,11 +39,10 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring
 tower = { version = "0.5.3", features = ["util"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
-tower-http = { version = "0.7.1", features = ["compression-gzip"] }
 
 [profile.release]
 opt-level = 3
-lto = "thin"
-codegen-units = 16
-panic = "unwind"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
 strip = true

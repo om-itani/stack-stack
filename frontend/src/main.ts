@@ -36,6 +36,7 @@ interface PageDef {
   color: string;
   badgeBg: string;
   badgeBorder: string;
+  preload?: () => Promise<unknown>;
   create: () => PageHandle | Promise<PageHandle>;
 }
 
@@ -465,26 +466,27 @@ function startShell(): void {
   // and by hue at the same time.
   const pages: PageDef[] = [
     { id: "system", label: "System", group: "Overview", icon: ICONS.system, color: "text-sky-400", badgeBg: "", badgeBorder: "", create: () => createSystemPage(tl) },
-    { id: "containers", label: "Containers", group: "Compute", icon: ICONS.containers, color: "text-blue-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/containers").then((m) => m.createContainersPage()) },
-    { id: "virtualization", label: "Virtualization", group: "Compute", icon: ICONS.virtualization, color: "text-violet-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/virtualization").then((m) => m.createVirtualizationPage()) },
-    { id: "files", label: "Files", group: "Storage", icon: ICONS.files, color: "text-yellow-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/files").then((m) => m.createFilesPage()) },
-    { id: "storage", label: "Storage", group: "Storage", icon: ICONS.storage, color: "text-teal-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/storage").then((m) => m.createStoragePage()) },
-    { id: "shares", label: "Shares", group: "Storage", icon: ICONS.shares, color: "text-indigo-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/shares").then((m) => m.createSharesPage()) },
-    { id: "backups", label: "Backups", group: "Storage", icon: ICONS.backups, color: "text-emerald-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/backups").then((m) => m.createBackupsPage()) },
-    { id: "network", label: "Network", group: "Network", icon: ICONS.network, color: "text-cyan-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/network").then((m) => m.createNetworkPage()) },
-    { id: "vpn", label: "VPN", group: "Network", icon: ICONS.vpn, color: "text-rose-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/vpn").then((m) => m.createVpnPage()) },
-    { id: "services", label: "Services", group: "System", icon: ICONS.services, color: "text-amber-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/services").then((m) => m.createServicesPage()) },
-    { id: "logs", label: "Logs", group: "System", icon: ICONS.logs, color: "text-slate-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/logs").then((m) => m.createLogsPage()) },
-    { id: "terminal", label: "Terminal", group: "System", icon: ICONS.terminal, color: "text-emerald-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/terminal").then((m) => m.createTerminalPage(() => hostEl.textContent ?? "")) },
-    { id: "tasks", label: "Tasks", group: "System", icon: ICONS.tasks, color: "text-violet-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/tasks").then((m) => m.createTasksPage()) },
-    { id: "users", label: "Users & RBAC", group: "System", icon: ICONS.users, color: "text-purple-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/users").then((m) => m.createUsersPage()) },
-    { id: "alerts", label: "Alerts", group: "System", icon: ICONS.alerts, color: "text-amber-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/alerts").then((m) => m.createAlertsPage()) },
-    { id: "developer", label: "Developer", group: "System", icon: ICONS.developer, color: "text-pink-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/developer").then((m) => m.createDeveloperPage()) },
-    { id: "settings", label: "Settings", group: "System", icon: ICONS.settings, color: "text-zinc-400", badgeBg: "", badgeBorder: "", create: () => import("./pages/settings").then((m) => m.createSettingsPage()) },
+    { id: "containers", label: "Containers", group: "Compute", icon: ICONS.containers, color: "text-blue-400", badgeBg: "", badgeBorder: "", preload: () => import("./pages/containers"), create: () => import("./pages/containers").then((m) => m.createContainersPage()) },
+    { id: "virtualization", label: "Virtualization", group: "Compute", icon: ICONS.virtualization, color: "text-violet-400", badgeBg: "", badgeBorder: "", preload: () => import("./pages/virtualization"), create: () => import("./pages/virtualization").then((m) => m.createVirtualizationPage()) },
+    { id: "files", label: "Files", group: "Storage", icon: ICONS.files, color: "text-yellow-400", badgeBg: "", badgeBorder: "", preload: () => import("./pages/files"), create: () => import("./pages/files").then((m) => m.createFilesPage()) },
+    { id: "storage", label: "Storage", group: "Storage", icon: ICONS.storage, color: "text-teal-400", badgeBg: "", badgeBorder: "", preload: () => import("./pages/storage"), create: () => import("./pages/storage").then((m) => m.createStoragePage()) },
+    { id: "shares", label: "Shares", group: "Storage", icon: ICONS.shares, color: "text-indigo-400", badgeBg: "", badgeBorder: "", preload: () => import("./pages/shares"), create: () => import("./pages/shares").then((m) => m.createSharesPage()) },
+    { id: "backups", label: "Backups", group: "Storage", icon: ICONS.backups, color: "text-emerald-400", badgeBg: "", badgeBorder: "", preload: () => import("./pages/backups"), create: () => import("./pages/backups").then((m) => m.createBackupsPage()) },
+    { id: "network", label: "Network", group: "Network", icon: ICONS.network, color: "text-cyan-400", badgeBg: "", badgeBorder: "", preload: () => import("./pages/network"), create: () => import("./pages/network").then((m) => m.createNetworkPage()) },
+    { id: "vpn", label: "VPN", group: "Network", icon: ICONS.vpn, color: "text-rose-400", badgeBg: "", badgeBorder: "", preload: () => import("./pages/vpn"), create: () => import("./pages/vpn").then((m) => m.createVpnPage()) },
+    { id: "services", label: "Services", group: "System", icon: ICONS.services, color: "text-amber-400", badgeBg: "", badgeBorder: "", preload: () => import("./pages/services"), create: () => import("./pages/services").then((m) => m.createServicesPage()) },
+    { id: "logs", label: "Logs", group: "System", icon: ICONS.logs, color: "text-slate-400", badgeBg: "", badgeBorder: "", preload: () => import("./pages/logs"), create: () => import("./pages/logs").then((m) => m.createLogsPage()) },
+    { id: "terminal", label: "Terminal", group: "System", icon: ICONS.terminal, color: "text-emerald-400", badgeBg: "", badgeBorder: "", preload: () => import("./pages/terminal"), create: () => import("./pages/terminal").then((m) => m.createTerminalPage(() => hostEl.textContent ?? "")) },
+    { id: "tasks", label: "Tasks", group: "System", icon: ICONS.tasks, color: "text-violet-400", badgeBg: "", badgeBorder: "", preload: () => import("./pages/tasks"), create: () => import("./pages/tasks").then((m) => m.createTasksPage()) },
+    { id: "users", label: "Users & RBAC", group: "System", icon: ICONS.users, color: "text-purple-400", badgeBg: "", badgeBorder: "", preload: () => import("./pages/users"), create: () => import("./pages/users").then((m) => m.createUsersPage()) },
+    { id: "alerts", label: "Alerts", group: "System", icon: ICONS.alerts, color: "text-amber-400", badgeBg: "", badgeBorder: "", preload: () => import("./pages/alerts"), create: () => import("./pages/alerts").then((m) => m.createAlertsPage()) },
+    { id: "developer", label: "Developer", group: "System", icon: ICONS.developer, color: "text-pink-400", badgeBg: "", badgeBorder: "", preload: () => import("./pages/developer"), create: () => import("./pages/developer").then((m) => m.createDeveloperPage()) },
+    { id: "settings", label: "Settings", group: "System", icon: ICONS.settings, color: "text-zinc-400", badgeBg: "", badgeBorder: "", preload: () => import("./pages/settings"), create: () => import("./pages/settings").then((m) => m.createSettingsPage()) },
   ];
 
   const built = new Map<string, PageHandle>();
   const pending = new Map<string, Promise<PageHandle>>();
+  const prefetched = new Set<string>();
   const navButtons = new Map<string, HTMLButtonElement>();
   let activeId = "";
   let showToken = 0;
@@ -519,6 +521,15 @@ function startShell(): void {
       const label = el("span", { class: "truncate", text: def.label });
       label.setAttribute("data-nav-label", "");
       navButton.append(iconWrap, label);
+      const warmChunk = (): void => {
+        if (!def.preload || prefetched.has(def.id)) return;
+        prefetched.add(def.id);
+        void def.preload().catch(() => {
+          prefetched.delete(def.id);
+        });
+      };
+      navButton.addEventListener("pointerenter", warmChunk, { passive: true });
+      navButton.addEventListener("focus", warmChunk, { passive: true });
       navButton.addEventListener("click", () => show(def.id));
       section.append(navButton);
       navButtons.set(def.id, navButton);

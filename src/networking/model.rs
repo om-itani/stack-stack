@@ -395,6 +395,21 @@ impl Default for DnsConfig {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DscpRule {
+    pub name: String,
+    #[serde(default = "default_dscp_proto")]
+    pub protocol: String,
+    /// Single port ("3478") or range ("27015-27030"); empty = whole protocol.
+    #[serde(default)]
+    pub port: String,
+    /// Target CAKE tin: "voice", "video", "besteffort", or "bulk".
+    #[serde(default = "default_dscp_class")]
+    pub class: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SqmConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -416,6 +431,33 @@ pub struct SqmConfig {
     /// Intermediate queueing device used to shape ingress.
     #[serde(default = "default_ifb")]
     pub ifb: String,
+    /// Thin/drop duplicate TCP ACKs on constrained uploads (asymmetric links).
+    #[serde(default)]
+    pub ack_filter: bool,
+    /// Enable NAT lookup so CAKE tracks per-internal-host fairness.
+    #[serde(default = "default_true")]
+    pub nat: bool,
+    /// Strip incoming ISP DSCP tags before CAKE tinning.
+    #[serde(default)]
+    pub wash: bool,
+    /// Split GSO super-packets so CAKE schedules packet-sized intervals.
+    #[serde(default = "default_true")]
+    pub split_gso: bool,
+    /// Automatically estimate ingress capacity (useful on variable cellular/cable links).
+    #[serde(default)]
+    pub autorate_ingress: bool,
+    /// CAKE RTT latency target: `auto`, `lan`, `metro`, `regional`, or `internet`.
+    #[serde(default = "default_rtt_preset")]
+    pub rtt_preset: String,
+    /// Framing preset helper tag (`custom`, `ftth`, `pppoe`, `docsis`, `vdsl2`).
+    #[serde(default = "default_link_preset")]
+    pub link_preset: String,
+    /// Mark gaming/VoIP UDP & bulk transfers with DSCP via nftables `qos_dscp`.
+    #[serde(default)]
+    pub dscp_mark: bool,
+    /// Custom DSCP classification rules.
+    #[serde(default)]
+    pub dscp_rules: Vec<DscpRule>,
 }
 
 impl Default for SqmConfig {
@@ -429,6 +471,15 @@ impl Default for SqmConfig {
             overhead: 0,
             diffserv4: true,
             ifb: default_ifb(),
+            ack_filter: false,
+            nat: true,
+            wash: false,
+            split_gso: true,
+            autorate_ingress: false,
+            rtt_preset: default_rtt_preset(),
+            link_preset: default_link_preset(),
+            dscp_mark: false,
+            dscp_rules: Vec::new(),
         }
     }
 }
@@ -630,6 +681,10 @@ pub struct DevicePolicy {
     pub custom_allowed_domains: Vec<String>,
     #[serde(default)]
     pub curfew: CurfewWindow,
+    #[serde(default)]
+    pub download_kbps: Option<u32>,
+    #[serde(default)]
+    pub upload_kbps: Option<u32>,
 }
 
 impl DevicePolicy {
@@ -644,6 +699,8 @@ impl DevicePolicy {
             && self.custom_blocked_domains.is_empty()
             && self.custom_allowed_domains.is_empty()
             && !self.curfew.enabled
+            && self.download_kbps.is_none()
+            && self.upload_kbps.is_none()
             && self.label.trim().is_empty()
     }
 }
@@ -1472,6 +1529,39 @@ impl NetworkConfig {
         if let Err(err) = validate_ifname(&sqm.ifb) {
             problems.push(Problem::new("sqm.ifb", err));
         }
+        if !matches!(
+            sqm.rtt_preset.as_str(),
+            "" | "auto" | "lan" | "metro" | "regional" | "internet"
+        ) {
+            problems.push(Problem::new(
+                "sqm.rtt_preset",
+                "rtt_preset must be auto, lan, metro, regional, or internet",
+            ));
+        }
+        for (idx, rule) in sqm.dscp_rules.iter().enumerate() {
+            let field = format!("sqm.dscp_rules[{idx}]");
+            if !matches!(rule.protocol.as_str(), "udp" | "tcp") {
+                problems.push(Problem::new(
+                    format!("{field}.protocol"),
+                    "DSCP rule protocol must be tcp or udp",
+                ));
+            }
+            if !matches!(
+                rule.class.as_str(),
+                "voice" | "video" | "besteffort" | "bulk"
+            ) {
+                problems.push(Problem::new(
+                    format!("{field}.class"),
+                    "DSCP class must be voice, video, besteffort, or bulk",
+                ));
+            }
+            if !rule.port.trim().is_empty() && !is_valid_port_spec(&rule.port) {
+                problems.push(Problem::new(
+                    format!("{field}.port"),
+                    "port must be 1-65535 or start-end range",
+                ));
+            }
+        }
     }
 
     fn validate_tunnel(&self, problems: &mut Vec<Problem>) {
@@ -1605,6 +1695,18 @@ impl NetworkConfig {
                         format!("{domain:?} is not a valid domain"),
                     ));
                 }
+            }
+            if policy.download_kbps == Some(0) {
+                problems.push(Problem::new(
+                    format!("{field}.download_kbps"),
+                    "download cap must be greater than zero",
+                ));
+            }
+            if policy.upload_kbps == Some(0) {
+                problems.push(Problem::new(
+                    format!("{field}.upload_kbps"),
+                    "upload cap must be greater than zero",
+                ));
             }
         }
     }
@@ -1885,6 +1987,37 @@ fn default_link_layer() -> String {
 
 fn default_ifb() -> String {
     "ifb0".to_string()
+}
+
+fn default_rtt_preset() -> String {
+    "internet".to_string()
+}
+
+fn default_link_preset() -> String {
+    "custom".to_string()
+}
+
+fn default_dscp_proto() -> String {
+    "udp".to_string()
+}
+
+fn default_dscp_class() -> String {
+    "voice".to_string()
+}
+
+fn is_valid_port_spec(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if let Some((a, b)) = trimmed.split_once('-') {
+        let Ok(start) = a.parse::<u16>() else {
+            return false;
+        };
+        let Ok(end) = b.parse::<u16>() else {
+            return false;
+        };
+        start >= 1 && start <= end
+    } else {
+        trimmed.parse::<u16>().is_ok_and(|p| p >= 1)
+    }
 }
 
 fn default_credentials_file() -> String {

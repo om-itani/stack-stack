@@ -1,11 +1,10 @@
 //! Shared application state handed to every Axum handler.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::sync::atomic::AtomicUsize;
+use std::time::{Duration, Instant};
 
-use std::time::Duration;
-
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{Notify, broadcast, watch};
 
 use crate::alerts::AlertContext;
 use crate::auth::AuthContext;
@@ -53,6 +52,10 @@ pub struct AppState {
     pub latest: watch::Sender<Option<Arc<Snapshot>>>,
     /// Rolling once-a-minute telemetry history for the 1h/6h/24h graphs.
     pub history: History,
+    /// Number of active browser telemetry WebSocket subscribers.
+    pub ws_clients: Arc<AtomicUsize>,
+    /// Wakes the idle-adaptive telemetry sampler immediately when a browser attaches.
+    pub telemetry_wake: Arc<Notify>,
     /// Runtime configuration, shared with the container/app-store handlers.
     pub config: Config,
     /// Lazily-connected Docker daemon client.
@@ -228,6 +231,8 @@ impl AppState {
             telemetry,
             latest,
             history,
+            ws_clients: Arc::new(AtomicUsize::new(0)),
+            telemetry_wake: Arc::new(Notify::new()),
             config,
             docker,
             hub,

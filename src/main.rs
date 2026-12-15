@@ -32,6 +32,9 @@ mod webauthn;
 use config::Config;
 use state::AppState;
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     init_tracing();
 
@@ -108,6 +111,15 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     {
         if let Err(err) = std::fs::write("/proc/sys/net/netfilter/nf_conntrack_acct", b"1") {
             tracing::debug!(%err, "could not enable net.netfilter.nf_conntrack_acct");
+        }
+        // Raise UDP socket buffer limits to 7.5 MiB for HTTP/3 (QUIC), WireGuard, and DNS bursts.
+        for path in [
+            "/proc/sys/net/core/rmem_max",
+            "/proc/sys/net/core/wmem_max",
+        ] {
+            if let Err(err) = std::fs::write(path, b"7500000") {
+                tracing::debug!(path, %err, "could not raise UDP socket buffer max");
+            }
         }
         system::power::spawn_power_scheduler(
             app_state.network.config_path.clone(),

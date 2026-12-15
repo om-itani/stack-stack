@@ -16,6 +16,7 @@ use crate::networking::conntrack::ClientTrafficStat;
 use crate::networking::dns_filter::{self, ClientRules};
 use crate::networking::ipmath::{Ipv4Net, MacAddr};
 use crate::networking::model::{DevicePolicy, NetworkConfig};
+use crate::networking::nftables::DeviceCap;
 use crate::networking::runner::Runner;
 
 const LEASE_FILES: [&str; 2] = [
@@ -566,6 +567,94 @@ pub fn build_dns_client_rules(
     dns_filter::build_client_rule_map(&pairs)
 }
 
+/// Safe list of per-device bandwidth caps (`DeviceCap`) excluding router/loopback IPs.
+pub fn device_bandwidth_caps(
+    config: &NetworkConfig,
+    discovered: &[ConnectedClient],
+) -> Vec<DeviceCap> {
+    let router_ips = router_ipv4_addrs(config);
+    let mut caps_by_ip: BTreeMap<Ipv4Addr, DeviceCap> = BTreeMap::new();
+    for policy in &config.device_policies {
+        let down = policy.download_kbps.filter(|v| *v > 0);
+        let up = policy.upload_kbps.filter(|v| *v > 0);
+        if down.is_none() && up.is_none() {
+            continue;
+        }
+        let Ok(mac) = MacAddr::parse(&policy.mac) else {
+            continue;
+        };
+        for ip in resolve_policy_ips(config, discovered, &mac.to_string(), &router_ips) {
+            caps_by_ip.insert(
+                ip,
+                DeviceCap {
+                    ip,
+                    download_kbps: down,
+                    upload_kbps: up,
+                },
+            );
+        }
+    }
+    caps_by_ip.into_values().collect()
+}
+
+/// Sync `nftables` `chain device_caps` in `table inet stackstack` without reloading the firewall.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub fn sync_device_caps(caps: &[DeviceCap], runner: &dyn Runner) -> Result<(), String> {
+    let table_check = runner.call("nft", &["list", "table", "inet", "stackstack"])?;
+    if !table_check.success() {
+        return Ok(());
+    }
+    let chain_check = runner.call("nft", &["list", "chain", "inet", "stackstack", "device_caps"])?;
+    if !chain_check.success() {
+        let add_chain = runner.call("nft", &["add", "chain", "inet", "stackstack", "device_caps"])?;
+        if !add_chain.success() {
+            return Err(format!(
+                "nft add chain device_caps failed: {}",
+                add_chain.combined().trim()
+            ));
+        }
+        let ins_jump = runner.call(
+            "nft",
+            &[
+                "insert",
+                "rule",
+                "inet",
+                "stackstack",
+                "forward",
+                "jump",
+                "device_caps",
+            ],
+        )?;
+        if !ins_jump.success() {
+            return Err(format!(
+                "nft insert jump device_caps failed: {}",
+                ins_jump.combined().trim()
+            ));
+        }
+    }
+    let flush = runner.call("nft", &["flush", "chain", "inet", "stackstack", "device_caps"])?;
+    if !flush.success() {
+        return Err(format!(
+            "nft flush device_caps failed: {}",
+            flush.combined().trim()
+        ));
+    }
+    for cap in caps {
+        for rule in crate::networking::nftables::device_cap_rules(cap) {
+            let mut args = vec!["add", "rule", "inet", "stackstack", "device_caps"];
+            args.extend(rule.split_ascii_whitespace());
+            let added = runner.call("nft", &args)?;
+            if !added.success() {
+                return Err(format!(
+                    "nft add device_cap rule failed: {}",
+                    added.combined().trim()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Update `nftables` `set blocked_clients` in `table inet stackstack` without touching `chain input`
 /// or reloading the whole table.
 #[cfg_attr(not(unix), allow(dead_code))]
@@ -773,5 +862,43 @@ bad line here
         });
         let ips = blocked_client_ips(&cfg, &[]);
         assert_eq!(ips, vec!["10.0.0.50".parse::<Ipv4Addr>().expect("ip")]);
+    }
+
+    #[test]
+    fn device_bandwidth_caps_excludes_router_and_maps_kbps() {
+        let mut cfg = NetworkConfig::default();
+        cfg.bridges.push(crate::networking::model::BridgeConfig {
+            name: "br0".to_string(),
+            members: vec![],
+            address: Some("10.0.0.1/24".to_string()),
+            stp: false,
+            comment: String::new(),
+        });
+        cfg.dhcp.reservations.push(DhcpReservation {
+            mac: "aa:bb:cc:dd:ee:01".to_string(),
+            ip: "10.0.0.1".to_string(),
+            name: "Gateway".to_string(),
+        });
+        cfg.dhcp.reservations.push(DhcpReservation {
+            mac: "aa:bb:cc:dd:ee:03".to_string(),
+            ip: "10.0.0.88".to_string(),
+            name: "Console".to_string(),
+        });
+        cfg.device_policies.push(DevicePolicy {
+            mac: "aa:bb:cc:dd:ee:01".to_string(),
+            download_kbps: Some(10_000),
+            ..Default::default()
+        });
+        cfg.device_policies.push(DevicePolicy {
+            mac: "aa:bb:cc:dd:ee:03".to_string(),
+            download_kbps: Some(25_000),
+            upload_kbps: Some(5_000),
+            ..Default::default()
+        });
+        let caps = device_bandwidth_caps(&cfg, &[]);
+        assert_eq!(caps.len(), 1);
+        assert_eq!(caps[0].ip, "10.0.0.88".parse::<Ipv4Addr>().expect("ip"));
+        assert_eq!(caps[0].download_kbps, Some(25_000));
+        assert_eq!(caps[0].upload_kbps, Some(5_000));
     }
 }

@@ -91,9 +91,84 @@ export function createServicesPage(): PageHandle {
     renderServices();
   }
 
-  function renderServices(): void {
-    tableContainer.replaceChildren();
+  interface CachedServiceRow {
+    tr: HTMLElement;
+    descCell: HTMLElement;
+    memCell: HTMLElement;
+    stateCell: HTMLElement;
+    actionsGroup: HTMLElement;
+    desc: string;
+    memText: string;
+    stateText: string;
+    isActive: boolean;
+  }
 
+  const serviceRows = new Map<string, CachedServiceRow>();
+  let tableInitialized = false;
+  const tableWrap = el("div", { class: "min-w-0 overflow-x-auto" });
+  const table = dataTable();
+  const thead = el("thead");
+  const tbody = document.createElement("tbody");
+
+  const sortTh = (label: string, key: SortKey, extraClass = ""): HTMLElement => {
+    const active = sortKey === key;
+    const arrow = active ? (sortAsc ? "▲" : "▼") : "↕";
+    const th = el("th", {
+      class: `cursor-pointer select-none ${extraClass}`,
+      onclick: (e: Event) => {
+        if ((e.target as HTMLElement)?.closest("button")) return;
+        toggleSort(key);
+      },
+    }, [
+      el("button", {
+        type: "button",
+        class: `inline-flex w-full items-center gap-1 font-semibold hover:text-neutral-200 ${active ? "text-neutral-100" : "text-neutral-500"}`,
+        onclick: () => toggleSort(key),
+      }, [
+        el("span", { text: label }),
+        el("span", { class: "text-[9px] opacity-80", text: arrow }),
+      ]),
+    ]);
+    th.setAttribute("data-sort-key", key);
+    th.setAttribute("aria-sort", active ? (sortAsc ? "ascending" : "descending") : "none");
+    return th;
+  };
+
+  function renderHeader(): void {
+    thead.replaceChildren(
+      el("tr", {}, [
+        sortTh("Unit", "name"),
+        sortTh("Description", "description", "hidden md:table-cell"),
+        sortTh("Memory", "memory"),
+        sortTh("State", "state"),
+        el("th", { class: "text-center", text: "Actions" }),
+      ]),
+    );
+  }
+
+  function buildServiceActions(unit: ServiceUnit, group: HTMLElement): void {
+    group.replaceChildren();
+    if (unit.active_state === "active") {
+      group.append(
+        btn("Restart", () => void act(unit, "restart"), "ghost", true),
+        btn("Stop", () => void act(unit, "stop"), "ghost", true),
+      );
+    } else {
+      group.append(btn("Start", () => void act(unit, "start"), "ghost", true));
+    }
+    group.append(
+      btn("Logs", () => {
+        window.dispatchEvent(
+          new CustomEvent("stack-stack:logs-unit", {
+            detail: { unit: unit.name },
+          }),
+        );
+        location.hash = "#/logs";
+      }, "ghost", true),
+    );
+  }
+
+  function renderServices(): void {
     const filtered = servicesList
       .filter((service) => {
         if (!searchQuery) return true;
@@ -119,99 +194,115 @@ export function createServicesPage(): PageHandle {
       });
 
     if (filtered.length === 0) {
-      tableContainer.append(
+      tableInitialized = false;
+      tableContainer.replaceChildren(
         emptyNote(searchQuery ? "No matching services found." : "No services available."),
       );
       return;
     }
 
-    const sortTh = (label: string, key: SortKey, extraClass = ""): HTMLElement => {
-      const active = sortKey === key;
-      const arrow = active ? (sortAsc ? "▲" : "▼") : "↕";
-      const th = el("th", {
-        class: `cursor-pointer select-none ${extraClass}`,
-        onclick: (e: Event) => {
-          if ((e.target as HTMLElement)?.closest("button")) return;
-          toggleSort(key);
-        },
-      }, [
-        el("button", {
-          type: "button",
-          class: `inline-flex w-full items-center gap-1 font-semibold hover:text-neutral-200 ${active ? "text-neutral-100" : "text-neutral-500"}`,
-          onclick: () => toggleSort(key),
-        }, [
-          el("span", { text: label }),
-          el("span", { class: "text-[9px] opacity-80", text: arrow }),
-        ]),
-      ]);
-      th.setAttribute("aria-sort", active ? (sortAsc ? "ascending" : "descending") : "none");
-      return th;
-    };
-
-    const tableWrap = el("div", { class: "min-w-0 overflow-x-auto" });
-    const table = dataTable();
-    const thead = el("thead");
-    thead.append(
-      el("tr", {}, [
-        sortTh("Unit", "name"),
-        sortTh("Description", "description", "hidden md:table-cell"),
-        sortTh("Memory", "memory"),
-        sortTh("State", "state"),
-        el("th", { class: "text-center", text: "Actions" }),
-      ]),
-    );
-
-    const tbody = document.createElement("tbody");
-    for (const unit of filtered) {
-      const nameCell = el("td", { class: "font-mono text-neutral-200 max-w-[14rem] truncate", text: unit.name });
-      nameCell.title = unit.description ? `${unit.name} — ${unit.description}` : unit.name;
-
-      const descCell = el("td", { class: "hidden md:table-cell max-w-[16rem] truncate text-neutral-300", text: unit.description || "—" });
-      descCell.title = unit.description;
-
-      const memBytes = unit.memory_bytes;
-      const memCell = el("td", {
-        class: "tabular whitespace-nowrap text-neutral-300",
-        text: memBytes && memBytes > 0 ? bytes(memBytes) : "—",
-      });
-
-      const stateCell = el("td", { class: "whitespace-nowrap" }, [
-        badge(
-          `${unit.active_state} (${unit.sub_state})`,
-          unit.active_state === "active" ? "ok" : unit.active_state === "failed" ? "err" : "muted",
-        ),
-      ]);
-
-      const actionsCell = el("td", { class: "text-center whitespace-nowrap" });
-      const group = el("div", { class: "inline-flex items-center justify-center gap-1" });
-
-      if (unit.active_state === "active") {
-        group.append(
-          btn("Restart", () => void act(unit, "restart"), "ghost", true),
-          btn("Stop", () => void act(unit, "stop"), "ghost", true),
-        );
-      } else {
-        group.append(btn("Start", () => void act(unit, "start"), "ghost", true));
-      }
-
-      group.append(
-        btn("Logs", () => {
-          window.dispatchEvent(
-            new CustomEvent("stack-stack:logs-unit", {
-              detail: { unit: unit.name },
-            }),
-          );
-          location.hash = "#/logs";
-        }, "ghost", true),
-      );
-
-      actionsCell.append(group);
-      tbody.append(el("tr", {}, [nameCell, descCell, memCell, stateCell, actionsCell]));
+    renderHeader();
+    if (!tableInitialized) {
+      table.replaceChildren(thead, tbody);
+      tableWrap.replaceChildren(table);
+      tableContainer.replaceChildren(tableWrap);
+      tableInitialized = true;
     }
 
-    table.append(thead, tbody);
-    tableWrap.append(table);
-    tableContainer.append(tableWrap);
+    const desiredRows: HTMLElement[] = [];
+    const seen = new Set<string>();
+    for (const unit of filtered) {
+      seen.add(unit.name);
+      const memBytes = unit.memory_bytes;
+      const memText = memBytes && memBytes > 0 ? bytes(memBytes) : "—";
+      const stateText = `${unit.active_state} (${unit.sub_state})`;
+      const descText = unit.description || "—";
+      const isActive = unit.active_state === "active";
+
+      let entry = serviceRows.get(unit.name);
+      if (!entry) {
+        const nameCell = el("td", { class: "font-mono text-neutral-200 max-w-[14rem] truncate", text: unit.name });
+        nameCell.title = unit.description ? `${unit.name} — ${unit.description}` : unit.name;
+
+        const descCell = el("td", { class: "hidden md:table-cell max-w-[16rem] truncate text-neutral-300", text: descText });
+        descCell.title = unit.description;
+
+        const memCell = el("td", {
+          class: "tabular whitespace-nowrap text-neutral-300",
+          text: memText,
+        });
+
+        const stateCell = el("td", { class: "whitespace-nowrap" }, [
+          badge(
+            stateText,
+            unit.active_state === "active" ? "ok" : unit.active_state === "failed" ? "err" : "muted",
+          ),
+        ]);
+
+        const actionsGroup = el("div", { class: "inline-flex items-center justify-center gap-1" });
+        buildServiceActions(unit, actionsGroup);
+        const actionsCell = el("td", { class: "text-center whitespace-nowrap" }, [actionsGroup]);
+
+        const tr = el("tr", { class: "cv-row" }, [nameCell, descCell, memCell, stateCell, actionsCell]);
+        entry = {
+          tr,
+          descCell,
+          memCell,
+          stateCell,
+          actionsGroup,
+          desc: descText,
+          memText,
+          stateText,
+          isActive,
+        };
+        serviceRows.set(unit.name, entry);
+      } else {
+        if (entry.desc !== descText) {
+          entry.desc = descText;
+          entry.descCell.textContent = descText;
+          entry.descCell.title = unit.description;
+        }
+        if (entry.memText !== memText) {
+          entry.memText = memText;
+          entry.memCell.textContent = memText;
+        }
+        if (entry.stateText !== stateText) {
+          entry.stateText = stateText;
+          entry.stateCell.replaceChildren(
+            badge(
+              stateText,
+              unit.active_state === "active" ? "ok" : unit.active_state === "failed" ? "err" : "muted",
+            ),
+          );
+        }
+        if (entry.isActive !== isActive) {
+          entry.isActive = isActive;
+          buildServiceActions(unit, entry.actionsGroup);
+        }
+      }
+      desiredRows.push(entry.tr);
+    }
+
+    // Reconcile tbody children in place to preserve existing DOM nodes & scroll position.
+    const wanted = new Set(desiredRows);
+    let cursor: ChildNode | null = tbody.firstChild;
+    for (const row of desiredRows) {
+      while (cursor && cursor !== row && !wanted.has(cursor as HTMLElement)) {
+        const next = cursor.nextSibling;
+        cursor.remove();
+        cursor = next;
+      }
+      if (cursor !== row) {
+        tbody.insertBefore(row, cursor);
+      } else {
+        cursor = cursor.nextSibling;
+      }
+    }
+    while (cursor) {
+      const next = cursor.nextSibling;
+      cursor.remove();
+      cursor = next;
+    }
   }
 
   async function act(unit: ServiceUnit, action: "start" | "stop" | "restart"): Promise<void> {

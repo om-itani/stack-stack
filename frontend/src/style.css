@@ -1372,6 +1372,11 @@ select option:checked {
   border-radius: var(--radius-control);
 }
 
+.cv-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 44px;
+}
+
 @media (max-width: 767px) {
   .tabbar {
     flex-wrap: wrap;

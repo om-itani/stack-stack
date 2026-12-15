@@ -88,6 +88,7 @@ pub async fn update_config(
     // unrelated network change cannot revert a blocklist edit made in between.
     preserve_blocklists(&ctx, &mut config).await;
     persist(&ctx, &config).await?;
+    ctx.invalidate_caches();
     let proxy_path = std::path::PathBuf::from(&state.config.proxy_path);
     Ok(Json(collect(ctx, proxy_path).await?).into_response())
 }
@@ -143,6 +144,7 @@ pub async fn apply(
     // here as well so a listener that was already running picks up a rewrite or
     // allowlist edit even if its own filter step was a no-op.
     ctx.dns_filter.reload(&ctx.config_path, &config.dns);
+    ctx.invalidate_caches();
     Ok(Json(report).into_response())
 }
 
@@ -694,7 +696,7 @@ pub async fn clients(State(state): State<AppState>) -> Result<Json<Vec<Connected
     let ctx = state.network.clone();
     let list = tokio::task::spawn_blocking(move || {
         let (cfg, _) = store::load(&ctx.config_path);
-        let mut discovered = clients::discover(&cfg, ctx.runner.as_ref());
+        let mut discovered = ctx.discover_clients_cached(&cfg);
         let traffic = ctx
             .traffic_tracker
             .sample(&cfg.lan_networks(), &clients::router_ipv4_addrs(&cfg));
@@ -726,6 +728,10 @@ pub struct DevicePolicyInput {
     pub custom_allowed_domains: Vec<String>,
     #[serde(default)]
     pub curfew: CurfewWindow,
+    #[serde(default)]
+    pub download_kbps: Option<u32>,
+    #[serde(default)]
+    pub upload_kbps: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -770,6 +776,8 @@ pub async fn update_client_policy(
             .filter(|s| !s.is_empty())
             .collect(),
         curfew: input.curfew,
+        download_kbps: input.download_kbps.filter(|v| *v > 0),
+        upload_kbps: input.upload_kbps.filter(|v| *v > 0),
     };
 
     let ctx = state.network.clone();
@@ -795,11 +803,17 @@ pub async fn update_client_policy(
         let discovered = clients::discover(&config, ctx.runner.as_ref());
         let client_rules = clients::build_dns_client_rules(&config, &discovered);
         ctx.dns_filter.set_client_rules(client_rules);
+        ctx.invalidate_caches();
 
         let blocked_ips = clients::blocked_client_ips(&config, &discovered);
+        #[cfg_attr(not(unix), allow(unused_variables))]
+        let device_caps = clients::device_bandwidth_caps(&config, &discovered);
         #[cfg(unix)]
         let (nft_synced, nft_detail) = match clients::sync_blocked_clients(&blocked_ips, ctx.runner.as_ref()) {
-            Ok(()) => (true, None),
+            Ok(()) => match clients::sync_device_caps(&device_caps, ctx.runner.as_ref()) {
+                Ok(()) => (true, None),
+                Err(err) => (false, Some(err)),
+            },
             Err(err) => (false, Some(err)),
         };
         #[cfg(not(unix))]
@@ -825,6 +839,61 @@ pub async fn update_client_policy(
     })
     .await
     .map_err(|err| ApiError::internal(format!("policy task failed: {err}")))??;
+
+    Ok(outcome)
+}
+
+#[derive(Serialize)]
+pub struct SqmApplyResponse {
+    pub ok: bool,
+    pub detail: String,
+    pub stats: crate::networking::sqm::SqmLiveStats,
+}
+
+/// Live CAKE qdisc stats (`tc -s -j qdisc show`) for WAN egress and IFB ingress.
+pub async fn sqm_stats(
+    State(state): State<AppState>,
+) -> Result<Json<crate::networking::sqm::SqmLiveStats>, ApiError> {
+    let ctx = state.network.clone();
+    let stats = tokio::task::spawn_blocking(move || {
+        let (config, _) = store::load(&ctx.config_path);
+        crate::networking::sqm::probe_stats(&config, ctx.runner.as_ref())
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("sqm stats task failed: {err}")))?;
+    Ok(Json(stats))
+}
+
+/// Persist SQM QoS settings and apply CAKE + DSCP rules live without triggering firewall rollback.
+pub async fn sqm_apply(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthUser>,
+    Json(sqm): Json<crate::networking::model::SqmConfig>,
+) -> Result<Response, ApiError> {
+    let ctx = state.network.clone();
+    let audit_path = state.config.audit_path.clone();
+    let user = caller.username.clone();
+    let outcome = tokio::task::spawn_blocking(move || -> Result<Response, ApiError> {
+        let (mut config, _) = store::load(&ctx.config_path);
+        config.sqm = sqm;
+        let problems = config.validate();
+        if !problems.is_empty() {
+            return Ok(invalid(problems));
+        }
+        store::save(&ctx.config_path, &config)?;
+        let detail = crate::networking::apply::apply_sqm_live(&config, ctx.runner.as_ref())?;
+        ctx.invalidate_caches();
+        crate::audit::record(&audit_path, &user, "network.sqm_apply", &config.sqm.interface, &detail);
+        let stats = crate::networking::sqm::probe_stats(&config, ctx.runner.as_ref());
+        Ok(Json(SqmApplyResponse {
+            ok: true,
+            detail,
+            stats,
+        })
+        .into_response())
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("sqm apply task failed: {err}")))??;
 
     Ok(outcome)
 }
@@ -997,8 +1066,7 @@ async fn collect(ctx: NetworkContext, proxy_path: std::path::PathBuf) -> Result<
     tokio::task::spawn_blocking(move || {
         let (config, config_error) = store::load(&ctx.config_path);
         let problems = config.validate();
-        let interfaces = interfaces::discover(ctx.runner.as_ref());
-        let status = status::probe(&config, ctx.runner.as_ref());
+        let (interfaces, status) = ctx.probe_cached(&config);
         let mut certificates = certs::list(&config, ctx.runner.as_ref());
         annotate_cert_usage(&mut certificates, &proxy_path);
         NetworkState {

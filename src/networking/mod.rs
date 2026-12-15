@@ -34,15 +34,18 @@ pub mod store;
 pub mod unbound;
 
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
 use crate::networking::apply::{ApplyManager, ApplyPaths, CONFIRM_WINDOW_S};
+use crate::networking::clients::ConnectedClient;
 use crate::networking::conntrack::ClientTrafficTracker;
 use crate::networking::dns_filter::DnsFilter;
+use crate::networking::interfaces::InterfaceInfo;
 use crate::networking::model::NetworkConfig;
+use crate::networking::status::NetworkStatus;
 use crate::networking::runner::{Runner, SystemRunner};
 use crate::notify::Notifier;
 
@@ -80,9 +83,55 @@ pub struct NetworkContext {
     pub dns_filter: DnsFilter,
     /// In-memory per-client conntrack traffic delta tracker.
     pub traffic_tracker: ClientTrafficTracker,
+    /// Short-TTL cache of discovered LAN/Wi-Fi clients to coalesce adjacent UI/DNS calls.
+    pub clients_cache: Arc<Mutex<Option<(Instant, Vec<ConnectedClient>)>>>,
+    /// Short-TTL cache of OS interface/daemon probes to coalesce rapid tab switches.
+    pub probe_cache: Arc<Mutex<Option<(Instant, Vec<InterfaceInfo>, NetworkStatus)>>>,
 }
 
 impl NetworkContext {
+    pub fn invalidate_caches(&self) {
+        if let Ok(mut c) = self.clients_cache.lock() {
+            *c = None;
+        }
+        if let Ok(mut p) = self.probe_cache.lock() {
+            *p = None;
+        }
+    }
+
+    /// Cached client discovery (2 s TTL), keeping live traffic sampling fresh per request.
+    pub fn discover_clients_cached(&self, config: &NetworkConfig) -> Vec<ConnectedClient> {
+        const TTL: Duration = Duration::from_secs(2);
+        if let Ok(guard) = self.clients_cache.lock()
+            && let Some((ts, cached)) = guard.as_ref()
+            && ts.elapsed() < TTL
+        {
+            return cached.clone();
+        }
+        let fresh = clients::discover(config, self.runner.as_ref());
+        if let Ok(mut guard) = self.clients_cache.lock() {
+            *guard = Some((Instant::now(), fresh.clone()));
+        }
+        fresh
+    }
+
+    /// Cached OS interface & daemon probe (2 s TTL).
+    pub fn probe_cached(&self, config: &NetworkConfig) -> (Vec<InterfaceInfo>, NetworkStatus) {
+        const TTL: Duration = Duration::from_secs(2);
+        if let Ok(guard) = self.probe_cache.lock()
+            && let Some((ts, ifaces, status)) = guard.as_ref()
+            && ts.elapsed() < TTL
+        {
+            return (ifaces.clone(), status.clone());
+        }
+        let ifaces = interfaces::discover(self.runner.as_ref());
+        let status = status::probe(config, self.runner.as_ref());
+        if let Ok(mut guard) = self.probe_cache.lock() {
+            *guard = Some((Instant::now(), ifaces.clone(), status.clone()));
+        }
+        (ifaces, status)
+    }
+
     /// `notifier` is threaded into the firewall safe-mode window so an automatic
     /// rollback reaches the operator; it is `None` in bare unit tests.
     pub fn new(config_path: PathBuf, notifier: Option<Arc<dyn Notifier>>) -> Self {
@@ -104,6 +153,8 @@ impl NetworkContext {
             runner,
             dns_filter,
             traffic_tracker: ClientTrafficTracker::default(),
+            clients_cache: Arc::new(Mutex::new(None)),
+            probe_cache: Arc::new(Mutex::new(None)),
         }
     }
 }

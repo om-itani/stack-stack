@@ -137,96 +137,163 @@ function jsonRequest<T>(
   });
 }
 
+/** In-flight GET deduplication + short-lived SWR response cache for snappy navigation. */
+const SWR_FRESH_MS = 1500;
+const SWR_MAX_ENTRIES = 64;
+const inflightGets = new Map<string, Promise<unknown>>();
+const swrCache = new Map<string, { data: unknown; storedAt: number }>();
+
+function shouldCacheGet(path: string, method: string, init?: RequestInit): boolean {
+  if (method !== "GET" || init?.signal || init?.cache === "no-store") {
+    return false;
+  }
+  return (
+    !path.startsWith("/api/auth/")
+    && !path.startsWith("/api/logs/")
+    && !path.startsWith("/api/files/download")
+  );
+}
+
+/** Clear cached GET responses after any state-changing mutation or logout. */
+export function invalidateApiCache(prefix?: string): void {
+  if (!prefix) {
+    swrCache.clear();
+    return;
+  }
+  for (const key of swrCache.keys()) {
+    if (key.startsWith(prefix)) {
+      swrCache.delete(key);
+    }
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit & { timeoutMs?: number }): Promise<T> {
-  const { timeoutMs, ...fetchInit } = init ?? {};
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), timeoutMs ?? REQUEST_TIMEOUT_MS);
-  // Fold a caller-supplied signal (used to cancel a superseded search) into the
-  // timeout signal, so an external abort and the deadline are distinguishable.
-  const external = fetchInit.signal ?? null;
-  const signal = external ? AbortSignal.any([external, controller.signal]) : controller.signal;
+  const method = (init?.method ?? "GET").toUpperCase();
+  const isCacheableGet = shouldCacheGet(path, method, init);
 
-  let response: Response;
-  try {
-    // `same-origin` is the default, but state it explicitly: the session is a
-    // cookie and every API call must carry it.
-    response = await fetch(path, { credentials: "same-origin", ...fetchInit, signal });
-  } catch (err) {
-    // A caller cancellation is reported as an AbortError so callers can ignore
-    // it; the internal deadline is a timeout; anything else is a network fault.
-    if (external?.aborted) {
-      const abort = new Error("aborted");
-      abort.name = "AbortError";
-      throw abort;
+  if (isCacheableGet) {
+    const hit = swrCache.get(path);
+    if (hit && Date.now() - hit.storedAt <= SWR_FRESH_MS) {
+      return hit.data as T;
     }
-    const message =
-      err instanceof DOMException && err.name === "AbortError"
-        ? "request timed out"
-        : "network error";
-    console.error("[API Error]", { path, message, error: err });
-    showToast({ tone: "error", title: "Backend unreachable", message: `${path}: ${message}` });
-    throw new Error(message);
-  } finally {
-    window.clearTimeout(timer);
+    const existing = inflightGets.get(path);
+    if (existing) {
+      return existing as Promise<T>;
+    }
+  } else if (method !== "GET") {
+    swrCache.clear();
   }
 
-  const text = await response.text();
-  let body: unknown = null;
-  if (text) {
+  const exec = (async (): Promise<T> => {
+    const { timeoutMs, ...fetchInit } = init ?? {};
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs ?? REQUEST_TIMEOUT_MS);
+    // Fold a caller-supplied signal (used to cancel a superseded search) into the
+    // timeout signal, so an external abort and the deadline are distinguishable.
+    const external = fetchInit.signal ?? null;
+    const signal = external ? AbortSignal.any([external, controller.signal]) : controller.signal;
+
+    let response: Response;
     try {
-      body = JSON.parse(text);
-    } catch {
-      body = null;
+      // `same-origin` is the default, but state it explicitly: the session is a
+      // cookie and every API call must carry it.
+      response = await fetch(path, { credentials: "same-origin", ...fetchInit, signal });
+    } catch (err) {
+      // A caller cancellation is reported as an AbortError so callers can ignore
+      // it; the internal deadline is a timeout; anything else is a network fault.
+      if (external?.aborted) {
+        const abort = new Error("aborted");
+        abort.name = "AbortError";
+        throw abort;
+      }
+      const message =
+        err instanceof DOMException && err.name === "AbortError"
+          ? "request timed out"
+          : "network error";
+      console.error("[API Error]", { path, message, error: err });
+      showToast({ tone: "error", title: "Backend unreachable", message: `${path}: ${message}` });
+      throw new Error(message);
+    } finally {
+      window.clearTimeout(timer);
     }
-  }
 
-  if (!response.ok) {
-    const isAuthPath = path.startsWith("/api/auth/");
-    // A 401 anywhere other than the auth endpoints means the session expired or
-    // was dropped; the shell listens for this and returns to the login gate.
-    if (response.status === 401 && !isAuthPath) {
-      window.dispatchEvent(new CustomEvent("stack-stack:unauthorized"));
+    const text = await response.text();
+    let body: unknown = null;
+    if (text) {
+      try {
+        body = JSON.parse(text);
+      } catch {
+        body = null;
+      }
     }
 
-    const record = body && typeof body === "object" ? (body as Record<string, unknown>) : null;
-    // Standard shape is { error: code, message, details }; older/manual error
-    // bodies carry only { error: <text> }, so `message` falls back to it.
-    const code = record && typeof record.error === "string" ? record.error : undefined;
-    const message =
-      record && typeof record.message === "string"
-        ? String(record.message)
-        : code ?? `request failed (${response.status})`;
-    const details =
-      record && typeof record.details === "string" ? String(record.details) : undefined;
-    const problems =
-      record && Array.isArray(record.problems) ? (record.problems as Problem[]) : [];
+    if (!response.ok) {
+      const isAuthPath = path.startsWith("/api/auth/");
+      // A 401 anywhere other than the auth endpoints means the session expired or
+      // was dropped; the shell listens for this and returns to the login gate.
+      if (response.status === 401 && !isAuthPath) {
+        swrCache.clear();
+        window.dispatchEvent(new CustomEvent("stack-stack:unauthorized"));
+      }
 
-    // Every failure is logged with enough context to debug from the console.
-    console.error("[API Error]", {
-      path,
-      status: response.status,
-      code,
-      message,
-      details,
-      body,
-    });
-    // Auth failures are shown inline by the login gate, and a 401 is handled by
-    // the session-expiry redirect; neither needs a toast.
-    if (!isAuthPath && response.status !== 401) {
-      showToast({
-        tone: "error",
-        title: `${message}`,
-        message: details ?? `${response.status} ${response.statusText}`.trim(),
+      const record = body && typeof body === "object" ? (body as Record<string, unknown>) : null;
+      // Standard shape is { error: code, message, details }; older/manual error
+      // bodies carry only { error: <text> }, so `message` falls back to it.
+      const code = record && typeof record.error === "string" ? record.error : undefined;
+      const message =
+        record && typeof record.message === "string"
+          ? String(record.message)
+          : code ?? `request failed (${response.status})`;
+      const details =
+        record && typeof record.details === "string" ? String(record.details) : undefined;
+      const problems =
+        record && Array.isArray(record.problems) ? (record.problems as Problem[]) : [];
+
+      // Every failure is logged with enough context to debug from the console.
+      console.error("[API Error]", {
+        path,
+        status: response.status,
+        code,
+        message,
+        details,
+        body,
       });
+      // Auth failures are shown inline by the login gate, and a 401 is handled by
+      // the session-expiry redirect; neither needs a toast.
+      if (!isAuthPath && response.status !== 401) {
+        showToast({
+          tone: "error",
+          title: `${message}`,
+          message: details ?? `${response.status} ${response.statusText}`.trim(),
+        });
+      }
+
+      const failure = apiFailure(message, problems);
+      failure.code = code;
+      failure.details = details;
+      throw failure;
     }
 
-    const failure = apiFailure(message, problems);
-    failure.code = code;
-    failure.details = details;
-    throw failure;
-  }
+    if (isCacheableGet) {
+      if (swrCache.size >= SWR_MAX_ENTRIES) {
+        const oldest = swrCache.keys().next().value;
+        if (oldest !== undefined) swrCache.delete(oldest);
+      }
+      swrCache.set(path, { data: body, storedAt: Date.now() });
+    }
 
-  return body as T;
+    return body as T;
+  })();
+
+  if (isCacheableGet) {
+    inflightGets.set(path, exec);
+    try {
+      return await exec;
+    } finally {
+      inflightGets.delete(path);
+    }
+  }
+  return exec;
 }
 
 function post<T = ActionResult>(path: string): Promise<T> {
@@ -369,6 +436,14 @@ export interface DnsConfig {
   threads: number;
 }
 
+export interface DscpRule {
+  name: string;
+  protocol: string;
+  port: string;
+  class: string;
+  enabled: boolean;
+}
+
 export interface SqmConfig {
   enabled: boolean;
   interface: string;
@@ -378,6 +453,60 @@ export interface SqmConfig {
   overhead: number;
   diffserv4: boolean;
   ifb: string;
+  ack_filter?: boolean;
+  nat?: boolean;
+  wash?: boolean;
+  split_gso?: boolean;
+  autorate_ingress?: boolean;
+  rtt_preset?: string;
+  link_preset?: string;
+  dscp_mark?: boolean;
+  dscp_rules?: DscpRule[];
+}
+
+export interface SqmTinStat {
+  name: string;
+  sent_bytes: number;
+  sent_packets: number;
+  drops: number;
+  ecn_mark: number;
+  ack_drops: number;
+  peak_delay_us: number;
+  avg_delay_us: number;
+  base_delay_us: number;
+  sparse_flows: number;
+  bulk_flows: number;
+  unresponsive_flows: number;
+}
+
+export interface SqmDirectionStats {
+  interface: string;
+  kind: string;
+  bandwidth_bps: number;
+  bytes: number;
+  packets: number;
+  drops: number;
+  overlimits: number;
+  backlog_bytes: number;
+  memory_used: number;
+  memory_limit: number;
+  capacity_estimate_bps: number;
+  tins: SqmTinStat[];
+}
+
+export interface SqmLiveStats {
+  enabled: boolean;
+  interface: string;
+  ifb: string;
+  egress: SqmDirectionStats | null;
+  ingress: SqmDirectionStats | null;
+  collected_at_epoch_ms: number;
+}
+
+export interface SqmApplyResponse {
+  ok: boolean;
+  detail: string;
+  stats: SqmLiveStats;
 }
 
 export interface TunnelIngress {
@@ -542,6 +671,8 @@ export interface DevicePolicy {
   custom_blocked_domains: string[];
   custom_allowed_domains: string[];
   curfew: CurfewWindow;
+  download_kbps?: number | null;
+  upload_kbps?: number | null;
 }
 
 export interface AppPresetInfo {
@@ -616,6 +747,9 @@ export const networkApi = {
     jsonRequest<PreviewBundle>("/api/network/preview", "POST", config),
   apply: (config: NetworkConfig) =>
     jsonRequest<ApplyReport>("/api/network/apply", "POST", config, { timeoutMs: 180_000 }),
+  sqmStats: () => request<SqmLiveStats>("/api/network/sqm/stats"),
+  sqmApply: (sqm: SqmConfig) =>
+    jsonRequest<SqmApplyResponse>("/api/network/sqm/apply", "POST", sqm, { timeoutMs: 30_000 }),
   confirm: () => post<ConfirmResult>("/api/network/confirm"),
   clients: () => request<ConnectedClient[]>("/api/network/clients"),
   clientPresets: () => request<AppPresetInfo[]>("/api/network/clients/presets"),

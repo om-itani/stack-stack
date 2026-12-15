@@ -22,6 +22,7 @@ import type {
   ConnectedClient,
   DevicePolicy,
   DnsQueriesResponse,
+  DscpRule,
   FirewallAction,
   FirewallConnectionsReport,
   FirewallPolicy,
@@ -33,6 +34,9 @@ import type {
   PendingInfo,
   PreviewBundle,
   Problem,
+  SqmConfig,
+  SqmDirectionStats,
+  SqmLiveStats,
 } from "../api";
 import {
   badge,
@@ -141,6 +145,10 @@ export function createNetworkPage(): PageHandle {
   let connectionsFilter = "";
   let queryLogCache: DnsQueriesResponse | null = null;
   let queryLogFilter = "";
+  let sqmStatsCache: SqmLiveStats | null = null;
+  let sqmAutoRefresh = true;
+  let sqmTimer: number | null = null;
+  let sqmBusyApply = false;
   let proxyTab: ProxyTabHandle | null = null;
 
   const TAB_URL_MAP: Record<string, [string, string]> = {
@@ -2892,7 +2900,13 @@ export function createNetworkPage(): PageHandle {
   }
 
   function defaultPolicyFor(dev: ConnectedClient): DevicePolicy {
-    if (dev.policy) return structuredClone(dev.policy);
+    if (dev.policy) {
+      return {
+        ...structuredClone(dev.policy),
+        download_kbps: dev.policy.download_kbps ?? null,
+        upload_kbps: dev.policy.upload_kbps ?? null,
+      };
+    }
     return {
       mac: dev.mac,
       label: dev.pinned_name || "",
@@ -2902,7 +2916,33 @@ export function createNetworkPage(): PageHandle {
       custom_blocked_domains: [],
       custom_allowed_domains: [],
       curfew: { enabled: false, start: "22:00", end: "07:00", days: [] },
+      download_kbps: null,
+      upload_kbps: null,
     };
+  }
+
+  function stopSqmPoll(): void {
+    if (sqmTimer !== null) {
+      window.clearInterval(sqmTimer);
+      sqmTimer = null;
+    }
+  }
+
+  function ensureSqmPoll(): void {
+    if (!sqmAutoRefresh || sqmTimer !== null) return;
+    sqmTimer = window.setInterval(() => {
+      if (activeTab !== "sqm" || document.visibilityState === "hidden") {
+        stopSqmPoll();
+        return;
+      }
+      void networkApi
+        .sqmStats()
+        .then((stats) => {
+          sqmStatsCache = stats;
+          if (activeTab === "sqm") renderAll();
+        })
+        .catch(() => {});
+    }, 4000);
   }
 
   function stopClientsPoll(): void {
@@ -3002,6 +3042,21 @@ export function createNetworkPage(): PageHandle {
       draft.custom_allowed_domains = v;
     }, { placeholder: "music.youtube.com" });
 
+    let dlMbps = draft.download_kbps && draft.download_kbps > 0 ? +(draft.download_kbps / 1000).toFixed(2) : 0;
+    let ulMbps = draft.upload_kbps && draft.upload_kbps > 0 ? +(draft.upload_kbps / 1000).toFixed(2) : 0;
+    const dlCapInput = numberInput(dlMbps, (v) => {
+      dlMbps = v > 0 ? v : 0;
+      draft.download_kbps = dlMbps > 0 ? Math.max(8, Math.round(dlMbps * 1000)) : null;
+    }, { min: 0 });
+    dlCapInput.step = "0.5";
+    dlCapInput.placeholder = "0 = unlimited";
+    const ulCapInput = numberInput(ulMbps, (v) => {
+      ulMbps = v > 0 ? v : 0;
+      draft.upload_kbps = ulMbps > 0 ? Math.max(8, Math.round(ulMbps * 1000)) : null;
+    }, { min: 0 });
+    ulCapInput.step = "0.5";
+    ulCapInput.placeholder = "0 = unlimited";
+
     const curfewBox = el("div", { class: "flex flex-col gap-2 rounded border border-neutral-800 bg-neutral-950/60 p-2.5" });
     const curfewTimesRow = el("div", { class: "grid grid-cols-1 sm:grid-cols-2 gap-2" });
     const startInput = textInput(draft.curfew.start || "22:00", (v) => {
@@ -3074,6 +3129,10 @@ export function createNetworkPage(): PageHandle {
         field("Custom allowed domains (exceptions)", allowedText),
       ]),
       field("Internet curfew", curfewBox),
+      el("div", { class: "grid grid-cols-1 sm:grid-cols-2 gap-2" }, [
+        field("Download speed cap (Mbps, 0 = none)", dlCapInput),
+        field("Upload speed cap (Mbps, 0 = none)", ulCapInput),
+      ]),
       statusErr,
     );
 
@@ -3095,6 +3154,8 @@ export function createNetworkPage(): PageHandle {
               custom_blocked_domains: draft.custom_blocked_domains,
               custom_allowed_domains: draft.custom_allowed_domains,
               curfew: draft.curfew,
+              download_kbps: draft.download_kbps ?? null,
+              upload_kbps: draft.upload_kbps ?? null,
             };
             const res = await networkApi.updateClientPolicy(dev.mac, payload);
             clientsCache = await networkApi.clients();
@@ -3245,6 +3306,7 @@ export function createNetworkPage(): PageHandle {
     );
 
     const listHost = el("div", { class: "flex flex-col gap-1" });
+    const clientRows = new Map<string, { sig: string; node: HTMLElement }>();
     const renderList = () => {
       const q = clientsFilter.trim().toLowerCase();
       let filtered = (clientsCache ?? []).filter((c) =>
@@ -3270,11 +3332,14 @@ export function createNetworkPage(): PageHandle {
         });
       }
 
-      listHost.replaceChildren();
       if (filtered.length === 0) {
-        listHost.append(emptyNote(clientsCache?.length ? "No devices match your filter." : "No LAN or Wi-Fi devices discovered."));
+        listHost.replaceChildren(
+          emptyNote(clientsCache?.length ? "No devices match your filter." : "No LAN or Wi-Fi devices discovered."),
+        );
         return;
       }
+
+      const desired: HTMLElement[] = [];
       for (const dev of filtered) {
         const displayName = dev.pinned_name || dev.hostname || dev.vendor || dev.mac;
         const trafficText =
@@ -3291,61 +3356,100 @@ export function createNetworkPage(): PageHandle {
           dev.wifi_signal_dbm !== null ? `${dev.wifi_signal_dbm} dBm` : null,
           trafficText,
         ].filter(Boolean).join(" · ");
-
-        const tags: HTMLElement[] = [
-          badge(dev.state, dev.state === "online" ? "ok" : dev.state === "offline" ? "muted" : "warn"),
-          ...(dev.pinned ? [badge("pinned", "ok")] : []),
-          ...(dev.blocked ? [badge("Paused", "err")] : []),
-        ];
-        if (dev.policy?.adblock_mode && dev.policy.adblock_mode !== "default") {
-          tags.push(badge(`AdBlock: ${dev.policy.adblock_mode}`, dev.policy.adblock_mode === "strict" ? "warn" : "muted"));
-        }
-        if (dev.policy?.blocked_services?.length) {
-          tags.push(badge(`${dev.policy.blocked_services.length} app${dev.policy.blocked_services.length > 1 ? "s" : ""} blocked`, "warn"));
-        }
-        if (dev.policy?.curfew?.enabled) {
-          tags.push(badge(`Curfew ${dev.policy.curfew.start}–${dev.policy.curfew.end}`, "muted"));
-        }
-
-        const pauseBtn = btn(
-          dev.blocked ? "Unpause" : "Pause",
-          () => void toggleQuickBlock(dev),
-          dev.blocked ? "danger" : "ghost",
-          true,
-        );
-        const rulesBtn = btn("Rules", () => openDeviceRulesModal(dev), "default", true);
-
-        const pinBtn = dev.pinned
-          ? btn("Pinned", () => {
-              activeTab = "dhcp";
-              syncSubRoute("network", currentUrlSubSegments());
-              renderAll();
-            }, "ghost", true)
-          : btn("Pin IP", () => {
-              openDhcpReservationModal({
-                name: dev.hostname || (dev.vendor ? dev.vendor.split(" ")[0].toLowerCase() : "device"),
-                mac: dev.mac,
-                ip: dev.ip || "",
-              });
-            }, "ghost", true);
-
-        const wolBtn = btn("Wake", async () => {
-          try {
-            await networkApi.wakeOnLan(dev.mac);
-            showToast({ tone: "ok", title: "Wake-on-LAN sent", message: `Magic packet broadcast to ${dev.mac}` });
-          } catch (err) {
-            showToast({ tone: "error", title: "WoL failed", message: errorText(err) });
+        const sig = JSON.stringify([
+          displayName,
+          details,
+          dev.state,
+          dev.pinned,
+          dev.blocked,
+          dev.policy ?? null,
+        ]);
+        let cached = clientRows.get(dev.mac);
+        if (!cached || cached.sig !== sig) {
+          const tags: HTMLElement[] = [
+            badge(dev.state, dev.state === "online" ? "ok" : dev.state === "offline" ? "muted" : "warn"),
+            ...(dev.pinned ? [badge("pinned", "ok")] : []),
+            ...(dev.blocked ? [badge("Paused", "err")] : []),
+          ];
+          if (dev.policy?.adblock_mode && dev.policy.adblock_mode !== "default") {
+            tags.push(badge(`AdBlock: ${dev.policy.adblock_mode}`, dev.policy.adblock_mode === "strict" ? "warn" : "muted"));
           }
-        }, "ghost", true);
+          if (dev.policy?.blocked_services?.length) {
+            tags.push(badge(`${dev.policy.blocked_services.length} app${dev.policy.blocked_services.length > 1 ? "s" : ""} blocked`, "warn"));
+          }
+          if (dev.policy?.curfew?.enabled) {
+            tags.push(badge(`Curfew ${dev.policy.curfew.start}–${dev.policy.curfew.end}`, "muted"));
+          }
+          if (dev.policy?.download_kbps || dev.policy?.upload_kbps) {
+            const capParts = [
+              dev.policy.download_kbps ? `↓${+(dev.policy.download_kbps / 1000).toFixed(1)}M` : null,
+              dev.policy.upload_kbps ? `↑${+(dev.policy.upload_kbps / 1000).toFixed(1)}M` : null,
+            ].filter(Boolean);
+            if (capParts.length) tags.push(badge(`Cap ${capParts.join("/")}`, "info"));
+          }
 
-        listHost.append(
-          rowLine({
+          const pauseBtn = btn(
+            dev.blocked ? "Unpause" : "Pause",
+            () => void toggleQuickBlock(dev),
+            dev.blocked ? "danger" : "ghost",
+            true,
+          );
+          const rulesBtn = btn("Rules", () => openDeviceRulesModal(dev), "default", true);
+
+          const pinBtn = dev.pinned
+            ? btn("Pinned", () => {
+                activeTab = "dhcp";
+                syncSubRoute("network", currentUrlSubSegments());
+                renderAll();
+              }, "ghost", true)
+            : btn("Pin IP", () => {
+                openDhcpReservationModal({
+                  name: dev.hostname || (dev.vendor ? dev.vendor.split(" ")[0].toLowerCase() : "device"),
+                  mac: dev.mac,
+                  ip: dev.ip || "",
+                });
+              }, "ghost", true);
+
+          const wolBtn = btn("Wake", async () => {
+            try {
+              await networkApi.wakeOnLan(dev.mac);
+              showToast({ tone: "ok", title: "Wake-on-LAN sent", message: `Magic packet broadcast to ${dev.mac}` });
+            } catch (err) {
+              showToast({ tone: "error", title: "WoL failed", message: errorText(err) });
+            }
+          }, "ghost", true);
+
+          const node = rowLine({
             name: displayName,
             sub: details,
             tags,
             actions: [pauseBtn, rulesBtn, pinBtn, wolBtn],
-          }),
-        );
+          });
+          node.classList.add("cv-row");
+          cached = { sig, node };
+          clientRows.set(dev.mac, cached);
+        }
+        desired.push(cached.node);
+      }
+
+      const wanted = new Set(desired);
+      let cursor: ChildNode | null = listHost.firstChild;
+      for (const row of desired) {
+        while (cursor && cursor !== row && !wanted.has(cursor as HTMLElement)) {
+          const next = cursor.nextSibling;
+          cursor.remove();
+          cursor = next;
+        }
+        if (cursor !== row) {
+          listHost.insertBefore(row, cursor);
+        } else {
+          cursor = cursor.nextSibling;
+        }
+      }
+      while (cursor) {
+        const next = cursor.nextSibling;
+        cursor.remove();
+        cursor = next;
       }
     };
 
@@ -3466,12 +3570,67 @@ export function createNetworkPage(): PageHandle {
 
   // --- tab: sqm ----------------------------------------------------------
 
+  const SQM_LINK_PRESETS: Record<string, { label: string; link_layer: string; overhead: number }> = {
+    custom: { label: "Custom manual framing", link_layer: "ethernet", overhead: 18 },
+    ftth: { label: "FTTH / Fiber DHCP (Ethernet, 18 B overhead)", link_layer: "ethernet", overhead: 18 },
+    pppoe: { label: "PPPoE Fiber / FTTN (Ethernet, 26 B overhead)", link_layer: "ethernet", overhead: 26 },
+    docsis: { label: "DOCSIS Cable (Ethernet, 18 B overhead)", link_layer: "ethernet", overhead: 18 },
+    vdsl2: { label: "VDSL2 (Ethernet + PTM, 30 B overhead)", link_layer: "ethernet", overhead: 30 },
+  };
+
+  function normalizeSqm(raw: SqmConfig): Required<SqmConfig> {
+    return {
+      enabled: raw.enabled,
+      interface: raw.interface,
+      download_kbps: raw.download_kbps,
+      upload_kbps: raw.upload_kbps,
+      link_layer: raw.link_layer || "ethernet",
+      overhead: raw.overhead ?? 0,
+      diffserv4: raw.diffserv4 ?? true,
+      ifb: raw.ifb || "ifb0",
+      ack_filter: raw.ack_filter ?? false,
+      nat: raw.nat ?? true,
+      wash: raw.wash ?? false,
+      split_gso: raw.split_gso ?? true,
+      autorate_ingress: raw.autorate_ingress ?? false,
+      rtt_preset: raw.rtt_preset || "auto",
+      link_preset: raw.link_preset || "custom",
+      dscp_mark: raw.dscp_mark ?? false,
+      dscp_rules: structuredClone(raw.dscp_rules ?? []),
+    };
+  }
+
+  function fmtDelayUs(us: number): string {
+    if (!Number.isFinite(us) || us <= 0) return "0 ms";
+    if (us < 1000) return `${Math.round(us)} µs`;
+    return `${(us / 1000).toFixed(2)} ms`;
+  }
+
   function buildSqm(): HTMLElement {
     if (!draft) {
       return el("div");
     }
-    const sqm = draft.sqm;
-    const sectionCard = section("sqm-main", "QoS / traffic shaping", sqm.enabled ? "enabled" : "disabled", true);
+    const sqm = normalizeSqm(draft.sqm);
+    Object.assign(draft.sqm, sqm);
+
+    const sectionCard = section("sqm-main", "QoS / CAKE traffic shaping", sqm.enabled ? "enabled" : "disabled", true);
+    const liveCard = section("sqm-live", "Live CAKE telemetry", sqmStatsCache?.egress || sqmStatsCache?.ingress ? "active" : "idle", true);
+
+    const loadSqmStats = async (silent = false) => {
+      try {
+        sqmStatsCache = await networkApi.sqmStats();
+        if (activeTab === "sqm") renderAll();
+      } catch (err) {
+        if (!silent) {
+          showToast({ tone: "error", title: "Failed to read CAKE stats", message: errorText(err) });
+        }
+      }
+    };
+
+    if (!sqmStatsCache) {
+      void loadSqmStats(true);
+    }
+    ensureSqmPoll();
 
     const interfaces = draft.interfaces;
     const wanOptions = discovered.map((i) => ({
@@ -3483,47 +3642,147 @@ export function createNetworkPage(): PageHandle {
     }));
 
     function openSqmWizard(): void {
-      const draftSqm = structuredClone(sqm);
+      const draftSqm = normalizeSqm(draft!.sqm);
       wizard(
-        "Edit QoS / traffic shaping",
+        "Configure CAKE QoS & DSCP shaping",
         [
           {
-            title: "Link",
-            description: "Shaping keeps bulk downloads from raising latency for calls or gaming.",
+            title: "Link & Presets",
+            description: "Select the WAN link and access framing so CAKE accounts for packet headers.",
             render: (host) => {
               host.append(
-                checkbox(draftSqm.enabled, (v) => { draftSqm.enabled = v; }, "Limit traffic to keep latency low"),
-                field("Internet connection", dropdown(draftSqm.interface, wanOptions, (value) => {
+                checkbox(draftSqm.enabled, (v) => { draftSqm.enabled = v; }, "Enable CAKE Smart Queue Management"),
+                field("WAN interface", dropdown(draftSqm.interface, wanOptions, (value) => {
                   draftSqm.interface = value;
-                }, "Select the WAN port…").root,
-                "The interface facing your modem."),
+                }, "Select WAN interface…").root, "Interface connected to your modem / ONT."),
+                field("Link framing preset", select(
+                  draftSqm.link_preset,
+                  Object.entries(SQM_LINK_PRESETS).map(([k, v]) => [k, v.label]),
+                  (val) => {
+                    draftSqm.link_preset = val;
+                    if (val !== "custom" && SQM_LINK_PRESETS[val]) {
+                      draftSqm.link_layer = SQM_LINK_PRESETS[val].link_layer;
+                      draftSqm.overhead = SQM_LINK_PRESETS[val].overhead;
+                    }
+                  },
+                ), "Picking FTTH, PPPoE, DOCSIS, or VDSL2 automatically sets link layer and overhead bytes."),
+                field("RTT latency target", select(draftSqm.rtt_preset, [
+                  ["auto", "Auto (100ms CAKE default)"],
+                  ["lan", "LAN (100 µs — hyper-local links)"],
+                  ["metro", "Metro / Fiber (10 ms — low-latency fiber)"],
+                  ["regional", "Regional (30 ms — domestic broadband)"],
+                  ["internet", "Internet (100 ms — standard broadband)"],
+                ], (v) => { draftSqm.rtt_preset = v; })),
               );
             },
           },
           {
-            title: "Speed",
-            description: "Set limits to roughly 85–95% of your measured speed so this router owns the queue.",
+            title: "Bandwidth",
+            description: "Set limits to 85–95% of your measured line speed so this router holds the bottleneck queue.",
             render: (host) => {
+              const dlHint = el("span", { class: "tabular text-[11px] text-neutral-400" });
+              const ulHint = el("span", { class: "tabular text-[11px] text-neutral-400" });
+              const syncHints = () => {
+                dlHint.textContent = `${(draftSqm.download_kbps / 1000).toFixed(1)} Mbps ingress ceiling (shaped via ${draftSqm.ifb})`;
+                ulHint.textContent = `${(draftSqm.upload_kbps / 1000).toFixed(1)} Mbps egress ceiling (shaped on ${draftSqm.interface || "WAN"})`;
+              };
+              syncHints();
               host.append(
-                field("Download (kbit/s)", numberInput(draftSqm.download_kbps, (v) => { draftSqm.download_kbps = v; }, { min: 1 })),
-                field("Upload (kbit/s)", numberInput(draftSqm.upload_kbps, (v) => { draftSqm.upload_kbps = v; }, { min: 1 })),
+                field("Download limit (kbit/s)", numberInput(draftSqm.download_kbps, (v) => {
+                  draftSqm.download_kbps = v;
+                  syncHints();
+                }, { min: 1 })),
+                dlHint,
+                field("Upload limit (kbit/s)", numberInput(draftSqm.upload_kbps, (v) => {
+                  draftSqm.upload_kbps = v;
+                  syncHints();
+                }, { min: 1 })),
+                ulHint,
               );
             },
             isValid: () => draftSqm.download_kbps > 0 && draftSqm.upload_kbps > 0,
           },
           {
-            title: "Advanced",
-            description: "Link layer overhead compensation and queueing discipline.",
+            title: "CAKE Flags & DSCP",
+            description: "Fine-tune per-host fairness, ACK thinning, and automatic gaming/VoIP prioritization.",
             render: (host) => {
               host.append(
-                field("Link layer", select(draftSqm.link_layer, [
-                  ["ethernet", "Ethernet"],
-                  ["atm", "ATM (VDSL)"],
-                  ["none", "None"],
-                ], (value) => { draftSqm.link_layer = value; })),
-                field("Per-packet overhead (bytes)", numberInput(draftSqm.overhead, (v) => { draftSqm.overhead = v; })),
-                field("Ingress device", textInput(draftSqm.ifb, (v) => { draftSqm.ifb = v; }, { placeholder: "ifb0" })),
-                checkbox(draftSqm.diffserv4, (v) => { draftSqm.diffserv4 = v; }, "Prioritise by traffic type (diffserv4)"),
+                checkbox(draftSqm.diffserv4, (v) => { draftSqm.diffserv4 = v; }, "4-tier DiffServ tins (Voice, Video, Best Effort, Bulk)"),
+                checkbox(draftSqm.nat, (v) => { draftSqm.nat = v; }, "NAT host isolation (fair sharing across every LAN device)"),
+                checkbox(draftSqm.ack_filter, (v) => { draftSqm.ack_filter = v; }, "ACK filter (thin duplicate TCP ACKs on asymmetric uploads)"),
+                checkbox(draftSqm.wash, (v) => { draftSqm.wash = v; }, "Wash incoming ISP DSCP marks on ingress"),
+                checkbox(draftSqm.split_gso, (v) => { draftSqm.split_gso = v; }, "Split GSO super-packets for sub-millisecond jitter"),
+                checkbox(draftSqm.autorate_ingress, (v) => { draftSqm.autorate_ingress = v; }, "Autorate ingress (variable cellular / congested cable)"),
+                checkbox(draftSqm.dscp_mark, (v) => { draftSqm.dscp_mark = v; }, "Auto-mark VoIP / Gaming UDP (EF) & Bulk TCP (CS1) in nftables"),
+              );
+            },
+          },
+          {
+            title: "DSCP Rules & Framing",
+            description: "Fine-grained overhead bytes and custom nftables mangle rules mapped into CAKE tins.",
+            render: (host) => {
+              const rulesBox = el("div", { class: "flex flex-col gap-1.5" });
+              const renderRules = () => {
+                rulesBox.replaceChildren();
+                if (draftSqm.dscp_rules.length === 0) {
+                  rulesBox.append(emptyNote("No custom DSCP rules yet (built-in VoIP/gaming UDP & bulk TCP presets still apply when DSCP marking is on)."));
+                }
+                draftSqm.dscp_rules.forEach((rule: DscpRule, idx: number) => {
+                  const row = el("div", { class: "grid grid-cols-12 gap-1.5 items-center rounded border border-neutral-800 bg-neutral-950/60 p-1.5" }, [
+                    el("div", { class: "col-span-4" }, [
+                      textInput(rule.name, (v) => { rule.name = v; }, { placeholder: "Satisfactory" }),
+                    ]),
+                    el("div", { class: "col-span-2" }, [
+                      select(rule.protocol, [["udp", "UDP"], ["tcp", "TCP"]], (v) => { rule.protocol = v; }),
+                    ]),
+                    el("div", { class: "col-span-2" }, [
+                      textInput(rule.port, (v) => { rule.port = v; }, { placeholder: "7777" }),
+                    ]),
+                    el("div", { class: "col-span-3" }, [
+                      select(rule.class, [
+                        ["voice", "Voice (EF)"],
+                        ["video", "Video (CS4)"],
+                        ["bulk", "Bulk (CS1)"],
+                        ["best_effort", "Default"],
+                      ], (v) => { rule.class = v; }),
+                    ]),
+                    el("div", { class: "col-span-1 flex justify-end" }, [
+                      btn("✕", () => {
+                        draftSqm.dscp_rules.splice(idx, 1);
+                        renderRules();
+                      }, "ghost", true),
+                    ]),
+                  ]);
+                  rulesBox.append(row);
+                });
+              };
+              renderRules();
+              host.append(
+                el("div", { class: "grid grid-cols-1 sm:grid-cols-3 gap-2" }, [
+                  field("Link layer", select(draftSqm.link_layer, [
+                    ["ethernet", "Ethernet"],
+                    ["atm", "ATM (VDSL)"],
+                    ["none", "None"],
+                  ], (v) => { draftSqm.link_layer = v; draftSqm.link_preset = "custom"; })),
+                  field("Overhead (bytes)", numberInput(draftSqm.overhead, (v) => {
+                    draftSqm.overhead = v;
+                    draftSqm.link_preset = "custom";
+                  })),
+                  field("Ingress IFB", textInput(draftSqm.ifb, (v) => { draftSqm.ifb = v; }, { placeholder: "ifb0" })),
+                ]),
+                field("Custom DSCP priority rules", el("div", { class: "flex flex-col gap-2" }, [
+                  rulesBox,
+                  btn("+ Add DSCP rule", () => {
+                    draftSqm.dscp_rules.push({
+                      name: "Game / Call",
+                      protocol: "udp",
+                      port: "7777",
+                      class: "voice",
+                      enabled: true,
+                    });
+                    renderRules();
+                  }, "ghost", true),
+                ])),
               );
             },
           },
@@ -3533,26 +3792,154 @@ export function createNetworkPage(): PageHandle {
           markDirty();
           rerender();
         },
-        { finishLabel: "Save changes" },
+        { finishLabel: "Save draft" },
       );
     }
 
+    async function applySqmNow(): Promise<void> {
+      if (sqmBusyApply || !draft) return;
+      sqmBusyApply = true;
+      rerender();
+      try {
+        const appliedSqm = normalizeSqm(draft.sqm);
+        const res = await networkApi.sqmApply(appliedSqm);
+        sqmStatsCache = res.stats;
+        draft.sqm = appliedSqm;
+        showToast({ tone: "ok", title: "QoS applied live", message: res.detail });
+      } catch (err) {
+        showToast({ tone: "error", title: "QoS apply failed", message: errorText(err) });
+      } finally {
+        sqmBusyApply = false;
+        renderAll();
+      }
+    }
+
+    const activeFlags = [
+      sqm.diffserv4 ? "diffserv4" : null,
+      sqm.nat ? "nat" : null,
+      sqm.ack_filter ? "ack-filter" : null,
+      sqm.wash ? "wash" : null,
+      !sqm.split_gso ? "no-split-gso" : null,
+      sqm.autorate_ingress ? "autorate" : null,
+      sqm.rtt_preset !== "auto" ? `rtt:${sqm.rtt_preset}` : null,
+      sqm.dscp_mark ? `DSCP mangle (${sqm.dscp_rules.length} custom)` : null,
+    ].filter(Boolean);
+
+    const applyQosBtn = btn(
+      sqmBusyApply ? "Applying…" : "Apply QoS now",
+      () => void applySqmNow(),
+      "primary",
+      true,
+    ) as HTMLButtonElement;
+    applyQosBtn.disabled = sqmBusyApply;
+
     sectionCard.body.append(
       rowLine({
-        name: sqm.enabled ? "Shaping traffic" : "Not shaping traffic",
+        name: sqm.enabled ? "CAKE shaping configured" : "Traffic shaping disabled",
         sub: sqm.enabled
-          ? `${sqm.interface} · down ${sqm.download_kbps} / up ${sqm.upload_kbps} kbit/s`
-          : "One large transfer can raise latency for everything else",
-        tags: [toggleBadge(sqm.enabled, () => {
-          sqm.enabled = !sqm.enabled;
-          markDirty();
-          rerender();
-        }, "QoS shaping")],
-        actions: [btn("Edit", () => openSqmWizard(), "ghost", true)],
+          ? `${sqm.interface || "no WAN"} (${sqm.ifb}) · ↓ ${(sqm.download_kbps / 1000).toFixed(1)} Mbps / ↑ ${(sqm.upload_kbps / 1000).toFixed(1)} Mbps · overhead ${sqm.overhead}B (${sqm.link_layer})`
+          : "Enable CAKE to eliminate bufferbloat and cap per-device bandwidth",
+        tags: [
+          toggleBadge(sqm.enabled, () => {
+            draft!.sqm.enabled = !draft!.sqm.enabled;
+            markDirty();
+            rerender();
+          }, "QoS shaping"),
+          ...activeFlags.map((flag) => badge(flag!, "muted")),
+        ],
+        actions: [
+          applyQosBtn,
+          btn("Edit", () => openSqmWizard(), "ghost", true),
+        ],
       }),
     );
 
-    return el("div", { class: "flex flex-col gap-2" }, [sectionCard.root]);
+    const renderDirectionCard = (title: string, dir: SqmDirectionStats | null): HTMLElement => {
+      const box = el("div", { class: "rounded-md border border-neutral-800/90 bg-neutral-950/60 p-3 flex flex-col gap-2" });
+      if (!dir) {
+        box.append(
+          el("div", { class: "flex items-center justify-between" }, [
+            el("span", { class: "text-[12px] font-medium text-neutral-300", text: title }),
+            badge("no qdisc", "muted"),
+          ]),
+          el("div", { class: "text-[11px] text-neutral-500", text: "Click “Apply QoS now” with SQM enabled to attach CAKE on this interface." }),
+        );
+        return box;
+      }
+      const totalSent = Math.max(1, dir.tins.reduce((acc, t) => acc + t.sent_bytes, 0));
+      const bwMbps = dir.bandwidth_bps > 0 ? `${(dir.bandwidth_bps / 1_000_000).toFixed(1)} Mbps` : "unbounded";
+      box.append(
+        el("div", { class: "flex flex-wrap items-center justify-between gap-2" }, [
+          el("div", { class: "text-[12px] font-medium text-neutral-100", text: `${title} (${dir.interface})` }),
+          el("div", { class: "flex flex-wrap items-center gap-1.5" }, [
+            badge(bwMbps, "info"),
+            badge(`${fmtNetBytes(dir.bytes)}`, "muted"),
+            badge(`${dir.drops} drops`, dir.drops > 0 ? "warn" : "muted"),
+            badge(`${dir.overlimits} shaped`, "muted"),
+          ]),
+        ]),
+      );
+      if (dir.tins.length > 0) {
+        const tinList = el("div", { class: "flex flex-col gap-1.5 mt-1" });
+        for (const tin of dir.tins) {
+          const pct = Math.min(100, Math.round((tin.sent_bytes / totalSent) * 100));
+          const barColor = tin.name === "Voice"
+            ? "bg-emerald-400"
+            : tin.name === "Video"
+              ? "bg-sky-400"
+              : tin.name === "Bulk"
+                ? "bg-amber-400"
+                : "bg-neutral-400";
+          tinList.append(
+            el("div", { class: "flex flex-col gap-0.5 text-[11px]" }, [
+              el("div", { class: "flex items-center justify-between text-neutral-300" }, [
+                el("span", { text: `${tin.name} · ${fmtNetBytes(tin.sent_bytes)}` }),
+                el("span", {
+                  class: "tabular text-neutral-400",
+                  text: `avg ${fmtDelayUs(tin.avg_delay_us)} · peak ${fmtDelayUs(tin.peak_delay_us)} · ${tin.drops} drops / ${tin.ecn_mark} ecn`,
+                }),
+              ]),
+              el("div", { class: "h-1.5 w-full rounded bg-neutral-900 overflow-hidden" }, [
+                el("div", { class: `h-full ${barColor}`, style: `width: ${pct}%` }),
+              ]),
+            ]),
+          );
+        }
+        box.append(tinList);
+      }
+      return box;
+    };
+
+    liveCard.body.append(
+      el("div", { class: "flex flex-wrap items-center justify-between gap-2 mb-2" }, [
+        el("span", {
+          class: "text-[11px] text-neutral-400",
+          text: sqmStatsCache
+            ? `Updated ${new Date(sqmStatsCache.collected_at_epoch_ms).toLocaleTimeString()} · per-tin delay & packet drops`
+            : "Probing tc qdisc CAKE statistics…",
+        }),
+        el("div", { class: "flex items-center gap-1.5" }, [
+          btn(
+            sqmAutoRefresh ? "Live 4s: on" : "Live 4s: off",
+            () => {
+              sqmAutoRefresh = !sqmAutoRefresh;
+              if (!sqmAutoRefresh) stopSqmPoll();
+              else ensureSqmPoll();
+              renderAll();
+            },
+            sqmAutoRefresh ? "default" : "ghost",
+            true,
+          ),
+          btn("Refresh stats", () => void loadSqmStats(false), "ghost", true),
+        ]),
+      ]),
+      el("div", { class: "grid grid-cols-1 lg:grid-cols-2 gap-2" }, [
+        renderDirectionCard("Upload (Egress)", sqmStatsCache?.egress ?? null),
+        renderDirectionCard("Download (Ingress)", sqmStatsCache?.ingress ?? null),
+      ]),
+    );
+
+    return el("div", { class: "flex flex-col gap-2" }, [sectionCard.root, liveCard.root]);
   }
 
   // --- tab: tunnel -------------------------------------------------------
@@ -4231,6 +4618,7 @@ export function createNetworkPage(): PageHandle {
     onHide: () => {
       stopCountdown();
       stopClientsPoll();
+      stopSqmPoll();
     },
   };
 }

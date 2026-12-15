@@ -9,10 +9,55 @@
 
 use std::fmt::Write;
 
+use serde::Serialize;
+
 use crate::networking::model::NetworkConfig;
+use crate::networking::runner::Runner;
 
 /// One `program [args…]` invocation.
 pub type Command = (String, Vec<String>);
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct SqmTinStat {
+    pub name: String,
+    pub sent_bytes: u64,
+    pub sent_packets: u64,
+    pub drops: u64,
+    pub ecn_mark: u64,
+    pub ack_drops: u64,
+    pub peak_delay_us: u64,
+    pub avg_delay_us: u64,
+    pub base_delay_us: u64,
+    pub sparse_flows: u64,
+    pub bulk_flows: u64,
+    pub unresponsive_flows: u64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct SqmDirectionStats {
+    pub interface: String,
+    pub kind: String,
+    pub bandwidth_bps: u64,
+    pub bytes: u64,
+    pub packets: u64,
+    pub drops: u64,
+    pub overlimits: u64,
+    pub backlog_bytes: u64,
+    pub memory_used: u64,
+    pub memory_limit: u64,
+    pub capacity_estimate_bps: u64,
+    pub tins: Vec<SqmTinStat>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SqmLiveStats {
+    pub enabled: bool,
+    pub interface: String,
+    pub ifb: String,
+    pub egress: Option<SqmDirectionStats>,
+    pub ingress: Option<SqmDirectionStats>,
+    pub collected_at_epoch_ms: u64,
+}
 
 /// CAKE parameters shared by both directions.
 fn cake_args(download: bool, config: &NetworkConfig) -> Vec<String> {
@@ -33,6 +78,25 @@ fn cake_args(download: bool, config: &NetworkConfig) -> Vec<String> {
     } else {
         "dual-srchost".to_string()
     });
+    if sqm.nat {
+        args.push("nat".to_string());
+    }
+    if !download && sqm.ack_filter {
+        args.push("ack-filter".to_string());
+    }
+    if download && sqm.wash {
+        args.push("wash".to_string());
+    }
+    if !sqm.split_gso {
+        args.push("no-split-gso".to_string());
+    }
+    if download && sqm.autorate_ingress {
+        args.push("autorate-ingress".to_string());
+    }
+    let rtt = sqm.rtt_preset.trim();
+    if !rtt.is_empty() && rtt != "auto" && rtt != "internet" {
+        args.push(rtt.to_string());
+    }
     if sqm.overhead != 0 {
         args.push("overhead".to_string());
         args.push(sqm.overhead.to_string());
@@ -179,6 +243,136 @@ pub fn script(config: &NetworkConfig) -> String {
     out
 }
 
+fn tin_label(total: usize, idx: usize) -> String {
+    match (total, idx) {
+        (4, 0) => "Bulk".to_string(),
+        (4, 1) => "Best Effort".to_string(),
+        (4, 2) => "Video".to_string(),
+        (4, 3) => "Voice".to_string(),
+        (3, 0) => "Bulk".to_string(),
+        (3, 1) => "Best Effort".to_string(),
+        (3, 2) => "Voice".to_string(),
+        _ => format!("Tin {idx}"),
+    }
+}
+
+/// Parse `tc -s -j qdisc show dev <iface>` JSON output for CAKE stats.
+pub fn parse_tc_cake_json(interface: &str, json_text: &str) -> Option<SqmDirectionStats> {
+    let arr: Vec<serde_json::Value> = serde_json::from_str(json_text.trim()).ok()?;
+    let cake = arr
+        .into_iter()
+        .find(|item| item.get("kind").and_then(|v| v.as_str()) == Some("cake"))?;
+
+    let raw_tins = cake
+        .get("tins")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let total_tins = raw_tins.len();
+    let tins = raw_tins
+        .into_iter()
+        .enumerate()
+        .map(|(idx, tin)| SqmTinStat {
+            name: tin_label(total_tins, idx),
+            sent_bytes: tin.get("sent_bytes").and_then(|v| v.as_u64()).unwrap_or(0),
+            sent_packets: tin
+                .get("sent_packets")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0),
+            drops: tin.get("drops").and_then(|v| v.as_u64()).unwrap_or(0),
+            ecn_mark: tin.get("ecn_mark").and_then(|v| v.as_u64()).unwrap_or(0),
+            ack_drops: tin.get("ack_drops").and_then(|v| v.as_u64()).unwrap_or(0),
+            peak_delay_us: tin
+                .get("peak_delay_us")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0),
+            avg_delay_us: tin
+                .get("avg_delay_us")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0),
+            base_delay_us: tin
+                .get("base_delay_us")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0),
+            sparse_flows: tin
+                .get("sparse_flows")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0),
+            bulk_flows: tin.get("bulk_flows").and_then(|v| v.as_u64()).unwrap_or(0),
+            unresponsive_flows: tin
+                .get("unresponsive_flows")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0),
+        })
+        .collect();
+
+    let bandwidth_bps = cake
+        .get("options")
+        .and_then(|opts| opts.get("bandwidth"))
+        .and_then(|v| v.as_u64())
+        .map(|bytes_per_sec| bytes_per_sec.saturating_mul(8))
+        .unwrap_or(0);
+
+    Some(SqmDirectionStats {
+        interface: interface.to_string(),
+        kind: "cake".to_string(),
+        bandwidth_bps,
+        bytes: cake.get("bytes").and_then(|v| v.as_u64()).unwrap_or(0),
+        packets: cake.get("packets").and_then(|v| v.as_u64()).unwrap_or(0),
+        drops: cake.get("drops").and_then(|v| v.as_u64()).unwrap_or(0),
+        overlimits: cake
+            .get("overlimits")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0),
+        backlog_bytes: cake.get("backlog").and_then(|v| v.as_u64()).unwrap_or(0),
+        memory_used: cake
+            .get("memory_used")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0),
+        memory_limit: cake
+            .get("memory_limit")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0),
+        capacity_estimate_bps: cake
+            .get("capacity_estimate")
+            .and_then(|v| v.as_u64())
+            .map(|bytes_per_sec| bytes_per_sec.saturating_mul(8))
+            .unwrap_or(0),
+        tins,
+    })
+}
+
+fn probe_iface_stats(iface: &str, runner: &dyn Runner) -> Option<SqmDirectionStats> {
+    if iface.trim().is_empty() {
+        return None;
+    }
+    let out = runner
+        .call("tc", &["-s", "-j", "qdisc", "show", "dev", iface])
+        .ok()?;
+    if !out.success() {
+        return None;
+    }
+    parse_tc_cake_json(iface, &out.stdout)
+}
+
+/// Probe live CAKE qdisc stats on WAN egress and IFB ingress.
+pub fn probe_stats(config: &NetworkConfig, runner: &dyn Runner) -> SqmLiveStats {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let iface = config.sqm.interface.trim();
+    let ifb = config.sqm.ifb.trim();
+    SqmLiveStats {
+        enabled: config.sqm.enabled,
+        interface: iface.to_string(),
+        ifb: ifb.to_string(),
+        egress: probe_iface_stats(iface, runner),
+        ingress: probe_iface_stats(ifb, runner),
+        collected_at_epoch_ms: now_ms,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,6 +394,9 @@ mod tests {
                 overhead: 38,
                 diffserv4: true,
                 ifb: "ifb0".to_string(),
+                nat: false,
+                split_gso: true,
+                ..SqmConfig::default()
             },
             ..NetworkConfig::default()
         }
@@ -273,5 +470,63 @@ mod tests {
         assert_eq!(rendered[0], "tc qdisc del dev eth0 root");
         assert_eq!(rendered[1], "tc qdisc del dev eth0 ingress");
         assert_eq!(rendered[2], "tc qdisc del dev ifb0 root");
+    }
+
+    #[test]
+    fn extended_cake_flags_emit_on_appropriate_directions() {
+        let mut config = sqm_config();
+        config.sqm.nat = true;
+        config.sqm.ack_filter = true;
+        config.sqm.wash = true;
+        config.sqm.autorate_ingress = true;
+        config.sqm.split_gso = false;
+        config.sqm.rtt_preset = "metro".to_string();
+
+        let commands = apply_commands(&config);
+        let egress = format!("{} {}", commands[0].0, commands[0].1.join(" "));
+        let ingress = format!(
+            "{} {}",
+            commands.last().expect("ingress").0,
+            commands.last().expect("ingress").1.join(" ")
+        );
+        assert!(egress.contains("nat ack-filter no-split-gso metro"), "{egress}");
+        assert!(!egress.contains("wash"), "{egress}");
+        assert!(
+            ingress.contains("nat wash no-split-gso autorate-ingress metro"),
+            "{ingress}"
+        );
+        assert!(!ingress.contains("ack-filter"), "{ingress}");
+    }
+
+    #[test]
+    fn parses_tc_cake_json_with_four_tins() {
+        let sample = r#"[
+          {
+            "kind": "cake",
+            "handle": "8001:",
+            "options": { "bandwidth": 10000000 },
+            "bytes": 987654321,
+            "packets": 123456,
+            "drops": 14,
+            "overlimits": 42,
+            "backlog": 0,
+            "memory_used": 65536,
+            "memory_limit": 4194304,
+            "capacity_estimate": 10000000,
+            "tins": [
+              { "sent_bytes": 1000, "sent_packets": 10, "drops": 2, "ecn_mark": 1, "ack_drops": 0, "peak_delay_us": 4500, "avg_delay_us": 1200, "base_delay_us": 200, "sparse_flows": 1, "bulk_flows": 2, "unresponsive_flows": 0 },
+              { "sent_bytes": 5000, "sent_packets": 50, "drops": 12, "ecn_mark": 0, "ack_drops": 4, "peak_delay_us": 2200, "avg_delay_us": 600, "base_delay_us": 100, "sparse_flows": 3, "bulk_flows": 1, "unresponsive_flows": 0 },
+              { "sent_bytes": 2000, "sent_packets": 20, "drops": 0, "ecn_mark": 0, "ack_drops": 0, "peak_delay_us": 800, "avg_delay_us": 250, "base_delay_us": 50, "sparse_flows": 2, "bulk_flows": 0, "unresponsive_flows": 0 },
+              { "sent_bytes": 900, "sent_packets": 30, "drops": 0, "ecn_mark": 0, "ack_drops": 0, "peak_delay_us": 300, "avg_delay_us": 90, "base_delay_us": 20, "sparse_flows": 1, "bulk_flows": 0, "unresponsive_flows": 0 }
+            ]
+          }
+        ]"#;
+        let parsed = parse_tc_cake_json("eth0", sample).expect("parsed cake");
+        assert_eq!(parsed.bandwidth_bps, 80_000_000);
+        assert_eq!(parsed.drops, 14);
+        assert_eq!(parsed.tins.len(), 4);
+        assert_eq!(parsed.tins[0].name, "Bulk");
+        assert_eq!(parsed.tins[3].name, "Voice");
+        assert_eq!(parsed.tins[3].peak_delay_us, 300);
     }
 }

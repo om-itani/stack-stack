@@ -44,23 +44,65 @@ pub async fn serve(headers: HeaderMap, uri: Uri) -> Response {
         .unwrap_or_else(|| (StatusCode::NOT_FOUND, "not found").into_response())
 }
 
+fn pick_precompressed<'a>(
+    headers: &HeaderMap,
+    path: &str,
+) -> Option<(rust_embed::EmbeddedFile, &'static str)> {
+    let ae = headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ae.contains("br")
+        && let Some(br) = Assets::get(&format!("{path}.br"))
+    {
+        return Some((br, "br"));
+    }
+    if ae.contains("gzip")
+        && let Some(gz) = Assets::get(&format!("{path}.gz"))
+    {
+        return Some((gz, "gzip"));
+    }
+    None
+}
+
+fn embedded_bytes(file: rust_embed::EmbeddedFile) -> Bytes {
+    match file.data {
+        Cow::Borrowed(slice) => Bytes::from_static(slice),
+        Cow::Owned(vec) => Bytes::from(vec),
+    }
+}
+
 fn asset(headers: &HeaderMap, path: &str) -> Option<Response> {
-    let file = Assets::get(path)?;
+    if path.ends_with(".br") || path.ends_with(".gz") {
+        return None;
+    }
+    let raw_file = Assets::get(path)?;
     let mime = mime_guess::from_path(path).first_or_octet_stream();
 
     // Vite fingerprints assets by hash, so they are immutable forever.
     if path.starts_with("assets/") {
-        let body = match file.data {
-            Cow::Borrowed(slice) => Bytes::from_static(slice),
-            Cow::Owned(vec) => Bytes::from(vec),
-        };
+        if let Some((compressed, enc)) = pick_precompressed(headers, path) {
+            return Some(
+                (
+                    [
+                        (header::CONTENT_TYPE, mime.as_ref()),
+                        (header::CACHE_CONTROL, IMMUTABLE),
+                        (header::CONTENT_ENCODING, enc),
+                        (header::VARY, "accept-encoding"),
+                    ],
+                    embedded_bytes(compressed),
+                )
+                    .into_response(),
+            );
+        }
         return Some(
             (
                 [
                     (header::CONTENT_TYPE, mime.as_ref()),
                     (header::CACHE_CONTROL, IMMUTABLE),
                 ],
-                body,
+                embedded_bytes(raw_file),
             )
                 .into_response(),
         );
@@ -88,10 +130,21 @@ fn asset(headers: &HeaderMap, path: &str) -> Option<Response> {
         );
     }
 
-    let body = match file.data {
-        Cow::Borrowed(slice) => Bytes::from_static(slice),
-        Cow::Owned(vec) => Bytes::from(vec),
-    };
+    if let Some((compressed, enc)) = pick_precompressed(headers, path) {
+        return Some(
+            (
+                [
+                    (header::CONTENT_TYPE, mime.as_ref()),
+                    (header::CACHE_CONTROL, NO_CACHE),
+                    (header::ETAG, etag.as_str()),
+                    (header::CONTENT_ENCODING, enc),
+                    (header::VARY, "accept-encoding"),
+                ],
+                embedded_bytes(compressed),
+            )
+                .into_response(),
+        );
+    }
 
     Some(
         (
@@ -100,7 +153,7 @@ fn asset(headers: &HeaderMap, path: &str) -> Option<Response> {
                 (header::CACHE_CONTROL, NO_CACHE),
                 (header::ETAG, etag.as_str()),
             ],
-            body,
+            embedded_bytes(raw_file),
         )
             .into_response(),
     )
@@ -160,6 +213,19 @@ mod tests {
                 res.headers().get(header::CONTENT_TYPE).unwrap(),
                 "text/html"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn serves_precompressed_brotli_when_present_and_accepted() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip, deflate, br"));
+        let uri: Uri = "/".parse().unwrap();
+        let res = serve(headers, uri).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        if Assets::get("index.html.br").is_some() {
+            assert_eq!(res.headers().get(header::CONTENT_ENCODING).unwrap(), "br");
+            assert_eq!(res.headers().get(header::VARY).unwrap(), "accept-encoding");
         }
     }
 }

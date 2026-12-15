@@ -19,11 +19,26 @@ use crate::networking::model::{FirewallPolicy, FirewallRule, NetworkConfig};
 /// Name of the single generated table; `nft -f` replaces its contents wholesale.
 pub const TABLE: &str = "stackstack";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceCap {
+    pub ip: Ipv4Addr,
+    pub download_kbps: Option<u32>,
+    pub upload_kbps: Option<u32>,
+}
+
 pub fn render(config: &NetworkConfig) -> String {
-    render_with_blocked_clients(config, &[])
+    render_with_policies(config, &[], &[])
 }
 
 pub fn render_with_blocked_clients(config: &NetworkConfig, blocked_clients: &[Ipv4Addr]) -> String {
+    render_with_policies(config, blocked_clients, &[])
+}
+
+pub fn render_with_policies(
+    config: &NetworkConfig,
+    blocked_clients: &[Ipv4Addr],
+    caps: &[DeviceCap],
+) -> String {
     let lan_interfaces = config.lan_interfaces();
     let lan_networks: Vec<Ipv4Net> = config.lan_networks();
     let wan = config.wan_interface();
@@ -36,14 +51,97 @@ pub fn render_with_blocked_clients(config: &NetworkConfig, blocked_clients: &[Ip
     let _ = writeln!(out, "table inet {TABLE} {{");
 
     render_sets(&mut out, &lan_networks, blocked_clients);
+    render_device_caps(&mut out, caps);
     render_input(&mut out, config, &lan_interfaces, &lan_networks);
     render_forward(&mut out, config, wan, &lan_networks);
+    render_qos_dscp(&mut out, config);
     render_output(&mut out);
     render_postrouting(&mut out, wan);
     render_prerouting(&mut out, config, wan);
 
     let _ = writeln!(out, "}}");
     out
+}
+
+pub fn device_cap_rules(cap: &DeviceCap) -> Vec<String> {
+    let mut rules = Vec::new();
+    if let Some(up) = cap.upload_kbps.filter(|v| *v > 0) {
+        let kbytes = (up / 8).max(1);
+        let burst = (kbytes / 2).max(16);
+        rules.push(format!(
+            "ip saddr {} limit rate over {kbytes} kbytes/second burst {burst} kbytes drop",
+            cap.ip
+        ));
+    }
+    if let Some(down) = cap.download_kbps.filter(|v| *v > 0) {
+        let kbytes = (down / 8).max(1);
+        let burst = (kbytes / 2).max(16);
+        rules.push(format!(
+            "ip daddr {} limit rate over {kbytes} kbytes/second burst {burst} kbytes drop",
+            cap.ip
+        ));
+    }
+    rules
+}
+
+fn render_device_caps(out: &mut String, caps: &[DeviceCap]) {
+    let _ = writeln!(out, "  chain device_caps {{");
+    for cap in caps {
+        for rule in device_cap_rules(cap) {
+            let _ = writeln!(out, "    {rule}");
+        }
+    }
+    let _ = writeln!(out, "  }}");
+}
+
+pub fn qos_dscp_rules(config: &NetworkConfig) -> Vec<String> {
+    if !config.sqm.enabled || !config.sqm.dscp_mark {
+        return Vec::new();
+    }
+    let mut rules = vec![
+        "udp dport { 3478-3479, 5060-5061, 7777, 15000-15010, 27000-27100, 3074 } ip dscp set ef".to_string(),
+        "tcp dport { 873, 6881-6999, 51413 } ip dscp set cs1".to_string(),
+    ];
+    for rule in config.sqm.dscp_rules.iter().filter(|r| r.enabled) {
+        let dscp = match rule.class.as_str() {
+            "voice" => "ef",
+            "video" => "cs4",
+            "bulk" => "cs1",
+            _ => "cs0",
+        };
+        let port = rule.port.trim();
+        let comment = sanitize_comment(&rule.name)
+            .map(|c| format!(" comment \"{c}\""))
+            .unwrap_or_default();
+        if port.is_empty() {
+            rules.push(format!(
+                "meta l4proto {} ip dscp set {dscp}{comment}",
+                rule.protocol
+            ));
+        } else {
+            rules.push(format!(
+                "{} dport {port} ip dscp set {dscp}{comment}",
+                rule.protocol
+            ));
+        }
+    }
+    rules
+}
+
+fn render_qos_dscp(out: &mut String, config: &NetworkConfig) {
+    let rules = qos_dscp_rules(config);
+    if rules.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "  chain qos_dscp {{");
+    let _ = writeln!(
+        out,
+        "    type filter hook forward priority mangle; policy accept;"
+    );
+    for rule in rules {
+        let _ = writeln!(out, "    {rule}");
+    }
+    let _ = writeln!(out, "  }}");
 }
 
 fn render_sets(out: &mut String, lan_networks: &[Ipv4Net], blocked_clients: &[Ipv4Addr]) {
@@ -153,10 +251,16 @@ fn render_input(
                     out,
                     "    ip saddr {{ {sources} }} tcp dport {{ {ports} }} accept"
                 );
+                if scoped.contains(&443) {
+                    let _ = writeln!(out, "    ip saddr {{ {sources} }} udp dport 443 accept");
+                }
             }
             None => {
                 let _ = writeln!(out, "    # management stays reachable from any interface");
                 let _ = writeln!(out, "    tcp dport {{ {ports} }} accept");
+                if scoped.contains(&443) {
+                    let _ = writeln!(out, "    udp dport 443 accept");
+                }
             }
         }
     }
@@ -197,6 +301,7 @@ fn render_forward(
         "    type filter hook forward priority filter; policy drop;"
     );
     let _ = writeln!(out, "    ip saddr @blocked_clients drop");
+    let _ = writeln!(out, "    jump device_caps");
     let _ = writeln!(out, "    ct state established,related accept");
 
     for policy in config
@@ -763,5 +868,30 @@ mod tests {
         // Never added to chain input so admin/router stay reachable.
         let fwd_pos = ruleset.find("chain forward").expect("forward");
         assert!(!ruleset[..fwd_pos].contains("@blocked_clients"));
+    }
+
+    #[test]
+    fn renders_qos_dscp_and_device_caps_chains() {
+        let mut config = router_config();
+        config.sqm.enabled = true;
+        config.sqm.dscp_mark = true;
+        config.sqm.dscp_rules.push(crate::networking::model::DscpRule {
+            name: "Satisfactory".to_string(),
+            protocol: "udp".to_string(),
+            port: "7777".to_string(),
+            class: "voice".to_string(),
+            enabled: true,
+        });
+        let cap = DeviceCap {
+            ip: "10.0.0.88".parse().expect("ip"),
+            download_kbps: Some(25_000),
+            upload_kbps: Some(8_000),
+        };
+        let ruleset = render_with_policies(&config, &[], &[cap]);
+        assert!(ruleset.contains("chain qos_dscp {"));
+        assert!(ruleset.contains("udp dport 7777 ip dscp set ef comment \"Satisfactory\""));
+        assert!(ruleset.contains("ip saddr 10.0.0.88 limit rate over 1000 kbytes/second"));
+        assert!(ruleset.contains("ip daddr 10.0.0.88 limit rate over 3125 kbytes/second"));
+        assert!(ruleset.contains("jump device_caps"));
     }
 }

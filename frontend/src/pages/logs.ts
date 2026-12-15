@@ -373,11 +373,12 @@ export function createLogsPage(): PageHandle {
     }
   });
 
+  const auditRowCache = new WeakMap<AuditEntry, HTMLElement>();
+
   function renderAuditRows(): void {
-    auditTbody.replaceChildren();
     countBadge.textContent = `${auditEntries.length} audit events`;
     if (auditEntries.length === 0) {
-      auditTbody.append(
+      auditTbody.replaceChildren(
         el("tr", {}, [
           el("td", {
             colspan: "5",
@@ -388,14 +389,16 @@ export function createLogsPage(): PageHandle {
       );
       return;
     }
+    const desired: HTMLElement[] = [];
     for (const entry of auditEntries) {
-      const tone = entry.action.includes("delete") || entry.action.includes("revoke") || entry.action.includes("disable")
-        ? "warn"
-        : entry.action.includes("fail") || entry.action.includes("error")
-          ? "err"
-          : "info";
-      auditTbody.append(
-        el("tr", { class: "border-b border-white/[0.04] hover:bg-white/[0.02]" }, [
+      let tr = auditRowCache.get(entry);
+      if (!tr) {
+        const tone = entry.action.includes("delete") || entry.action.includes("revoke") || entry.action.includes("disable")
+          ? "warn"
+          : entry.action.includes("fail") || entry.action.includes("error")
+            ? "err"
+            : "info";
+        tr = el("tr", { class: "cv-row border-b border-white/[0.04] hover:bg-white/[0.02]" }, [
           el("td", {
             class: "tabular whitespace-nowrap px-2.5 py-1.5 text-neutral-400",
             text: entry.unix ? new Date(entry.unix * 1000).toLocaleString() : entry.timestamp,
@@ -404,8 +407,29 @@ export function createLogsPage(): PageHandle {
           el("td", { class: "px-2.5 py-1.5" }, [badge(entry.action, tone)]),
           el("td", { class: "px-2.5 py-1.5 text-neutral-300", text: entry.target || "—" }),
           el("td", { class: "break-all px-2.5 py-1.5 text-neutral-400", text: entry.detail || "—" }),
-        ]),
-      );
+        ]);
+        auditRowCache.set(entry, tr);
+      }
+      desired.push(tr);
+    }
+    const wanted = new Set(desired);
+    let cursor: ChildNode | null = auditTbody.firstChild;
+    for (const row of desired) {
+      while (cursor && cursor !== row && !wanted.has(cursor as HTMLElement)) {
+        const next = cursor.nextSibling;
+        cursor.remove();
+        cursor = next;
+      }
+      if (cursor !== row) {
+        auditTbody.insertBefore(row, cursor);
+      } else {
+        cursor = cursor.nextSibling;
+      }
+    }
+    while (cursor) {
+      const next = cursor.nextSibling;
+      cursor.remove();
+      cursor = next;
     }
   }
 
@@ -500,8 +524,12 @@ export function createLogsPage(): PageHandle {
     unitHost.replaceChildren(replacement.root);
   }
 
+  const logRowCache = new WeakMap<LogEntry, HTMLElement>();
+
   function renderLogRow(entry: LogEntry): HTMLElement {
-    const tr = el("tr", { class: "hover:bg-white/[0.03] border-b border-[var(--line)]/50 transition-colors leading-relaxed" });
+    const cached = logRowCache.get(entry);
+    if (cached) return cached;
+    const tr = el("tr", { class: "cv-row hover:bg-white/[0.03] border-b border-[var(--line)]/50 transition-colors leading-relaxed" });
 
     const timeTd = el("td", { class: "px-2 py-0.5 whitespace-nowrap text-neutral-500 tabular" });
     timeTd.textContent = formatTime(entry.ts_ms);
@@ -523,13 +551,13 @@ export function createLogsPage(): PageHandle {
     });
 
     tr.append(timeTd, levelTd, unitTd, msgTd);
+    logRowCache.set(entry, tr);
     return tr;
   }
 
   function renderTable(): void {
-    tableBody.replaceChildren();
     if (!loaded && entries.length === 0) {
-      tableBody.append(
+      tableBody.replaceChildren(
         el("tr", { "data-empty": "true" }, [
           el("td", { colspan: "4", class: "px-3 py-6 text-center text-neutral-400" }, [
             el("span", { class: "animate-pulse", text: "Loading system journal…" }),
@@ -553,7 +581,7 @@ export function createLogsPage(): PageHandle {
     countBadge.textContent = `${visible.length} lines`;
 
     if (visible.length === 0) {
-      tableBody.append(
+      tableBody.replaceChildren(
         el("tr", { "data-empty": "true" }, [
           el("td", { colspan: "4", class: "px-3 py-6 text-center text-neutral-500" }, [
             emptyNote(
@@ -569,8 +597,25 @@ export function createLogsPage(): PageHandle {
       return;
     }
 
-    for (const entry of visible) {
-      tableBody.append(renderLogRow(entry));
+    const desired = visible.map(renderLogRow);
+    const wanted = new Set(desired);
+    let cursor: ChildNode | null = tableBody.firstChild;
+    for (const row of desired) {
+      while (cursor && cursor !== row && !wanted.has(cursor as HTMLElement)) {
+        const next = cursor.nextSibling;
+        cursor.remove();
+        cursor = next;
+      }
+      if (cursor !== row) {
+        tableBody.insertBefore(row, cursor);
+      } else {
+        cursor = cursor.nextSibling;
+      }
+    }
+    while (cursor) {
+      const next = cursor.nextSibling;
+      cursor.remove();
+      cursor = next;
     }
   }
 

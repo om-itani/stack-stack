@@ -41,7 +41,6 @@ use axum::extract::State;
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router, middleware};
 use serde::Serialize;
-use tower_http::compression::CompressionLayer;
 
 use crate::containers::host;
 use crate::containers::model::HostIp;
@@ -52,11 +51,9 @@ use crate::system::metrics::Snapshot;
 const STACK_BODY_LIMIT: usize = 1024 * 1024;
 
 pub fn router(state: AppState) -> Router {
-    // Static assets get gzip; API JSON does not (it is small, and compressing it
-    // costs CPU on every poll without saving meaningful bytes).
-    let assets_router = Router::<AppState>::new()
-        .fallback(assets::serve)
-        .layer(CompressionLayer::new());
+    // Embedded UI assets already ship compile-time .br / .gz variants in `frontend/dist`,
+    // served zero-copy directly by `assets::serve` with zero runtime gzip CPU.
+    let assets_router = Router::<AppState>::new().fallback(assets::serve);
 
     Router::new()
         .route("/api/auth/setup", post(auth::setup))
@@ -197,6 +194,8 @@ pub fn router(state: AppState) -> Router {
             get(network::blocklists_lookup),
         )
         .route("/api/network/apply", post(network::apply))
+        .route("/api/network/sqm/stats", get(network::sqm_stats))
+        .route("/api/network/sqm/apply", post(network::sqm_apply))
         .route("/api/network/confirm", post(network::confirm))
         .route("/api/network/clients", get(network::clients))
         .route("/api/network/clients/presets", get(network::client_presets))
@@ -512,6 +511,7 @@ async fn health(State(state): State<AppState>) -> Json<Health> {
 /// Null until the first tick has completed. Returns the shared `Arc` rather than
 /// deep-cloning the snapshot: `Arc<Snapshot>` serialises transparently.
 async fn system_snapshot(State(state): State<AppState>) -> Json<Option<Arc<Snapshot>>> {
+    state.telemetry_wake.notify_one();
     Json(state.latest_snapshot())
 }
 

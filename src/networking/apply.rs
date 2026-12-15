@@ -263,7 +263,18 @@ fn ensure_address(runner: &dyn Runner, name: &str, address: &str) -> Result<(), 
 /// not weaken the host's own filtering.
 fn apply_forwarding(config: &NetworkConfig, runner: &dyn Runner, steps: &mut Vec<StepResult>) {
     #[cfg(unix)]
-    let _ = std::fs::write("/proc/sys/net/netfilter/nf_conntrack_acct", b"1");
+    {
+        let _ = std::fs::write("/proc/sys/net/netfilter/nf_conntrack_acct", b"1");
+        let _ = std::fs::write("/proc/sys/net/core/rmem_max", b"7500000");
+        let _ = std::fs::write("/proc/sys/net/core/wmem_max", b"7500000");
+        let sysctl_conf = std::path::Path::new("/etc/sysctl.d/99-stack-stack-net.conf");
+        if std::path::Path::new("/etc/sysctl.d").is_dir() && !sysctl_conf.exists() {
+            let _ = std::fs::write(
+                sysctl_conf,
+                "net.netfilter.nf_conntrack_acct = 1\nnet.core.rmem_max = 7500000\nnet.core.wmem_max = 7500000\n",
+            );
+        }
+    }
     let outcome = (|| -> Result<String, String> {
         let Some(wan) = config
             .interfaces
@@ -340,7 +351,8 @@ fn apply_firewall(
     let outcome = (|| -> Result<(String, Option<String>), String> {
         let discovered = crate::networking::clients::discover(config, runner);
         let blocked_ips = crate::networking::clients::blocked_client_ips(config, &discovered);
-        let ruleset = nftables::render_with_blocked_clients(config, &blocked_ips);
+        let device_caps = crate::networking::clients::device_bandwidth_caps(config, &discovered);
+        let ruleset = nftables::render_with_policies(config, &blocked_ips, &device_caps);
         crate::networking::store::write_atomic(&paths.nftables, ruleset.as_bytes())
             .map_err(|err| format!("cannot write {}: {err}", paths.nftables.display()))?;
 
@@ -790,6 +802,98 @@ fn apply_sqm(config: &NetworkConfig, runner: &dyn Runner, steps: &mut Vec<StepRe
         ))
     })();
     step(steps, "sqm", result);
+}
+
+/// Apply CAKE SQM + DSCP rules + per-device bandwidth caps immediately without
+/// triggering a full firewall rollback window.
+pub fn apply_sqm_live(
+    config: &NetworkConfig,
+    runner: &dyn Runner,
+) -> Result<String, crate::error::ApiError> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut warnings: Vec<String> = Vec::new();
+    let clear = sqm::clear_commands(config);
+    run_commands(runner, &clear).map_err(crate::error::ApiError::internal)?;
+
+    let summary = if !config.sqm.enabled {
+        "CAKE shaping disabled; qdiscs cleared".to_string()
+    } else if config.sqm.interface.trim().is_empty() {
+        return Err(crate::error::ApiError::bad_request(
+            "SQM WAN interface is required when SQM is enabled",
+        ));
+    } else {
+        let commands = sqm::apply_commands(config);
+        for (program, args) in commands {
+            let output = runner
+                .run(&program, &args)
+                .map_err(crate::error::ApiError::internal)?;
+            if !output.success() {
+                return Err(crate::error::ApiError::internal(format!(
+                    "{program} {} failed: {}",
+                    args.join(" "),
+                    trimmed(&output.combined())
+                )));
+            }
+        }
+        format!(
+            "CAKE active on {} (↓ {} kbps / ↑ {} kbps)",
+            config.sqm.interface, config.sqm.download_kbps, config.sqm.upload_kbps
+        )
+    };
+
+    #[cfg(unix)]
+    {
+        if let Err(err) = sync_qos_dscp_live(config, runner) {
+            warnings.push(format!("DSCP sync: {err}"));
+        }
+        let discovered = crate::networking::clients::discover(config, runner);
+        let caps = crate::networking::clients::device_bandwidth_caps(config, &discovered);
+        if let Err(err) = crate::networking::clients::sync_device_caps(&caps, runner) {
+            warnings.push(format!("device caps: {err}"));
+        }
+    }
+
+    if warnings.is_empty() {
+        Ok(summary)
+    } else {
+        Ok(format!("{summary} ({})", warnings.join("; ")))
+    }
+}
+
+#[cfg(unix)]
+fn sync_qos_dscp_live(config: &NetworkConfig, runner: &dyn Runner) -> Result<(), String> {
+    let table_check = runner.call("nft", &["list", "table", "inet", "stackstack"])?;
+    if !table_check.success() {
+        return Ok(());
+    }
+    let rules = nftables::qos_dscp_rules(config);
+    if rules.is_empty() {
+        let chain_check = runner.call("nft", &["list", "chain", "inet", "stackstack", "qos_dscp"])?;
+        if chain_check.success() {
+            let flush = runner.call("nft", &["flush", "chain", "inet", "stackstack", "qos_dscp"])?;
+            if !flush.success() {
+                return Err(format!("nft flush qos_dscp failed: {}", trimmed(&flush.combined())));
+            }
+        }
+        return Ok(());
+    }
+    let mut script = String::from(
+        "add chain inet stackstack qos_dscp { type filter hook forward priority mangle; policy accept; }\n\
+         flush chain inet stackstack qos_dscp\n",
+    );
+    for rule in rules {
+        script.push_str("add rule inet stackstack qos_dscp ");
+        script.push_str(&rule);
+        script.push('\n');
+    }
+    let script_path = std::env::temp_dir().join("stack-stack-qos-dscp.nft");
+    crate::networking::store::write_atomic(&script_path, script.as_bytes())
+        .map_err(|err| format!("cannot write {}: {err}", script_path.display()))?;
+    let out = runner.call("nft", &["-f", &script_path.to_string_lossy()])?;
+    if !out.success() {
+        return Err(format!("nft apply qos_dscp failed: {}", trimmed(&out.combined())));
+    }
+    Ok(())
 }
 
 fn run_commands(runner: &dyn Runner, commands: &[(String, Vec<String>)]) -> Result<(), String> {

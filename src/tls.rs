@@ -613,8 +613,29 @@ pub fn renew_due_routes(state: &AppState) -> Vec<String> {
 pub fn preflight(state: &AppState) -> Vec<PortCheck> {
     vec![
         check_port(state.tls.https_port, "https"),
+        check_udp_port(state.tls.https_port, "http3"),
         check_port(state.tls.http_port, "http"),
     ]
+}
+
+fn check_udp_port(port: u16, role: &str) -> PortCheck {
+    match std::net::UdpSocket::bind(("0.0.0.0", port)) {
+        Ok(socket) => {
+            drop(socket);
+            PortCheck {
+                port,
+                role: role.to_string(),
+                available: true,
+                detail: format!("udp port {port} is free (HTTP/3 QUIC ready)"),
+            }
+        }
+        Err(err) => PortCheck {
+            port,
+            role: role.to_string(),
+            available: false,
+            detail: format!("udp port {port} check failed: {err}"),
+        },
+    }
 }
 
 fn check_port(port: u16, role: &str) -> PortCheck {
@@ -684,6 +705,7 @@ pub struct TlsSupervisor {
 struct Supervisor {
     http: tokio::task::JoinHandle<()>,
     https: tokio::task::JoinHandle<()>,
+    http3: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl TlsSupervisor {
@@ -694,7 +716,22 @@ impl TlsSupervisor {
             .is_some_and(|s| !s.http.is_finished() && !s.https.is_finished())
     }
 
-    /// Bind and serve both ports. Idempotent while already running.
+    fn build_server_config(
+        resolver: Arc<CertResolver>,
+        alpn: Vec<Vec<u8>>,
+    ) -> Result<rustls::ServerConfig, ApiError> {
+        let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .map_err(|err| ApiError::internal(format!("cannot configure TLS: {err}")))?
+        .with_no_client_auth()
+        .with_cert_resolver(resolver);
+        config.alpn_protocols = alpn;
+        Ok(config)
+    }
+
+    /// Bind and serve HTTP redirect, HTTPS (HTTP/2 + HTTP/1.1), and HTTP/3 (QUIC UDP).
     pub async fn start(&self, state: AppState) -> Result<(), ApiError> {
         {
             let guard = self.inner.lock().await;
@@ -706,19 +743,19 @@ impl TlsSupervisor {
             }
         }
 
-        let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(|err| ApiError::internal(format!("cannot configure TLS: {err}")))?
-        .with_no_client_auth()
-        .with_cert_resolver(Arc::new(state.tls.resolver.clone()));
-        // HTTP/1.1 only: the admin app and the raw proxy are both HTTP/1.1.
-        config.alpn_protocols = vec![b"http/1.1".to_vec()];
-        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let resolver = Arc::new(state.tls.resolver.clone());
+        let admin_tls = Arc::new(Self::build_server_config(
+            Arc::clone(&resolver),
+            vec![b"h2".to_vec(), b"http/1.1".to_vec()],
+        )?);
+        let proxy_tls = Arc::new(Self::build_server_config(
+            Arc::clone(&resolver),
+            vec![b"http/1.1".to_vec()],
+        )?);
+        let mut quic_tls = Self::build_server_config(resolver, vec![b"h3".to_vec()])?;
+        quic_tls.max_early_data_size = u32::MAX;
 
-        // Bind both before spawning so a failure on either leaves no half-open
-        // front door.
+        // Bind both TCP listeners before spawning so a failure leaves no half-open front door.
         let https = TcpListener::bind(("0.0.0.0", state.tls.https_port))
             .await
             .map_err(|err| {
@@ -738,22 +775,55 @@ impl TlsSupervisor {
 
         let router = crate::web::router(state.clone());
         let http_task = tokio::spawn(accept_http_redirect(state.clone(), http));
-        let https_task = tokio::spawn(accept_https(state.clone(), https, acceptor, router));
+        let https_task = tokio::spawn(accept_https(
+            state.clone(),
+            https,
+            admin_tls,
+            proxy_tls,
+            router.clone(),
+        ));
+
+        // Optional QUIC / HTTP/3 listener on the same UDP port (best-effort so TCP HTTPS always comes up).
+        let http3_task = match quinn::crypto::rustls::QuicServerConfig::try_from(quic_tls) {
+            Ok(quic_crypto) => {
+                let server_cfg = quinn::ServerConfig::with_crypto(Arc::new(quic_crypto));
+                let bind_addr = SocketAddr::from(([0, 0, 0, 0], state.tls.https_port));
+                match quinn::Endpoint::server(server_cfg, bind_addr) {
+                    Ok(endpoint) => {
+                        tracing::info!(udp_port = state.tls.https_port, "HTTP/3 QUIC front door listening");
+                        Some(tokio::spawn(accept_http3(state.clone(), endpoint, router)))
+                    }
+                    Err(err) => {
+                        tracing::warn!(%err, port = state.tls.https_port, "HTTP/3 UDP endpoint unavailable; continuing with HTTP/2 + HTTP/1.1");
+                        None
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::warn!(%err, "could not build HTTP/3 QUIC crypto config");
+                None
+            }
+        };
 
         let mut guard = self.inner.lock().await;
         *guard = Some(Supervisor {
             http: http_task,
             https: https_task,
+            http3: http3_task,
         });
         Ok(())
     }
 
-    /// Stop both listeners and release the ports.
+    /// Stop all front-door listeners and release the ports.
     pub async fn stop(&self) {
         let taken = self.inner.lock().await.take();
         if let Some(supervisor) = taken {
             supervisor.http.abort();
             supervisor.https.abort();
+            if let Some(h3) = supervisor.http3 {
+                h3.abort();
+                let _ = h3.await;
+            }
             let _ = supervisor.http.await;
             let _ = supervisor.https.await;
         }
@@ -763,7 +833,8 @@ impl TlsSupervisor {
 async fn accept_https(
     state: AppState,
     listener: TcpListener,
-    acceptor: tokio_rustls::TlsAcceptor,
+    admin_tls: Arc<rustls::ServerConfig>,
+    proxy_tls: Arc<rustls::ServerConfig>,
     router: axum::Router,
 ) {
     loop {
@@ -777,15 +848,151 @@ async fn accept_https(
         };
         let _ = tcp.set_nodelay(true);
         let state = state.clone();
-        let acceptor = acceptor.clone();
+        let admin_tls = Arc::clone(&admin_tls);
+        let proxy_tls = Arc::clone(&proxy_tls);
         let router = router.clone();
         tokio::spawn(async move {
-            match acceptor.accept(tcp).await {
-                Ok(tls) => dispatch(state, tls, peer, router).await,
-                Err(err) => tracing::debug!(%err, peer = %peer, "TLS handshake failed"),
+            let start = match tokio_rustls::LazyConfigAcceptor::new(
+                rustls::server::Acceptor::default(),
+                tcp,
+            )
+            .await
+            {
+                Ok(start) => start,
+                Err(err) => {
+                    tracing::debug!(%err, peer = %peer, "TLS ClientHello failed");
+                    return;
+                }
+            };
+            let is_admin = {
+                let hello = start.client_hello();
+                let sni = hello.server_name().unwrap_or("");
+                is_admin_host(sni, &state.tls.admin_hostname)
+            };
+            let cfg = if is_admin { admin_tls } else { proxy_tls };
+            let tls = match start.into_stream(cfg).await {
+                Ok(stream) => stream,
+                Err(err) => {
+                    tracing::debug!(%err, peer = %peer, "TLS handshake failed");
+                    return;
+                }
+            };
+            let negotiated_h2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");
+            if is_admin && negotiated_h2 {
+                serve_admin(router, tls, state.tls.https_port).await;
+            } else {
+                dispatch(state, tls, peer, router).await;
             }
         });
     }
+}
+
+async fn accept_http3(state: AppState, endpoint: quinn::Endpoint, router: axum::Router) {
+    while let Some(incoming) = endpoint.accept().await {
+        let state = state.clone();
+        let router = router.clone();
+        tokio::spawn(async move {
+            let conn = match incoming.await {
+                Ok(c) => c,
+                Err(err) => {
+                    tracing::debug!(%err, "QUIC handshake failed");
+                    return;
+                }
+            };
+            let mut h3_conn: h3::server::Connection<h3_quinn::Connection, bytes::Bytes> =
+                match h3::server::Connection::new(h3_quinn::Connection::new(conn)).await {
+                    Ok(c) => c,
+                    Err(err) => {
+                        tracing::debug!(%err, "H3 connection setup failed");
+                        return;
+                    }
+                };
+            loop {
+                match h3_conn.accept().await {
+                    Ok(Some(resolver)) => {
+                        let state = state.clone();
+                        let router = router.clone();
+                        tokio::spawn(async move {
+                            if let Err(err) = handle_h3_request(state, router, resolver).await {
+                                tracing::debug!(%err, "H3 request failed");
+                            }
+                        });
+                    }
+                    Ok(None) => break,
+                    Err(err) => {
+                        tracing::debug!(%err, "H3 connection closed");
+                        break;
+                    }
+                }
+            }
+        });
+    }
+}
+
+async fn handle_h3_request<C>(
+    state: AppState,
+    router: axum::Router,
+    resolver: h3::server::RequestResolver<C, bytes::Bytes>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
+where
+    C: h3::quic::Connection<bytes::Bytes>,
+{
+    use bytes::Buf;
+    use tower::ServiceExt;
+
+    let (req, mut stream) = resolver.resolve_request().await?;
+    let host = req
+        .headers()
+        .get(axum::http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| req.uri().host())
+        .unwrap_or("")
+        .to_string();
+
+    if !is_admin_host(&host, &state.tls.admin_hostname) {
+        let resp = axum::http::Response::builder()
+            .status(421)
+            .body(())?;
+        stream.send_response(resp).await?;
+        stream.send_data(bytes::Bytes::from(format!("HTTP/3 direct admin endpoint only; connect via HTTP/1.1 for {host:?}"))).await?;
+        stream.finish().await?;
+        return Ok(());
+    }
+
+    let (mut parts, ()) = req.into_parts();
+    parts.headers.insert(
+        axum::http::header::HeaderName::from_static("x-forwarded-proto"),
+        axum::http::header::HeaderValue::from_static("https"),
+    );
+
+    let mut body_bytes = bytes::BytesMut::new();
+    while let Some(mut chunk) = stream.recv_data().await? {
+        while chunk.has_remaining() {
+            let s = chunk.chunk();
+            body_bytes.extend_from_slice(s);
+            let adv = s.len();
+            chunk.advance(adv);
+        }
+    }
+
+    let axum_req = axum::http::Request::from_parts(parts, axum::body::Body::from(body_bytes.freeze()));
+    let response = router
+        .oneshot(axum_req)
+        .await
+        .unwrap_or_else(|err| match err {});
+
+    let (mut resp_parts, resp_body) = response.into_parts();
+    if let Ok(alt) = axum::http::HeaderValue::from_str(&format!("h3=\":{}\"; ma=86400", state.tls.https_port)) {
+        resp_parts.headers.insert(axum::http::header::HeaderName::from_static("alt-svc"), alt);
+    }
+    let out_bytes = axum::body::to_bytes(resp_body, 64 * 1024 * 1024).await?;
+    let head_resp = axum::http::Response::from_parts(resp_parts, ());
+    stream.send_response(head_resp).await?;
+    if !out_bytes.is_empty() {
+        stream.send_data(out_bytes).await?;
+    }
+    stream.finish().await?;
+    Ok(())
 }
 
 async fn dispatch<S>(state: AppState, mut tls: S, peer: SocketAddr, router: axum::Router)
@@ -808,7 +1015,7 @@ where
     let host = parsed.host().unwrap_or_default();
 
     if is_admin_host(&host, &state.tls.admin_hostname) {
-        serve_admin(router, PrefixedIo::new(raw, tls)).await;
+        serve_admin(router, PrefixedIo::new(raw, tls), state.tls.https_port).await;
         return;
     }
 
@@ -955,7 +1162,7 @@ fn choose_public_port(
     published.first().and_then(|port| port.public)
 }
 
-async fn serve_admin<S>(router: axum::Router, io: S)
+async fn serve_admin<S>(router: axum::Router, io: S, https_port: u16)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -963,8 +1170,10 @@ where
     use hyper::service::service_fn;
     use tower::ServiceExt;
 
+    let alt_value = format!("h3=\":{https_port}\"; ma=86400");
     let service = service_fn(move |request: hyper::Request<Incoming>| {
         let router = router.clone();
+        let alt_value = alt_value.clone();
         async move {
             let (mut parts, body) = request.into_parts();
             parts.headers.insert(
@@ -972,17 +1181,21 @@ where
                 axum::http::header::HeaderValue::from_static("https"),
             );
             let request = hyper::Request::from_parts(parts, body);
-            let response = router
+            let mut response = router
                 .oneshot(request)
                 .await
                 .unwrap_or_else(|err| match err {});
+            if let Ok(alt) = axum::http::HeaderValue::from_str(&alt_value) {
+                response
+                    .headers_mut()
+                    .insert(axum::http::header::HeaderName::from_static("alt-svc"), alt);
+            }
             Ok::<_, std::convert::Infallible>(response)
         }
     });
 
-    let connection = hyper::server::conn::http1::Builder::new()
-        .serve_connection(hyper_util::rt::TokioIo::new(io), service)
-        .with_upgrades();
+    let builder = hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+    let connection = builder.serve_connection_with_upgrades(hyper_util::rt::TokioIo::new(io), service);
     if let Err(err) = connection.await {
         tracing::debug!(%err, "admin TLS connection ended");
     }
