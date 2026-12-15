@@ -793,10 +793,17 @@ fn exec_sqm_install(config: &NetworkConfig, runner: &dyn Runner) -> Result<(), S
     for (program, args) in sqm::apply_commands(config) {
         let output = runner.run(&program, &args)?;
         if !output.success() {
+            let combined = output.combined();
+            if program == "ip"
+                && args.get(1).map(String::as_str) == Some("add")
+                && combined.to_ascii_lowercase().contains("file exists")
+            {
+                continue;
+            }
             return Err(format!(
                 "{program} {} failed: {}",
                 args.join(" "),
-                trimmed(&output.combined())
+                trimmed(&combined)
             ));
         }
     }

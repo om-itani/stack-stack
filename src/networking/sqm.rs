@@ -138,6 +138,17 @@ pub fn apply_commands(config: &NetworkConfig) -> Vec<Command> {
         "ip".to_string(),
         vec![
             "link".to_string(),
+            "add".to_string(),
+            "dev".to_string(),
+            ifb.clone(),
+            "type".to_string(),
+            "ifb".to_string(),
+        ],
+    ));
+    commands.push((
+        "ip".to_string(),
+        vec![
+            "link".to_string(),
             "set".to_string(),
             ifb.clone(),
             "up".to_string(),
