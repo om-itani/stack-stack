@@ -21,9 +21,12 @@ use tokio::io::AsyncWriteExt;
 use crate::containers::model::{ExecClientMessage, ExecServerMessage};
 use crate::error::ApiError;
 use crate::state::AppState;
-use crate::virtualization::host::HostCapabilities;
+use crate::virtualization::host::{self, HostCapabilities};
 use crate::virtualization::manager::{self, Report, SnapshotAction, VmControl};
-use crate::virtualization::model::{CtConfig, Problem, VirtualizationConfig, VmConfig};
+use crate::virtualization::model::{
+    CtConfig, Problem, UsbPassthroughDevice, VirtualizationConfig, VmConfig,
+};
+use crate::virtualization::qemu::{self, VncTarget};
 use crate::virtualization::sources::{self, CachedImage, ImportResult};
 use crate::virtualization::status::{self, GuestStatus};
 use crate::virtualization::{CtPreview, VirtContext, VmPreview, images, store};
@@ -77,6 +80,32 @@ pub struct ResizeRequest {
 #[derive(Deserialize)]
 pub struct PasswordRequest {
     pub password: String,
+}
+
+#[derive(Deserialize)]
+pub struct CloneRequest {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct UsbAttachRequest {
+    pub vendor_id: String,
+    pub product_id: String,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct HostUsbEntry {
+    pub bus: String,
+    pub device: String,
+    pub vendor_id: String,
+    pub product_id: String,
+    pub description: String,
+    pub attached_to: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -567,6 +596,171 @@ pub async fn vm_resize(
     Ok(Json(report_to_body(report)))
 }
 
+pub async fn vm_clone(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(request): Json<CloneRequest>,
+) -> Result<Json<ActionReport>, ApiError> {
+    let (doc, _) = load(&state);
+    let source = doc.vm(&id).cloned().ok_or_else(|| not_found(&id))?;
+    let target_id = request
+        .id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| next_guest_id(&doc));
+    let target_name = request.name.clone();
+    let cfg = state.config.clone();
+    let doc_clone = doc.clone();
+    let runner = state.virt.runner.clone();
+    let _guard = state.virt.lock.lock().await;
+
+    let (cloned_vm, report) = tokio::task::spawn_blocking(move || {
+        manager::clone_vm(
+            &cfg,
+            &doc_clone,
+            &source,
+            &target_id,
+            target_name.as_deref(),
+            runner.as_ref(),
+        )
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("vm clone task failed: {err}")))??;
+
+    let new_id = cloned_vm.id.clone();
+    let mut updated = doc.clone();
+    updated.vms.push(cloned_vm);
+    persist(&state, &updated).await?;
+    let mut body = report_to_body(report);
+    body.id = Some(new_id);
+    Ok(Json(body))
+}
+
+pub async fn host_usb(State(state): State<AppState>) -> Result<Json<Vec<HostUsbEntry>>, ApiError> {
+    let (doc, _) = load(&state);
+    let runner = state.virt.runner.clone();
+    let raw_devices = tokio::task::spawn_blocking(move || host::probe_usb_devices(runner.as_ref()))
+        .await
+        .map_err(|err| ApiError::internal(format!("usb probe failed: {err}")))?;
+
+    let entries = raw_devices
+        .into_iter()
+        .map(|d| {
+            let attached_to = doc
+                .vms
+                .iter()
+                .filter(|vm| {
+                    vm.usb_devices.iter().any(|u| {
+                        u.vendor_id.eq_ignore_ascii_case(&d.vendor_id)
+                            && u.product_id.eq_ignore_ascii_case(&d.product_id)
+                    })
+                })
+                .map(|vm| vm.id.clone())
+                .collect();
+            HostUsbEntry {
+                bus: d.bus,
+                device: d.device,
+                vendor_id: d.vendor_id,
+                product_id: d.product_id,
+                description: d.description,
+                attached_to,
+            }
+        })
+        .collect();
+    Ok(Json(entries))
+}
+
+pub async fn vm_usb_attach(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(request): Json<UsbAttachRequest>,
+) -> Result<Json<ActionReport>, ApiError> {
+    let (doc, _) = load(&state);
+    let mut vm = doc.vm(&id).cloned().ok_or_else(|| not_found(&id))?;
+    let cfg = state.config.clone();
+    let dev = UsbPassthroughDevice {
+        vendor_id: request.vendor_id.trim().to_ascii_lowercase(),
+        product_id: request.product_id.trim().to_ascii_lowercase(),
+        description: request.description.unwrap_or_default().trim().to_string(),
+    };
+    let _guard = state.virt.lock.lock().await;
+    let (vm_after, report) = tokio::task::spawn_blocking(move || {
+        let rep = manager::attach_vm_usb(&cfg, &mut vm, dev)?;
+        Ok::<_, ApiError>((vm, rep))
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("usb attach task failed: {err}")))??;
+
+    let mut updated = doc.clone();
+    if let Some(entry) = updated.vms.iter_mut().find(|entry| entry.id == id) {
+        entry.usb_devices = vm_after.usb_devices;
+    }
+    persist(&state, &updated).await?;
+    Ok(Json(report_to_body(report)))
+}
+
+pub async fn vm_usb_detach(
+    State(state): State<AppState>,
+    Path((id, vp)): Path<(String, String)>,
+) -> Result<Json<ActionReport>, ApiError> {
+    let (vid, pid) = vp
+        .split_once(':')
+        .or_else(|| vp.split_once('-'))
+        .ok_or_else(|| ApiError::bad_request("expected vendor:product hex pair"))?;
+    let vid = vid.trim().to_ascii_lowercase();
+    let pid = pid.trim().to_ascii_lowercase();
+
+    let (doc, _) = load(&state);
+    let mut vm = doc.vm(&id).cloned().ok_or_else(|| not_found(&id))?;
+    let cfg = state.config.clone();
+    let _guard = state.virt.lock.lock().await;
+    let (vm_after, report) = tokio::task::spawn_blocking(move || {
+        let rep = manager::detach_vm_usb(&cfg, &mut vm, &vid, &pid)?;
+        Ok::<_, ApiError>((vm, rep))
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("usb detach task failed: {err}")))??;
+
+    let mut updated = doc.clone();
+    if let Some(entry) = updated.vms.iter_mut().find(|entry| entry.id == id) {
+        entry.usb_devices = vm_after.usb_devices;
+    }
+    persist(&state, &updated).await?;
+    Ok(Json(report_to_body(report)))
+}
+
+pub async fn vm_screenshot(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let (doc, _) = load(&state);
+    let vm = doc.vm(&id).cloned().ok_or_else(|| not_found(&id))?;
+    if status::probe_vm(&state.config, &vm).state != "running" {
+        return Err(ApiError::bad_request(format!("{id} is not running")));
+    }
+    let qmp_path = store::qmp_path(&state.config, &id);
+    let ppm_path = store::guest_dir(&state.config, &id).join("screen.ppm");
+    let _guard = state.virt.lock.lock().await;
+    let bmp = tokio::task::spawn_blocking(move || {
+        crate::virtualization::qmp::screendump(&qmp_path, &ppm_path)
+            .map_err(ApiError::internal)?;
+        let bytes = std::fs::read(&ppm_path)
+            .map_err(|err| ApiError::internal(format!("cannot read screendump: {err}")))?;
+        let _ = std::fs::remove_file(&ppm_path);
+        ppm_p6_to_bmp(&bytes).ok_or_else(|| ApiError::internal("unsupported screendump format"))
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("screenshot failed: {err}")))??;
+
+    Ok((
+        [(axum::http::header::CONTENT_TYPE, "image/bmp")],
+        bmp,
+    )
+        .into_response())
+}
+
 // ---------------------------------------------------------------------------
 // Container lifecycle
 // ---------------------------------------------------------------------------
@@ -656,9 +850,71 @@ pub async fn ct_password(
     Ok(Json(report_to_body(report)))
 }
 
+pub async fn ct_clone(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(request): Json<CloneRequest>,
+) -> Result<Json<ActionReport>, ApiError> {
+    let (doc, _) = load(&state);
+    let source = doc.ct(&id).cloned().ok_or_else(|| not_found(&id))?;
+    let target_id = request
+        .id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| next_guest_id(&doc));
+    let target_name = request.name.clone();
+    let cfg = state.config.clone();
+    let doc_clone = doc.clone();
+    let runner = state.virt.runner.clone();
+    let _guard = state.virt.lock.lock().await;
+
+    let (cloned_ct, report) = tokio::task::spawn_blocking(move || {
+        manager::clone_ct(
+            &cfg,
+            &doc_clone,
+            &source,
+            &target_id,
+            target_name.as_deref(),
+            runner.as_ref(),
+        )
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("ct clone task failed: {err}")))??;
+
+    let new_id = cloned_ct.id.clone();
+    let mut updated = doc.clone();
+    updated.cts.push(cloned_ct);
+    persist(&state, &updated).await?;
+    let mut body = report_to_body(report);
+    body.id = Some(new_id);
+    Ok(Json(body))
+}
+
 // ---------------------------------------------------------------------------
 // Console sockets
 // ---------------------------------------------------------------------------
+
+/// VM graphical screen console: bidirectional binary RFB bridge to QEMU VNC.
+pub async fn vm_vnc_ws(
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Response {
+    let (doc, _) = load(&state);
+    let Some(vm) = doc.vm(&id) else {
+        return ApiError::not_found(format!("no VM called {id}")).into_response();
+    };
+    if !vm.vnc_enabled {
+        return ApiError::bad_request(format!("{id} has VNC graphics disabled")).into_response();
+    }
+    if status::probe_vm(&state.config, vm).state != "running" {
+        return ApiError::bad_request(format!("{id} is not running")).into_response();
+    }
+    let target = qemu::resolved_vnc_target(&state.config, vm);
+    ws.on_upgrade(move |socket| vnc_session(socket, target))
+}
 
 /// VM serial console: a raw byte bridge to QEMU's serial unix socket.
 pub async fn vm_console_ws(
@@ -774,6 +1030,164 @@ async fn serial_session(socket: WebSocket, path: std::path::PathBuf) {
 #[cfg(not(unix))]
 async fn serial_session(socket: WebSocket, _path: std::path::PathBuf) {
     fail_socket(socket, "serial consoles require a unix host").await;
+}
+
+async fn vnc_session(socket: WebSocket, target: VncTarget) {
+    match target {
+        #[cfg(unix)]
+        VncTarget::Unix(path) => match tokio::net::UnixStream::connect(&path).await {
+            Ok(stream) => bridge_raw_vnc(socket, stream).await,
+            Err(err) => {
+                fail_socket(
+                    socket,
+                    &format!("cannot reach VNC socket {}: {err}", path.display()),
+                )
+                .await;
+            }
+        },
+        #[cfg(not(unix))]
+        VncTarget::Unix(_) => {
+            fail_socket(socket, "UNIX socket VNC consoles require a unix host").await;
+        }
+        VncTarget::Tcp(host, port) => {
+            match tokio::net::TcpStream::connect((host.as_str(), port)).await {
+                Ok(stream) => {
+                    let _ = stream.set_nodelay(true);
+                    bridge_raw_vnc(socket, stream).await;
+                }
+                Err(err) => {
+                    fail_socket(socket, &format!("cannot reach VNC {host}:{port}: {err}")).await;
+                }
+            }
+        }
+    }
+}
+
+async fn bridge_raw_vnc<S>(socket: WebSocket, stream: S)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let (mut vnc_read, mut vnc_write) = tokio::io::split(stream);
+    let (mut sink, mut source) = socket.split();
+
+    let mut heartbeat = tokio::time::interval(HEARTBEAT);
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    heartbeat.tick().await;
+    let mut buffer = vec![0u8; 65536];
+
+    loop {
+        tokio::select! {
+            read = vnc_read.read(&mut buffer) => match read {
+                Ok(0) | Err(_) => break,
+                Ok(count) => {
+                    if sink
+                        .send(Message::Binary(Bytes::copy_from_slice(&buffer[..count])))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            },
+            incoming = source.next() => match incoming {
+                None | Some(Err(_)) => break,
+                Some(Ok(Message::Binary(bytes))) => {
+                    if vnc_write.write_all(&bytes).await.is_err() {
+                        break;
+                    }
+                }
+                Some(Ok(Message::Text(text))) => {
+                    if vnc_write.write_all(text.as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+                Some(Ok(Message::Close(_))) => {
+                    let _ = sink.send(Message::Close(None)).await;
+                    break;
+                }
+                Some(Ok(Message::Ping(payload))) => {
+                    if sink.send(Message::Pong(payload)).await.is_err() {
+                        break;
+                    }
+                }
+                Some(Ok(_)) => {}
+            },
+            _ = heartbeat.tick() => {
+                if sink.send(Message::Ping(Bytes::new())).await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+
+    let _ = sink.close().await;
+}
+
+/// Convert a binary PPM (`P6`) image into a 24-bit uncompressed BMP.
+pub fn ppm_p6_to_bmp(ppm: &[u8]) -> Option<Vec<u8>> {
+    if !ppm.starts_with(b"P6") {
+        return None;
+    }
+    let mut i = 2usize;
+    let mut header_vals = [0u32; 3];
+    for slot in &mut header_vals {
+        while i < ppm.len() {
+            if ppm[i].is_ascii_whitespace() {
+                i += 1;
+            } else if ppm[i] == b'#' {
+                while i < ppm.len() && ppm[i] != b'\n' {
+                    i += 1;
+                }
+            } else {
+                break;
+            }
+        }
+        let start = i;
+        while i < ppm.len() && !ppm[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        *slot = std::str::from_utf8(ppm.get(start..i)?).ok()?.parse().ok()?;
+    }
+    if i >= ppm.len() {
+        return None;
+    }
+    i += 1;
+
+    let (w, h, maxval) = (header_vals[0] as usize, header_vals[1] as usize, header_vals[2]);
+    if w == 0 || h == 0 || maxval != 255 {
+        return None;
+    }
+    let expected_rgb = w.checked_mul(h)?.checked_mul(3)?;
+    let rgb = ppm.get(i..i + expected_rgb)?;
+    let row_stride = (w * 3).div_ceil(4) * 4;
+    let pixel_bytes = row_stride.checked_mul(h)?;
+    let file_size = 54u32.checked_add(u32::try_from(pixel_bytes).ok()?)?;
+
+    let mut bmp = Vec::with_capacity(file_size as usize);
+    bmp.extend_from_slice(b"BM");
+    bmp.extend_from_slice(&file_size.to_le_bytes());
+    bmp.extend_from_slice(&[0u8; 4]);
+    bmp.extend_from_slice(&54u32.to_le_bytes());
+    bmp.extend_from_slice(&40u32.to_le_bytes());
+    bmp.extend_from_slice(&(w as i32).to_le_bytes());
+    bmp.extend_from_slice(&(-(h as i32)).to_le_bytes());
+    bmp.extend_from_slice(&1u16.to_le_bytes());
+    bmp.extend_from_slice(&24u16.to_le_bytes());
+    bmp.extend_from_slice(&[0u8; 24]);
+
+    let pad = row_stride - w * 3;
+    for y in 0..h {
+        let row = &rgb[y * w * 3..(y + 1) * w * 3];
+        for px in row.chunks_exact(3) {
+            bmp.push(px[2]);
+            bmp.push(px[1]);
+            bmp.push(px[0]);
+        }
+        bmp.extend(std::iter::repeat_n(0u8, pad));
+    }
+    Some(bmp)
 }
 
 /// Bridge a WebSocket to an `lxc-attach` shell. The child's stdio is piped and
@@ -1131,5 +1545,16 @@ mod tests {
             },
         );
         assert_eq!(vm.id, "web");
+    }
+
+    #[test]
+    fn ppm_converts_cleanly_to_24bit_bmp() {
+        let mut ppm = b"P6\n2 1\n255\n".to_vec();
+        ppm.extend_from_slice(&[255, 0, 0, 0, 128, 255]);
+        let bmp = ppm_p6_to_bmp(&ppm).expect("bmp");
+        assert_eq!(&bmp[0..2], b"BM");
+        // Pixel row stride pads 6 bytes up to 8 bytes (+2 padding).
+        assert_eq!(bmp.len(), 54 + 8);
+        assert_eq!(&bmp[54..60], &[0, 0, 255, 255, 128, 0]);
     }
 }

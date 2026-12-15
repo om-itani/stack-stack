@@ -61,9 +61,30 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/api/auth/setup", post(auth::setup))
         .route("/api/auth/login", post(auth::login))
+        .route("/api/auth/totp/verify", post(auth::verify_totp_login))
+        .route("/api/auth/passkey/begin", post(auth::passkey_login_begin))
+        .route("/api/auth/passkey/finish", post(auth::passkey_login_finish))
         .route("/api/auth/logout", post(auth::logout))
         .route("/api/auth/session", get(auth::session))
         .route("/api/auth/password", post(auth::change_password))
+        .route("/api/auth/security", get(auth::security_state))
+        .route("/api/auth/totp/begin", post(auth::totp_begin))
+        .route("/api/auth/totp/confirm", post(auth::totp_confirm))
+        .route("/api/auth/totp/disable", post(auth::totp_disable))
+        .route(
+            "/api/auth/passkeys/register/begin",
+            post(auth::passkey_register_begin),
+        )
+        .route(
+            "/api/auth/passkeys/register/finish",
+            post(auth::passkey_register_finish),
+        )
+        .route("/api/auth/passkeys/{id}", delete(auth::passkey_delete))
+        .route(
+            "/api/auth/keys",
+            get(auth::list_api_keys).post(auth::create_api_key),
+        )
+        .route("/api/auth/keys/{id}", delete(auth::revoke_api_key))
         .route(
             "/api/users",
             get(users::list_users).post(users::create_user),
@@ -72,6 +93,11 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/users/{username}/password",
             put(users::set_user_password),
+        )
+        .route("/api/users/{username}/totp", delete(users::admin_disable_totp))
+        .route(
+            "/api/users/{username}/passkeys",
+            delete(users::admin_clear_passkeys),
         )
         .route("/api/users/{username}", delete(users::delete_user))
         .route("/api/notifications", get(notify::feed))
@@ -364,6 +390,7 @@ pub fn router(state: AppState) -> Router {
             "/api/virt/images/{name}",
             delete(virtualization::image_delete),
         )
+        .route("/api/virt/host/usb", get(virtualization::host_usb))
         .route("/api/virt/vms", post(virtualization::create_vm))
         .route("/api/virt/vms/{id}/start", post(virtualization::vm_start))
         .route("/api/virt/vms/{id}/stop", post(virtualization::vm_stop))
@@ -381,10 +408,24 @@ pub fn router(state: AppState) -> Router {
             post(virtualization::vm_snapshot),
         )
         .route("/api/virt/vms/{id}/resize", post(virtualization::vm_resize))
+        .route("/api/virt/vms/{id}/clone", post(virtualization::vm_clone))
+        .route("/api/virt/vms/{id}/usb", post(virtualization::vm_usb_attach))
+        .route(
+            "/api/virt/vms/{id}/usb/{vp}",
+            delete(virtualization::vm_usb_detach),
+        )
+        .route(
+            "/api/virt/vms/{id}/screenshot",
+            get(virtualization::vm_screenshot),
+        )
         .route("/api/virt/vms/{id}", delete(virtualization::vm_delete))
         .route(
             "/api/virt/vms/{id}/console/ws",
             get(virtualization::vm_console_ws),
+        )
+        .route(
+            "/api/virt/vms/{id}/vnc/ws",
+            get(virtualization::vm_vnc_ws),
         )
         .route("/api/virt/cts", post(virtualization::create_ct))
         .route("/api/virt/cts/{id}/start", post(virtualization::ct_start))
@@ -394,6 +435,7 @@ pub fn router(state: AppState) -> Router {
             "/api/virt/cts/{id}/password",
             post(virtualization::ct_password),
         )
+        .route("/api/virt/cts/{id}/clone", post(virtualization::ct_clone))
         .route("/api/virt/cts/{id}", delete(virtualization::ct_delete))
         .route(
             "/api/virt/cts/{id}/console/ws",

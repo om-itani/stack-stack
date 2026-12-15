@@ -153,11 +153,63 @@ function renderSetup(): void {
   app.replaceChildren(card);
 }
 
+function b64uToBytes(b64u: string): Uint8Array<ArrayBuffer> {
+  const norm = b64u.replace(/-/g, "+").replace(/_/g, "/");
+  const pad = norm.length % 4 === 0 ? "" : "=".repeat(4 - (norm.length % 4));
+  const raw = atob(norm + pad);
+  const out = new Uint8Array(new ArrayBuffer(raw.length));
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+function bytesToB64u(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
 function renderLogin(): void {
   const { card, body } = gateCard("Sign in", "Enter your credentials to continue.");
   let username = "admin";
   let password = "";
   const error = el("div", { class: "min-h-4 text-xs text-rose-400" });
+
+  const renderTotpStep = (challenge: string, account: string): void => {
+    const { card: c2, body: b2 } = gateCard(
+      "Two-factor verification",
+      `Enter the 6-digit authenticator code or a recovery code for ${account}.`,
+    );
+    let code = "";
+    const err2 = el("div", { class: "min-h-4 text-xs text-rose-400" });
+    const codeInput = textInput("", (v) => (code = v.trim()), {
+      class: "w-full font-mono tracking-widest",
+      placeholder: "123456 or xxxx-xxxx-xxxx",
+    });
+    const verifyBtn = button("Verify", "gate-submit", async () => {
+      err2.textContent = "";
+      (verifyBtn as HTMLButtonElement).disabled = true;
+      try {
+        await authApi.verifyTotpLogin(challenge, code);
+        startShell();
+      } catch (err) {
+        err2.textContent = err instanceof Error ? err.message : String(err);
+        (verifyBtn as HTMLButtonElement).disabled = false;
+      }
+    });
+    codeInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") verifyBtn.click();
+    });
+    const backBtn = el("button", {
+      type: "button",
+      class: "mt-1 text-left text-[11px] text-neutral-400 hover:text-neutral-200",
+      text: "← Use another account",
+    });
+    backBtn.addEventListener("click", () => renderLogin());
+    b2.append(field("Authentication code", codeInput), err2, verifyBtn, backBtn);
+    app.replaceChildren(c2);
+    codeInput.focus();
+  };
 
   const userInput = textInput("admin", (value) => (username = value.trim()), {
     class: "w-full",
@@ -174,7 +226,11 @@ function renderLogin(): void {
       error.textContent = "";
       submit.disabled = true;
       try {
-        await authApi.login(password, username);
+        const res = await authApi.login(password, username);
+        if ("totp_required" in res && res.totp_required) {
+          renderTotpStep(res.challenge, res.username);
+          return;
+        }
         startShell();
       } catch (err) {
         error.textContent = err instanceof Error ? err.message : String(err);
@@ -190,6 +246,60 @@ function renderLogin(): void {
   });
 
   body.append(error, submit);
+
+  if (window.isSecureContext && "PublicKeyCredential" in window) {
+    const passkeyBtn = el("button", {
+      type: "button",
+      class: "btn btn-ghost w-full justify-center py-2 text-xs",
+      text: "Sign in with Passkey",
+    }) as HTMLButtonElement;
+    passkeyBtn.addEventListener("click", async () => {
+      error.textContent = "";
+      passkeyBtn.disabled = true;
+      try {
+        const opts = await authApi.passkeyLoginBegin(undefined);
+        const allowCredentials: PublicKeyCredentialDescriptor[] = opts.allow_credentials.map(
+          (id) => ({
+            type: "public-key",
+            id: b64uToBytes(id),
+          }),
+        );
+        const cred = (await navigator.credentials.get({
+          publicKey: {
+            challenge: b64uToBytes(opts.challenge),
+            rpId: opts.rp_id,
+            timeout: 60000,
+            userVerification: "preferred",
+            ...(allowCredentials.length > 0 ? { allowCredentials } : {}),
+          },
+        })) as PublicKeyCredential | null;
+        if (!cred) {
+          throw new Error("Passkey prompt was dismissed");
+        }
+        const resp = cred.response as AuthenticatorAssertionResponse;
+        await authApi.passkeyLoginFinish({
+          challenge_id: opts.challenge_id,
+          credential_id: bytesToB64u(cred.rawId),
+          client_data_json: bytesToB64u(resp.clientDataJSON),
+          authenticator_data: bytesToB64u(resp.authenticatorData),
+          signature: bytesToB64u(resp.signature),
+        });
+        startShell();
+      } catch (err) {
+        error.textContent = err instanceof Error ? err.message : String(err);
+        passkeyBtn.disabled = false;
+      }
+    });
+    body.append(passkeyBtn);
+  } else {
+    body.append(
+      el("div", {
+        class: "text-[11px] text-neutral-500",
+        text: "Passkeys are available over HTTPS (https://stack.omaritani.dev) or localhost.",
+      }),
+    );
+  }
+
   app.replaceChildren(card);
   input.focus();
 }

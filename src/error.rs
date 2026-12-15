@@ -17,6 +17,8 @@ pub enum ApiError {
     BadRequest(String),
     /// Caller is not authenticated: missing/expired session, or a bad password.
     Unauthorized(String),
+    /// Caller is authenticated but lacks permission for the operation.
+    Forbidden(String),
     /// The object exists but we were asked for something it does not have.
     NotFound(String),
     /// A dependency we need is not present: no Docker socket, no `nft` binary.
@@ -69,6 +71,10 @@ impl ApiError {
         Self::Unauthorized(message.into())
     }
 
+    pub fn forbidden(message: impl Into<String>) -> Self {
+        Self::Forbidden(message.into())
+    }
+
     pub fn not_found(message: impl Into<String>) -> Self {
         Self::NotFound(message.into())
     }
@@ -95,6 +101,7 @@ impl ApiError {
         match self {
             Self::BadRequest(_) => "BadRequest",
             Self::Unauthorized(_) => "Unauthorized",
+            Self::Forbidden(_) => "Forbidden",
             Self::NotFound(_) => "NotFound",
             Self::Unavailable(_) => "Unavailable",
             Self::TooManyRequests(_) => "TooManyRequests",
@@ -107,6 +114,7 @@ impl ApiError {
         match self {
             Self::BadRequest(message) => (StatusCode::BAD_REQUEST, message),
             Self::Unauthorized(message) => (StatusCode::UNAUTHORIZED, message),
+            Self::Forbidden(message) => (StatusCode::FORBIDDEN, message),
             Self::NotFound(message) => (StatusCode::NOT_FOUND, message),
             Self::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message),
             Self::TooManyRequests(message) => (StatusCode::TOO_MANY_REQUESTS, message),

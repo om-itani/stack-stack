@@ -302,9 +302,23 @@ impl Default for CloudInitConfig {
     }
 }
 
+/// Strictly 4 hexadecimal digits (e.g., `"10c4"`).
+pub fn is_valid_hex4(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.len() == 4 && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 // ---------------------------------------------------------------------------
 // VM
 // ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsbPassthroughDevice {
+    pub vendor_id: String,
+    pub product_id: String,
+    #[serde(default)]
+    pub description: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VmConfig {
@@ -384,6 +398,8 @@ pub struct VmConfig {
     #[serde(default)]
     pub autostart: bool,
     #[serde(default)]
+    pub usb_devices: Vec<UsbPassthroughDevice>,
+    #[serde(default)]
     pub cloud_init: CloudInitConfig,
     /// Raw extra QEMU arguments, appended verbatim and shown in the preview.
     #[serde(default)]
@@ -430,6 +446,7 @@ impl Default for VmConfig {
             rng: true,
             cpuset: None,
             autostart: false,
+            usb_devices: Vec::new(),
             cloud_init: CloudInitConfig::default(),
             extra_args: Vec::new(),
             tags: Vec::new(),
@@ -1012,6 +1029,30 @@ impl VirtualizationConfig {
                 format!("{field}.tpm"),
                 "a TPM is only wired up for amd64 guests",
             ));
+        }
+
+        let mut seen_usb: Vec<String> = Vec::new();
+        for (usb_idx, usb) in vm.usb_devices.iter().enumerate() {
+            if !is_valid_hex4(&usb.vendor_id) || !is_valid_hex4(&usb.product_id) {
+                problems.push(Problem::new(
+                    format!("{field}.usb_devices[{usb_idx}]"),
+                    "USB vendor_id and product_id must be 4-digit hex IDs (e.g. 10c4:ea60)",
+                ));
+                continue;
+            }
+            let key = format!(
+                "{}:{}",
+                usb.vendor_id.trim().to_ascii_lowercase(),
+                usb.product_id.trim().to_ascii_lowercase()
+            );
+            if seen_usb.contains(&key) {
+                problems.push(Problem::new(
+                    format!("{field}.usb_devices[{usb_idx}]"),
+                    format!("USB device {key} is already attached to this VM"),
+                ));
+            } else {
+                seen_usb.push(key);
+            }
         }
 
         if vm.uses_cloud_init() {

@@ -215,16 +215,35 @@ pub fn plan(cfg: &Config, vm: &VmConfig, kvm: bool, ovmf: Option<&OvmfPaths>) ->
         push(&mut args, &["-serial", "chardev:serial0"]);
     }
 
-    // --- graphics ----------------------------------------------------------
+    // --- graphics + USB controller ----------------------------------------
     let vnc = if vm.vnc_enabled {
         push(&mut args, &["-vga", "virtio"]);
-        let endpoint = vnc_endpoint(vm);
+        let endpoint = vnc_endpoint(cfg, vm);
         push(&mut args, &["-vnc", &endpoint]);
         Some(endpoint)
     } else {
         push(&mut args, &["-display", "none"]);
         None
     };
+
+    if vm.vnc_enabled || !vm.usb_devices.is_empty() {
+        push(&mut args, &["-device", "qemu-xhci,id=xhci"]);
+        if vm.vnc_enabled {
+            push(&mut args, &["-device", "usb-tablet,bus=xhci.0"]);
+        }
+        for dev in &vm.usb_devices {
+            let vid = dev.vendor_id.trim().to_ascii_lowercase();
+            let pid = dev.product_id.trim().to_ascii_lowercase();
+            let dev_id = usb_device_id(&vid, &pid);
+            push(
+                &mut args,
+                &[
+                    "-device",
+                    &format!("usb-host,bus=xhci.0,vendorid=0x{vid},productid=0x{pid},id={dev_id}"),
+                ],
+            );
+        }
+    }
 
     // --- firmware ----------------------------------------------------------
     if vm.firmware == Firmware::Uefi {
@@ -380,17 +399,42 @@ fn cpu_spec(vm: &VmConfig, kvm: bool) -> String {
     }
 }
 
-/// `127.0.0.1:0` — QEMU allocates the port when `vnc_port` is unset.
-fn vnc_endpoint(vm: &VmConfig) -> String {
-    let bind = if vm.vnc_bind.trim().is_empty() {
-        "127.0.0.1"
-    } else {
-        vm.vnc_bind.trim()
-    };
-    match vm.vnc_port {
-        // QEMU's `-vnc host:display` counts from 5900, so subtract the base.
-        Some(port) => format!("{bind}:{}", port.saturating_sub(5900)),
-        None => format!("{bind}:0"),
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VncTarget {
+    Unix(PathBuf),
+    Tcp(String, u16),
+}
+
+/// Stable QEMU QMP/argv id for a passed-through USB device.
+pub fn usb_device_id(vendor_id: &str, product_id: &str) -> String {
+    format!(
+        "usb_{}_{}",
+        vendor_id.trim().to_ascii_lowercase(),
+        product_id.trim().to_ascii_lowercase()
+    )
+}
+
+/// Resolve the live VNC backend target to connect to from [`crate::web::virtualization`].
+pub fn resolved_vnc_target(cfg: &Config, vm: &VmConfig) -> VncTarget {
+    if let Some(port) = vm.vnc_port {
+        let bind = if vm.vnc_bind.trim().is_empty() {
+            "127.0.0.1"
+        } else {
+            vm.vnc_bind.trim()
+        };
+        return VncTarget::Tcp(bind.to_string(), port);
+    }
+    VncTarget::Unix(store::vnc_socket_path(cfg, &vm.id))
+}
+
+/// Per-VM UNIX socket by default (zero port collision), or loopback TCP when `vnc_port` is pinned.
+fn vnc_endpoint(cfg: &Config, vm: &VmConfig) -> String {
+    match resolved_vnc_target(cfg, vm) {
+        VncTarget::Unix(path) => format!("unix:{}", path.display()),
+        VncTarget::Tcp(bind, port) => {
+            // QEMU's `-vnc host:display` counts from 5900, so subtract the base.
+            format!("{bind}:{}", port.saturating_sub(5900))
+        }
     }
 }
 
@@ -643,6 +687,27 @@ mod tests {
         let plan = plan(&temp_cfg("vnc"), &config, true, None);
         assert_eq!(arg_value(&plan, "-vnc"), Some("127.0.0.1:2"));
         assert_eq!(plan.vnc.as_deref(), Some("127.0.0.1:2"));
+        assert!(plan.args.iter().any(|a| a == "qemu-xhci,id=xhci"));
+        assert!(plan.args.iter().any(|a| a == "usb-tablet,bus=xhci.0"));
+    }
+
+    #[test]
+    fn default_vnc_uses_unix_socket_and_usb_passthrough_emits_host_devices() {
+        let mut config = vm();
+        config.usb_devices.push(crate::virtualization::model::UsbPassthroughDevice {
+            vendor_id: "10C4".to_string(),
+            product_id: "EA60".to_string(),
+            description: "CP210x UART".to_string(),
+        });
+        let plan = plan(&temp_cfg("vnc_unix"), &config, true, None);
+        assert!(
+            arg_value(&plan, "-vnc").is_some_and(|v| v.starts_with("unix:") && v.ends_with("vnc.sock")),
+            "{:?}",
+            plan.args
+        );
+        assert!(plan.args.iter().any(|a| {
+            a == "usb-host,bus=xhci.0,vendorid=0x10c4,productid=0xea60,id=usb_10c4_ea60"
+        }));
     }
 
     #[test]

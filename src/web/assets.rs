@@ -141,7 +141,14 @@ mod tests {
 
     #[tokio::test]
     async fn client_side_routes_fallback_to_spa_index() {
-        for path in ["/containers", "/network/services/adblock/queries", "/vpn/wireguard"] {
+        for path in [
+            "/containers",
+            "/network/services/adblock/queries",
+            "/vpn/wireguard",
+            "/users/accounts",
+            "/users/security",
+            "/users/keys",
+        ] {
             let headers = HeaderMap::new();
             let uri: Uri = path.parse().unwrap();
             let res = serve(headers, uri).await;

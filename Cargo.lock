@@ -1197,6 +1197,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "mime_guess",
+ "ring",
  "rust-embed",
  "rustls",
  "rustls-pemfile",

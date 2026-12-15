@@ -13,12 +13,9 @@ use std::path::Path;
 #[cfg_attr(not(unix), allow(dead_code))]
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Send one no-argument QMP command and wait for its reply.
-///
-/// Returns `Err` when the socket is missing or unresponsive, which callers treat
-/// as "fall back to signalling the process".
+/// Send one pre-serialized QMP JSON command and wait for its reply.
 #[cfg(unix)]
-pub fn command(socket: &Path, command: &str) -> Result<(), String> {
+pub fn execute_raw(socket: &Path, request_json: &str) -> Result<(), String> {
     use std::io::BufReader;
     use std::os::unix::net::UnixStream;
 
@@ -39,10 +36,24 @@ pub fn command(socket: &Path, command: &str) -> Result<(), String> {
     read_reply(&mut reader, false)?;
 
     // 3. The command itself.
-    let request = format!(r#"{{"execute":"{command}"}}"#);
-    send(&mut writer, &request)?;
+    send(&mut writer, request_json)?;
     read_reply(&mut reader, false)?;
     Ok(())
+}
+
+/// Send one no-argument QMP command and wait for its reply.
+///
+/// Returns `Err` when the socket is missing or unresponsive, which callers treat
+/// as "fall back to signalling the process".
+#[cfg(unix)]
+pub fn command(socket: &Path, command: &str) -> Result<(), String> {
+    let request = serde_json::json!({ "execute": command }).to_string();
+    execute_raw(socket, &request)
+}
+
+#[cfg(not(unix))]
+pub fn execute_raw(_socket: &Path, _request_json: &str) -> Result<(), String> {
+    Err("QMP control requires a unix host".to_string())
 }
 
 #[cfg(not(unix))]
@@ -64,6 +75,51 @@ pub fn reset(socket: &Path) -> Result<(), String> {
 /// the guest ignores ACPI.
 pub fn quit(socket: &Path) -> Result<(), String> {
     command(socket, "quit")
+}
+
+/// Ask QEMU to write a PPM screenshot to `filename`.
+pub fn screendump(socket: &Path, filename: &Path) -> Result<(), String> {
+    let req = serde_json::json!({
+        "execute": "screendump",
+        "arguments": {
+            "filename": filename.to_string_lossy(),
+        }
+    })
+    .to_string();
+    execute_raw(socket, &req)
+}
+
+/// Hot-plug a host USB device onto the guest `xhci.0` bus.
+pub fn usb_attach(
+    socket: &Path,
+    dev_id: &str,
+    vendor_id: u16,
+    product_id: u16,
+) -> Result<(), String> {
+    let req = serde_json::json!({
+        "execute": "device_add",
+        "arguments": {
+            "driver": "usb-host",
+            "bus": "xhci.0",
+            "id": dev_id,
+            "vendorid": vendor_id,
+            "productid": product_id,
+        }
+    })
+    .to_string();
+    execute_raw(socket, &req)
+}
+
+/// Hot-unplug a previously attached host USB device by id.
+pub fn usb_detach(socket: &Path, dev_id: &str) -> Result<(), String> {
+    let req = serde_json::json!({
+        "execute": "device_del",
+        "arguments": {
+            "id": dev_id,
+        }
+    })
+    .to_string();
+    execute_raw(socket, &req)
 }
 
 #[cfg(unix)]

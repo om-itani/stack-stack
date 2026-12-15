@@ -609,6 +609,8 @@ export interface UserSummary {
   username: string;
   role: UserRole;
   created_at: number;
+  totp_enabled?: boolean;
+  passkey_count?: number;
 }
 
 export interface AuthStatus {
@@ -620,22 +622,107 @@ export interface AuthStatus {
   error?: string;
 }
 
+export interface LoginChallengeResult {
+  totp_required: true;
+  challenge: string;
+  username: string;
+}
+
+export interface PasskeySummary {
+  id: string;
+  label: string;
+  created_at: number;
+  last_used_at: number | null;
+}
+
+export interface SecurityStateResponse {
+  username: string;
+  role: UserRole;
+  totp_enabled: boolean;
+  passkeys: PasskeySummary[];
+}
+
+export interface TotpBeginResponse {
+  secret: string;
+  uri: string;
+  qr_svg: string | null;
+}
+
+export interface ApiKeySummary {
+  id: string;
+  name: string;
+  prefix: string;
+  owner: string;
+  role: UserRole;
+  created_at: number;
+  expires_at: number | null;
+  last_used_at: number | null;
+}
+
 export const authApi = {
   /** Exempt from the gate, so it doubles as the boot check. */
   session: () => request<AuthStatus>("/api/auth/session"),
   setup: (password: string) =>
     jsonRequest<AuthStatus>("/api/auth/setup", "POST", { password }),
-  login: (password: string, username?: string) =>
-    jsonRequest<AuthStatus>("/api/auth/login", "POST", {
+  login: (password: string, username?: string, totpCode?: string) =>
+    jsonRequest<AuthStatus | LoginChallengeResult>("/api/auth/login", "POST", {
       password,
       ...(username && username.trim() ? { username: username.trim() } : {}),
+      ...(totpCode && totpCode.trim() ? { totp_code: totpCode.trim() } : {}),
     }),
+  verifyTotpLogin: (challenge: string, code: string) =>
+    jsonRequest<AuthStatus>("/api/auth/totp/verify", "POST", { challenge, code }),
+  passkeyLoginBegin: (username?: string) =>
+    jsonRequest<{
+      challenge_id: string;
+      challenge: string;
+      rp_id: string;
+      allow_credentials: string[];
+    }>("/api/auth/passkey/begin", "POST", { username: username?.trim() || null }),
+  passkeyLoginFinish: (payload: {
+    challenge_id: string;
+    credential_id: string;
+    client_data_json: string;
+    authenticator_data: string;
+    signature: string;
+  }) => jsonRequest<AuthStatus>("/api/auth/passkey/finish", "POST", payload),
   logout: () => post<AuthStatus>("/api/auth/logout"),
   changePassword: (current: string, newPassword: string) =>
     jsonRequest<AuthStatus>("/api/auth/password", "POST", {
       current,
       new_password: newPassword,
     }),
+  security: () => request<SecurityStateResponse>("/api/auth/security"),
+  totpBegin: () => post<TotpBeginResponse>("/api/auth/totp/begin"),
+  totpConfirm: (code: string) =>
+    jsonRequest<{ ok: boolean; recovery_codes: string[] }>("/api/auth/totp/confirm", "POST", {
+      code,
+    }),
+  totpDisable: (password: string) =>
+    jsonRequest<{ ok: boolean }>("/api/auth/totp/disable", "POST", { password }),
+  passkeyRegisterBegin: (label: string) =>
+    jsonRequest<{
+      challenge_id: string;
+      challenge: string;
+      rp_id: string;
+      rp_name: string;
+      user_id: string;
+      user_name: string;
+      exclude_credentials: string[];
+    }>("/api/auth/passkeys/register/begin", "POST", { label }),
+  passkeyRegisterFinish: (payload: {
+    challenge_id: string;
+    label: string;
+    client_data_json: string;
+    attestation_object: string;
+  }) => jsonRequest<PasskeySummary>("/api/auth/passkeys/register/finish", "POST", payload),
+  passkeyDelete: (id: string) =>
+    request<{ ok: boolean }>(`/api/auth/passkeys/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  apiKeysList: () => request<ApiKeySummary[]>("/api/auth/keys"),
+  apiKeysCreate: (payload: { name: string; role: UserRole; ttl_days: number | null }) =>
+    jsonRequest<{ key: ApiKeySummary; token: string }>("/api/auth/keys", "POST", payload),
+  apiKeysRevoke: (id: string) =>
+    request<{ ok: boolean }>(`/api/auth/keys/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };
 
 export const usersApi = {
@@ -646,6 +733,12 @@ export const usersApi = {
     jsonRequest<{ ok: boolean }>(`/api/users/${encodeURIComponent(username)}/role`, "PUT", { role }),
   setPassword: (username: string, password: string) =>
     jsonRequest<{ ok: boolean }>(`/api/users/${encodeURIComponent(username)}/password`, "PUT", { password }),
+  disableTotp: (username: string) =>
+    request<{ ok: boolean }>(`/api/users/${encodeURIComponent(username)}/totp`, { method: "DELETE" }),
+  clearPasskeys: (username: string) =>
+    request<{ ok: boolean }>(`/api/users/${encodeURIComponent(username)}/passkeys`, {
+      method: "DELETE",
+    }),
   delete: (username: string) =>
     request<{ ok: boolean }>(`/api/users/${encodeURIComponent(username)}`, { method: "DELETE" }),
 };
@@ -1609,6 +1702,21 @@ export interface CpuTopology {
   threads: number;
 }
 
+export interface UsbPassthroughDevice {
+  vendor_id: string;
+  product_id: string;
+  description: string;
+}
+
+export interface HostUsbEntry {
+  bus: string;
+  device: string;
+  vendor_id: string;
+  product_id: string;
+  description: string;
+  attached_to: string[];
+}
+
 export interface VmConfig {
   id: string;
   name: string;
@@ -1643,6 +1751,7 @@ export interface VmConfig {
   rng: boolean;
   cpuset: string | null;
   autostart: boolean;
+  usb_devices: UsbPassthroughDevice[];
   cloud_init: CloudInitConfig;
   extra_args: string[];
   tags: string[];
@@ -1802,10 +1911,28 @@ export const virtApi = {
     jsonRequest<ActionReport>(`/api/virt/vms/${encodeURIComponent(id)}/resize`, "POST", {
       disk_gb: diskGb,
     }),
+  vmClone: (id: string, targetId?: string, targetName?: string) =>
+    jsonRequest<ActionReport>(`/api/virt/vms/${encodeURIComponent(id)}/clone`, "POST", {
+      id: targetId?.trim() || null,
+      name: targetName?.trim() || null,
+    }),
+  hostUsb: () => request<HostUsbEntry[]>("/api/virt/host/usb"),
+  vmUsbAttach: (id: string, device: { vendor_id: string; product_id: string; description?: string }) =>
+    jsonRequest<ActionReport>(`/api/virt/vms/${encodeURIComponent(id)}/usb`, "POST", device),
+  vmUsbDetach: (id: string, vendorId: string, productId: string) =>
+    request<ActionReport>(
+      `/api/virt/vms/${encodeURIComponent(id)}/usb/${encodeURIComponent(`${vendorId}:${productId}`)}`,
+      { method: "DELETE" },
+    ),
 
   ctStart: (id: string) => post<ActionReport>(`/api/virt/cts/${encodeURIComponent(id)}/start`),
   ctStop: (id: string) => post<ActionReport>(`/api/virt/cts/${encodeURIComponent(id)}/stop`),
   ctKill: (id: string) => post<ActionReport>(`/api/virt/cts/${encodeURIComponent(id)}/kill`),
+  ctClone: (id: string, targetId?: string, targetName?: string) =>
+    jsonRequest<ActionReport>(`/api/virt/cts/${encodeURIComponent(id)}/clone`, "POST", {
+      id: targetId?.trim() || null,
+      name: targetName?.trim() || null,
+    }),
   ctDelete: (id: string) =>
     request<ActionReport>(`/api/virt/cts/${encodeURIComponent(id)}`, { method: "DELETE" }),
   ctPassword: (id: string, password: string) =>
@@ -1850,6 +1977,7 @@ export function blankVm(): VmConfig {
     rng: true,
     cpuset: null,
     autostart: false,
+    usb_devices: [],
     cloud_init: {
       enabled: true,
       hostname: "",

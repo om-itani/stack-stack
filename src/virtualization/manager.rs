@@ -20,7 +20,9 @@ use crate::error::ApiError;
 use crate::networking::runner::Runner;
 use crate::proc::Output;
 use crate::virtualization::host::HostCapabilities;
-use crate::virtualization::model::{CtConfig, Firmware, VirtualizationConfig, VmConfig};
+use crate::virtualization::model::{
+    CtConfig, Firmware, NetMode, UsbPassthroughDevice, VirtualizationConfig, VmConfig,
+};
 use crate::virtualization::{cloudinit, host, images, lxc, qemu, qmp, sha256, status, store};
 
 /// One image download or `lxc-create` (which fetches and unpacks a rootfs).
@@ -279,6 +281,16 @@ pub fn start_vm(
     } else {
         None
     };
+
+    // Clean stale UNIX control/console sockets left over after an unclean power-off.
+    for sock in [
+        store::vnc_socket_path(cfg, &vm.id),
+        store::qmp_path(cfg, &vm.id),
+        store::serial_path(cfg, &vm.id),
+    ] {
+        let _ = fs::remove_file(sock);
+    }
+
     let plan = qemu::plan(cfg, vm, caps.kvm, ovmf.as_ref());
 
     // CPU pinning wraps the launch in `taskset -c <list>`.
@@ -408,6 +420,209 @@ pub fn delete_vm(cfg: &Config, vm: &VmConfig, runner: &dyn Runner) -> Result<Rep
     let _ = control_vm(cfg, vm, VmControl::Destroy, runner);
     remove_dir_best_effort(&store::guest_dir(cfg, &vm.id));
     Ok(Report::note(format!("deleted {}", vm.id)))
+}
+
+/// Derive a fresh independent [`VmConfig`] clone (unique MAC, VNC, hostname, DHCP).
+pub fn clone_vm_config(
+    doc: &VirtualizationConfig,
+    source: &VmConfig,
+    new_id: &str,
+    new_name: Option<&str>,
+) -> VmConfig {
+    let mut cloned = source.clone();
+    cloned.id = new_id.to_string();
+    cloned.name = match new_name.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(n) => n.to_string(),
+        None => format!("{} Clone", source.display_name()),
+    };
+    // Clear MAC & USB passthrough so the clone never collides on the LAN or steals host dongles.
+    cloned.mac = None;
+    cloned.usb_devices.clear();
+    cloned.vnc_port = source
+        .vnc_port
+        .map(|base| allocate_vnc_port(doc, base.saturating_add(1)));
+    cloned.cloud_init.hostname = new_id.to_string();
+    if cloned.cloud_init.ip_mode == NetMode::Static {
+        cloned.cloud_init.ip_mode = NetMode::Dhcp;
+        cloned.cloud_init.address = None;
+    }
+    cloned
+}
+
+/// Full independent VM clone (stopped source only).
+pub fn clone_vm(
+    cfg: &Config,
+    doc: &VirtualizationConfig,
+    source: &VmConfig,
+    new_id: &str,
+    new_name: Option<&str>,
+    runner: &dyn Runner,
+) -> Result<(VmConfig, Report), ApiError> {
+    require_unix()?;
+    crate::virtualization::model::sanitize_id(new_id).map_err(ApiError::bad_request)?;
+    if doc.vms.iter().any(|v| v.id == new_id) || doc.cts.iter().any(|c| c.id == new_id) {
+        return Err(ApiError::bad_request(format!("guest {new_id} already exists")));
+    }
+    if status::probe_vm(cfg, source).state == "running" {
+        return Err(ApiError::bad_request(
+            "stop the source VM before cloning so the disk copy is crash-consistent",
+        ));
+    }
+
+    let src_disk = store::disk_path(cfg, source);
+    if !src_disk.exists() {
+        return Err(ApiError::not_found(format!(
+            "source VM {} has no disk",
+            source.id
+        )));
+    }
+
+    let cloned = clone_vm_config(doc, source, new_id, new_name);
+    let dest_dir = store::guest_dir(cfg, &cloned.id);
+    fs::create_dir_all(&dest_dir)
+        .map_err(|err| ApiError::internal(format!("cannot create {}: {err}", dest_dir.display())))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&dest_dir, fs::Permissions::from_mode(0o700));
+    }
+
+    let dest_disk = store::disk_path(cfg, &cloned);
+    if dest_disk.exists() {
+        return Err(ApiError::bad_request(format!(
+            "target disk {} already exists",
+            dest_disk.display()
+        )));
+    }
+
+    let fmt = cloned.disk_format.as_qemu_img();
+    if let Err(err) = run_ok(
+        runner,
+        "qemu-img",
+        &paths(&[
+            "convert",
+            "-O",
+            fmt,
+            &src_disk.display().to_string(),
+            &dest_disk.display().to_string(),
+        ]),
+        CREATE_TIMEOUT,
+    ) {
+        remove_dir_best_effort(&dest_dir);
+        return Err(err);
+    }
+
+    let src_vars = store::guest_dir(cfg, &source.id).join("vars.fd");
+    if cloned.firmware == Firmware::Uefi && src_vars.is_file() {
+        let _ = fs::copy(&src_vars, dest_dir.join("vars.fd"));
+    }
+
+    let seed = if cloned.uses_cloud_init() {
+        Some(write_seed(cfg, &cloned)?)
+    } else {
+        None
+    };
+
+    Ok((
+        cloned.clone(),
+        Report {
+            output: format!("cloned {} -> {}", source.id, cloned.id),
+            disk: Some(dest_disk.display().to_string()),
+            seed: seed.map(|p| p.display().to_string()),
+            warnings: Vec::new(),
+        },
+    ))
+}
+
+/// Attach a host USB device to a VM (plus live QMP `device_add` when running).
+pub fn attach_vm_usb(
+    cfg: &Config,
+    vm: &mut VmConfig,
+    device: UsbPassthroughDevice,
+) -> Result<Report, ApiError> {
+    let vid = device.vendor_id.trim().to_ascii_lowercase();
+    let pid = device.product_id.trim().to_ascii_lowercase();
+    if !crate::virtualization::model::is_valid_hex4(&vid)
+        || !crate::virtualization::model::is_valid_hex4(&pid)
+    {
+        return Err(ApiError::bad_request(
+            "vendor_id and product_id must be 4-digit hex values",
+        ));
+    }
+    if vm
+        .usb_devices
+        .iter()
+        .any(|d| d.vendor_id.eq_ignore_ascii_case(&vid) && d.product_id.eq_ignore_ascii_case(&pid))
+    {
+        return Err(ApiError::bad_request(format!(
+            "USB device {vid}:{pid} is already attached to {}",
+            vm.id
+        )));
+    }
+
+    let mut warnings = Vec::new();
+    let dev_id = qemu::usb_device_id(&vid, &pid);
+    if status::probe_vm(cfg, vm).state == "running" {
+        let v_u16 = u16::from_str_radix(&vid, 16)
+            .map_err(|_| ApiError::bad_request("invalid USB vendor_id"))?;
+        let p_u16 = u16::from_str_radix(&pid, 16)
+            .map_err(|_| ApiError::bad_request("invalid USB product_id"))?;
+        if let Err(err) = qmp::usb_attach(&store::qmp_path(cfg, &vm.id), &dev_id, v_u16, p_u16) {
+            warnings.push(format!(
+                "saved to VM config, but live hot-plug failed (will attach on next boot): {err}"
+            ));
+        }
+    }
+
+    vm.usb_devices.push(UsbPassthroughDevice {
+        vendor_id: vid.clone(),
+        product_id: pid.clone(),
+        description: device.description,
+    });
+
+    Ok(Report {
+        output: format!("attached USB {vid}:{pid} to {}", vm.id),
+        disk: None,
+        seed: None,
+        warnings,
+    })
+}
+
+/// Detach a host USB device from a VM (plus live QMP `device_del` when running).
+pub fn detach_vm_usb(
+    cfg: &Config,
+    vm: &mut VmConfig,
+    vendor_id: &str,
+    product_id: &str,
+) -> Result<Report, ApiError> {
+    let vid = vendor_id.trim().to_ascii_lowercase();
+    let pid = product_id.trim().to_ascii_lowercase();
+    let before = vm.usb_devices.len();
+    vm.usb_devices
+        .retain(|d| !(d.vendor_id.eq_ignore_ascii_case(&vid) && d.product_id.eq_ignore_ascii_case(&pid)));
+    if vm.usb_devices.len() == before {
+        return Err(ApiError::not_found(format!(
+            "USB device {vid}:{pid} is not attached to {}",
+            vm.id
+        )));
+    }
+
+    let mut warnings = Vec::new();
+    let dev_id = qemu::usb_device_id(&vid, &pid);
+    if status::probe_vm(cfg, vm).state == "running"
+        && let Err(err) = qmp::usb_detach(&store::qmp_path(cfg, &vm.id), &dev_id)
+    {
+        warnings.push(format!(
+            "removed from VM config, but live hot-unplug failed (takes effect on reboot): {err}"
+        ));
+    }
+
+    Ok(Report {
+        output: format!("detached USB {vid}:{pid} from {}", vm.id),
+        disk: None,
+        seed: None,
+        warnings,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -651,6 +866,78 @@ pub fn delete_ct(cfg: &Config, ct: &CtConfig, runner: &dyn Runner) -> Result<Rep
     );
     remove_dir_best_effort(&store::ct_dir(cfg, &ct.id));
     Ok(Report::note(format!("deleted container {}", ct.id)))
+}
+
+/// Derive a fresh independent [`CtConfig`] clone (unique MAC, hostname, DHCP).
+pub fn clone_ct_config(source: &CtConfig, new_id: &str, new_name: Option<&str>) -> CtConfig {
+    let mut cloned = source.clone();
+    cloned.id = new_id.to_string();
+    cloned.name = match new_name.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(n) => n.to_string(),
+        None => format!("{} Clone", source.display_name()),
+    };
+    cloned.hostname = new_id.to_string();
+    cloned.mac = None;
+    if cloned.ip_mode == NetMode::Static {
+        cloned.ip_mode = NetMode::Dhcp;
+        cloned.address = None;
+    }
+    cloned
+}
+
+/// Full independent LXC clone using `lxc-copy` (stopped source only).
+pub fn clone_ct(
+    cfg: &Config,
+    doc: &VirtualizationConfig,
+    source: &CtConfig,
+    new_id: &str,
+    new_name: Option<&str>,
+    runner: &dyn Runner,
+) -> Result<(CtConfig, Report), ApiError> {
+    require_unix()?;
+    crate::virtualization::model::sanitize_id(new_id).map_err(ApiError::bad_request)?;
+    if doc.vms.iter().any(|v| v.id == new_id) || doc.cts.iter().any(|c| c.id == new_id) {
+        return Err(ApiError::bad_request(format!("guest {new_id} already exists")));
+    }
+    if status::probe_ct(cfg, source, runner).state == "running" {
+        return Err(ApiError::bad_request(
+            "stop the source container before cloning",
+        ));
+    }
+    if ct_config_present(cfg, new_id) {
+        return Err(ApiError::bad_request(format!(
+            "container directory for {new_id} already exists"
+        )));
+    }
+
+    let root = store::lxc_root(cfg).display().to_string();
+    run_ok(
+        runner,
+        "lxc-copy",
+        &paths(&["-P", &root, "-n", &source.id, "-N", new_id]),
+        CREATE_TIMEOUT,
+    )?;
+
+    let cloned = clone_ct_config(source, new_id, new_name);
+    let config = lxc::render_config(cfg, &cloned);
+    store::write_private(&store::ct_config_path(cfg, &cloned.id), config.as_bytes())
+        .map_err(|err| ApiError::internal(format!("cannot write cloned container config: {err}")))?;
+
+    let mut warnings = Vec::new();
+    let rootfs = store::ct_dir(cfg, &cloned.id).join("rootfs");
+    if rootfs.is_dir() {
+        provision_ct_files(&rootfs, &cloned, &mut warnings);
+    }
+
+    Ok((
+        cloned.clone(),
+        Report {
+            output: format!("cloned container {} -> {}", source.id, cloned.id),
+            disk: None,
+            seed: None,
+            warnings,
+        },
+    ))
 }
 
 /// Set or change the container root password.
@@ -1347,5 +1634,50 @@ mod tests {
         let result = download(&runner, "http://example/x.qcow2", &dest, None);
         assert!(result.is_err(), "a no-op curl leaves no file to rename");
         assert!(runner.ran("curl"));
+    }
+
+    #[test]
+    fn cloning_resets_mac_static_ip_usb_and_hostname() {
+        let mut src_vm = VmConfig {
+            id: "base-vm".to_string(),
+            name: "Base VM".to_string(),
+            mac: Some("02:11:22:33:44:55".to_string()),
+            vnc_port: Some(5900),
+            usb_devices: vec![UsbPassthroughDevice {
+                vendor_id: "10c4".to_string(),
+                product_id: "ea60".to_string(),
+                description: "Zigbee".to_string(),
+            }],
+            ..VmConfig::default()
+        };
+        src_vm.cloud_init.ip_mode = NetMode::Static;
+        src_vm.cloud_init.address = Some("10.0.0.50/24".to_string());
+        let doc = VirtualizationConfig {
+            vms: vec![src_vm.clone()],
+            ..VirtualizationConfig::default()
+        };
+
+        let cloned_vm = clone_vm_config(&doc, &src_vm, "cloned-vm", Some("Lab VM"));
+        assert_eq!(cloned_vm.id, "cloned-vm");
+        assert_eq!(cloned_vm.name, "Lab VM");
+        assert_eq!(cloned_vm.mac, None);
+        assert!(cloned_vm.usb_devices.is_empty());
+        assert_eq!(cloned_vm.vnc_port, Some(5901));
+        assert_eq!(cloned_vm.cloud_init.hostname, "cloned-vm");
+        assert_eq!(cloned_vm.cloud_init.ip_mode, NetMode::Dhcp);
+        assert_eq!(cloned_vm.cloud_init.address, None);
+
+        let src_ct = CtConfig {
+            id: "base-ct".to_string(),
+            mac: Some("02:aa:bb:cc:dd:ee".to_string()),
+            ip_mode: NetMode::Static,
+            address: Some("10.0.0.51/24".to_string()),
+            ..CtConfig::default()
+        };
+        let cloned_ct = clone_ct_config(&src_ct, "cloned-ct", None);
+        assert_eq!(cloned_ct.id, "cloned-ct");
+        assert_eq!(cloned_ct.mac, None);
+        assert_eq!(cloned_ct.ip_mode, NetMode::Dhcp);
+        assert_eq!(cloned_ct.address, None);
     }
 }

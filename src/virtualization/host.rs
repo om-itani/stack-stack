@@ -72,6 +72,15 @@ impl Default for CpuInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HostUsbDevice {
+    pub bus: String,
+    pub device: String,
+    pub vendor_id: String,
+    pub product_id: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ToolInfo {
     pub program: String,
     pub version: String,
@@ -168,6 +177,65 @@ pub fn probe(runner: &dyn Runner) -> HostCapabilities {
     caps.bridges = discover_bridges(runner);
     caps.subuid_mapped = subuid_mapped();
     caps
+}
+
+/// Enumerate attached USB devices from `lsusb` (skipping root hubs).
+pub fn probe_usb_devices(runner: &dyn Runner) -> Vec<HostUsbDevice> {
+    let Ok(out) = runner.call("lsusb", &[]) else {
+        return Vec::new();
+    };
+    if !out.success() {
+        return Vec::new();
+    }
+    parse_lsusb(&out.stdout)
+}
+
+/// Parse `lsusb` output lines:
+/// `Bus 001 Device 004: ID 10c4:ea60 Silicon Labs CP210x UART Bridge`
+pub fn parse_lsusb(raw: &str) -> Vec<HostUsbDevice> {
+    let mut devices = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let Some(after_bus) = trimmed.strip_prefix("Bus ") else {
+            continue;
+        };
+        let Some((bus_part, rest)) = after_bus.split_once(" Device ") else {
+            continue;
+        };
+        let Some((dev_part, after_id)) = rest.split_once(": ID ") else {
+            continue;
+        };
+        let (vp, desc) = match after_id.split_once(' ') {
+            Some((vp, d)) => (vp.trim(), d.trim()),
+            None => (after_id.trim(), ""),
+        };
+        let Some((vid, pid)) = vp.split_once(':') else {
+            continue;
+        };
+        if vid.len() != 4
+            || pid.len() != 4
+            || !vid.bytes().all(|b| b.is_ascii_hexdigit())
+            || !pid.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            continue;
+        }
+        // Skip virtual Linux Foundation root hubs (1d6b:0002 / 1d6b:0003).
+        if vid.eq_ignore_ascii_case("1d6b") {
+            continue;
+        }
+        devices.push(HostUsbDevice {
+            bus: bus_part.trim().to_string(),
+            device: dev_part.trim().to_string(),
+            vendor_id: vid.to_ascii_lowercase(),
+            product_id: pid.to_ascii_lowercase(),
+            description: if desc.is_empty() {
+                format!("USB Device {vid}:{pid}")
+            } else {
+                desc.to_string()
+            },
+        });
+    }
+    devices
 }
 
 /// Firmware pair for a UEFI guest, if any is installed.
@@ -517,5 +585,22 @@ Hugepages_Free:       64
         .expect("a pair");
         assert_eq!(found.code, code);
         assert_eq!(found.vars, vars);
+    }
+
+    #[test]
+    fn lsusb_parser_extracts_real_devices_and_skips_root_hubs() {
+        let raw = "\
+Bus 001 Device 001: ID 1d6b:0002 Linux Foundation 2.0 root hub
+Bus 001 Device 004: ID 10c4:ea60 Silicon Labs CP210x UART Bridge
+Bus 002 Device 002: ID 8087:0029 Intel Corp. AX200 Bluetooth
+Bus 002 Device 001: ID 1d6b:0003 Linux Foundation 3.0 root hub
+";
+        let devices = parse_lsusb(raw);
+        assert_eq!(devices.len(), 2);
+        assert_eq!(devices[0].vendor_id, "10c4");
+        assert_eq!(devices[0].product_id, "ea60");
+        assert_eq!(devices[0].description, "Silicon Labs CP210x UART Bridge");
+        assert_eq!(devices[1].bus, "002");
+        assert_eq!(devices[1].device, "002");
     }
 }

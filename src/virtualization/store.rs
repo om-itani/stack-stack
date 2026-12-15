@@ -122,6 +122,11 @@ pub fn serial_path(cfg: &Config, id: &str) -> PathBuf {
     guest_dir(cfg, id).join("serial.sock")
 }
 
+/// VNC UNIX domain socket used by default so VMs never collide on TCP :5900+.
+pub fn vnc_socket_path(cfg: &Config, id: &str) -> PathBuf {
+    guest_dir(cfg, id).join("vnc.sock")
+}
+
 /// LXC's own config file for the container, inside our `-P` root.
 pub fn ct_dir(cfg: &Config, id: &str) -> PathBuf {
     lxc_root(cfg).join(id)

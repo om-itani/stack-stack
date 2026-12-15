@@ -9,17 +9,17 @@
 //! The middleware [`gate`] is the single choke point: every `/api/*` route
 //! except health and the auth bootstrap endpoints requires a live session.
 
-use axum::Json;
-use axum::extract::{Request, State};
+use axum::extract::{ConnectInfo, Extension, Path, Request, State};
 use axum::http::header::{COOKIE, HOST, ORIGIN, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use serde::Deserialize;
+use axum::Json;
+use serde::{Deserialize, Serialize};
 
 const X_FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host");
 
-use crate::auth::{AuthContext, COOKIE_NAME};
+use crate::auth::{AuthContext, COOKIE_NAME, LoginOutcome, PasskeySummary, Role};
 use crate::error::{ApiError, ErrorResponse};
 use crate::state::AppState;
 
@@ -47,7 +47,13 @@ pub fn current_actor() -> Option<String> {
 fn is_exempt(path: &str) -> bool {
     matches!(
         path,
-        "/api/health" | "/api/auth/setup" | "/api/auth/login" | "/api/auth/session"
+        "/api/health"
+            | "/api/auth/setup"
+            | "/api/auth/login"
+            | "/api/auth/totp/verify"
+            | "/api/auth/passkey/begin"
+            | "/api/auth/passkey/finish"
+            | "/api/auth/session"
     )
 }
 
@@ -152,7 +158,10 @@ pub async fn gate(State(state): State<AppState>, mut request: Request, next: Nex
     });
 
     if let Some(token) = token
-        && let Some((username, role)) = state.auth.validate_token_rbac(&token)
+        && let Some((username, role)) = state
+            .auth
+            .validate_token_rbac(&token)
+            .or_else(|| state.auth.validate_api_key(&token))
     {
         // Enforce RBAC
         if is_mutating && role == crate::auth::Role::Viewer {
@@ -189,7 +198,8 @@ pub async fn gate(State(state): State<AppState>, mut request: Request, next: Nex
 
         let is_interactive_console = (path.starts_with("/api/containers/")
             && path.ends_with("/exec/ws"))
-            || (path.starts_with("/api/virt/") && path.ends_with("/console/ws"));
+            || (path.starts_with("/api/virt/")
+                && (path.ends_with("/console/ws") || path.ends_with("/vnc/ws")));
         if is_interactive_console && role == crate::auth::Role::Viewer {
             return (
                 StatusCode::FORBIDDEN,
@@ -283,6 +293,112 @@ pub struct LoginRequest {
     #[serde(default)]
     pub username: Option<String>,
     pub password: String,
+    #[serde(default)]
+    pub totp_code: Option<String>,
+}
+
+#[derive(Serialize)]
+struct TotpChallengeResponse {
+    totp_required: bool,
+    challenge: String,
+    username: String,
+}
+
+#[derive(Deserialize)]
+pub struct TotpVerifyRequest {
+    pub challenge: String,
+    pub code: String,
+}
+
+#[derive(Deserialize)]
+pub struct TotpCodeRequest {
+    pub code: String,
+}
+
+#[derive(Deserialize)]
+pub struct TotpDisableRequest {
+    pub password: String,
+}
+
+#[derive(Serialize)]
+pub struct SecurityStateResponse {
+    pub username: String,
+    pub role: Role,
+    pub totp_enabled: bool,
+    pub passkeys: Vec<PasskeySummary>,
+}
+
+#[derive(Serialize)]
+pub struct TotpBeginResponse {
+    pub secret: String,
+    pub uri: String,
+    pub qr_svg: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct TotpConfirmResponse {
+    pub ok: bool,
+    pub recovery_codes: Vec<String>,
+}
+
+#[derive(Deserialize)]
+pub struct PasskeyBeginRequest {
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct PasskeyRegisterBeginResponse {
+    pub challenge_id: String,
+    pub challenge: String,
+    pub rp_id: String,
+    pub rp_name: String,
+    pub user_id: String,
+    pub user_name: String,
+    pub exclude_credentials: Vec<String>,
+}
+
+#[derive(Deserialize)]
+pub struct PasskeyRegisterFinishRequest {
+    pub challenge_id: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    pub client_data_json: String,
+    pub attestation_object: String,
+}
+
+#[derive(Serialize)]
+pub struct PasskeyLoginBeginResponse {
+    pub challenge_id: String,
+    pub challenge: String,
+    pub rp_id: String,
+    pub allow_credentials: Vec<String>,
+}
+
+#[derive(Deserialize)]
+pub struct PasskeyLoginFinishRequest {
+    pub challenge_id: String,
+    pub credential_id: String,
+    pub client_data_json: String,
+    pub authenticator_data: String,
+    pub signature: String,
+}
+
+#[derive(Deserialize)]
+pub struct CreateApiKeyRequest {
+    pub name: String,
+    #[serde(default)]
+    pub role: Role,
+    #[serde(default)]
+    pub ttl_days: Option<u32>,
+}
+
+#[derive(Serialize)]
+pub struct CreateApiKeyResponse {
+    pub key: crate::auth::ApiKeySummary,
+    pub token: String,
 }
 
 #[derive(Deserialize)]
@@ -312,12 +428,287 @@ pub async fn login(
     let auth = state.auth.clone();
     let username = request.username;
     let password = request.password;
-    let (token, u, role) =
-        tokio::task::spawn_blocking(move || auth.login_user(username.as_deref(), &password))
-            .await
-            .map_err(|err| ApiError::internal(format!("auth task failed: {err}")))??;
+    let totp_code = request.totp_code;
+    let outcome = tokio::task::spawn_blocking(move || {
+        auth.login_with_totp(username.as_deref(), &password, totp_code.as_deref())
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("auth task failed: {err}")))??;
 
+    match outcome {
+        LoginOutcome::Authenticated {
+            token,
+            username,
+            role,
+        } => Ok(logged_in_user(&state.auth, token, username, role)),
+        LoginOutcome::TotpRequired {
+            challenge,
+            username,
+        } => Ok(Json(TotpChallengeResponse {
+            totp_required: true,
+            challenge,
+            username,
+        })
+        .into_response()),
+    }
+}
+
+pub async fn verify_totp_login(
+    State(state): State<AppState>,
+    Json(request): Json<TotpVerifyRequest>,
+) -> Result<Response, ApiError> {
+    let auth = state.auth.clone();
+    let (token, u, role) = tokio::task::spawn_blocking(move || {
+        auth.verify_pending_totp(&request.challenge, &request.code)
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("totp verify task failed: {err}")))??;
     Ok(logged_in_user(&state.auth, token, u, role))
+}
+
+fn rp_and_origins(headers: &HeaderMap, trusted_loopback: bool) -> Result<(String, Vec<String>), ApiError> {
+    let raw_host = if trusted_loopback {
+        headers
+            .get(&X_FORWARDED_HOST)
+            .or_else(|| headers.get(HOST))
+            .and_then(|v| v.to_str().ok())
+    } else {
+        headers.get(HOST).and_then(|v| v.to_str().ok())
+    }
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+    .ok_or_else(|| ApiError::bad_request("missing Host header for WebAuthn"))?;
+
+    let rp_id = raw_host
+        .split(':')
+        .next()
+        .unwrap_or(raw_host)
+        .trim()
+        .to_ascii_lowercase();
+    if rp_id.is_empty() {
+        return Err(ApiError::bad_request("invalid Host header"));
+    }
+    let mut origins = vec![format!("https://{raw_host}"), format!("http://{raw_host}")];
+    if let Some(portless) = raw_host.split(':').next()
+        && portless != raw_host
+    {
+        origins.push(format!("https://{portless}"));
+        origins.push(format!("http://{portless}"));
+    }
+    Ok((rp_id, origins))
+}
+
+pub async fn security_state(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthUser>,
+) -> Result<Json<SecurityStateResponse>, ApiError> {
+    let auth = state.auth.clone();
+    let uname = user.username.clone();
+    let (totp_enabled, passkeys) =
+        tokio::task::spawn_blocking(move || auth.security_summary(&uname))
+            .await
+            .map_err(|err| ApiError::internal(format!("security read failed: {err}")))??;
+    Ok(Json(SecurityStateResponse {
+        username: user.username,
+        role: user.role,
+        totp_enabled,
+        passkeys,
+    }))
+}
+
+pub async fn totp_begin(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthUser>,
+) -> Result<Json<TotpBeginResponse>, ApiError> {
+    let auth = state.auth.clone();
+    let uname = user.username;
+    let (secret, uri, qr_svg) = tokio::task::spawn_blocking(move || auth.totp_begin(&uname))
+        .await
+        .map_err(|err| ApiError::internal(format!("totp begin failed: {err}")))??;
+    Ok(Json(TotpBeginResponse {
+        secret,
+        uri,
+        qr_svg,
+    }))
+}
+
+pub async fn totp_confirm(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthUser>,
+    Json(req): Json<TotpCodeRequest>,
+) -> Result<Json<TotpConfirmResponse>, ApiError> {
+    let auth = state.auth.clone();
+    let uname = user.username;
+    let recovery_codes =
+        tokio::task::spawn_blocking(move || auth.totp_confirm(&uname, &req.code))
+            .await
+            .map_err(|err| ApiError::internal(format!("totp confirm failed: {err}")))??;
+    Ok(Json(TotpConfirmResponse {
+        ok: true,
+        recovery_codes,
+    }))
+}
+
+pub async fn totp_disable(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthUser>,
+    Json(req): Json<TotpDisableRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let auth = state.auth.clone();
+    let uname = user.username;
+    tokio::task::spawn_blocking(move || auth.totp_disable(&uname, Some(&req.password), false))
+        .await
+        .map_err(|err| ApiError::internal(format!("totp disable failed: {err}")))??;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+pub async fn passkey_register_begin(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthUser>,
+    peer: Option<Extension<ConnectInfo<std::net::SocketAddr>>>,
+    headers: HeaderMap,
+    Json(req): Json<PasskeyBeginRequest>,
+) -> Result<Json<PasskeyRegisterBeginResponse>, ApiError> {
+    let trusted = peer.is_some_and(|p| p.0 .0.ip().is_loopback());
+    let (rp_id, origins) = rp_and_origins(&headers, trusted)?;
+    let auth = state.auth.clone();
+    let uname = user.username.clone();
+    let label = req.label.unwrap_or_else(|| "Passkey".to_string());
+    let rp_clone = rp_id.clone();
+    let (challenge_id, challenge, user_id, exclude_credentials) =
+        tokio::task::spawn_blocking(move || {
+            auth.passkey_register_begin(&uname, &label, &rp_clone, origins)
+        })
+        .await
+        .map_err(|err| ApiError::internal(format!("passkey register begin failed: {err}")))??;
+
+    Ok(Json(PasskeyRegisterBeginResponse {
+        challenge_id,
+        challenge,
+        rp_id,
+        rp_name: "stack·stack".to_string(),
+        user_id,
+        user_name: user.username,
+        exclude_credentials,
+    }))
+}
+
+pub async fn passkey_register_finish(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthUser>,
+    Json(req): Json<PasskeyRegisterFinishRequest>,
+) -> Result<Json<PasskeySummary>, ApiError> {
+    let auth = state.auth.clone();
+    let uname = user.username;
+    let summary = tokio::task::spawn_blocking(move || {
+        auth.passkey_register_finish(
+            &uname,
+            &req.challenge_id,
+            &req.client_data_json,
+            &req.attestation_object,
+            req.label.as_deref(),
+        )
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("passkey register finish failed: {err}")))??;
+    Ok(Json(summary))
+}
+
+pub async fn passkey_delete(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthUser>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let auth = state.auth.clone();
+    let uname = user.username;
+    tokio::task::spawn_blocking(move || auth.delete_passkey(&uname, &id))
+        .await
+        .map_err(|err| ApiError::internal(format!("passkey delete failed: {err}")))??;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+pub async fn passkey_login_begin(
+    State(state): State<AppState>,
+    peer: Option<Extension<ConnectInfo<std::net::SocketAddr>>>,
+    headers: HeaderMap,
+    Json(req): Json<PasskeyBeginRequest>,
+) -> Result<Json<PasskeyLoginBeginResponse>, ApiError> {
+    let trusted = peer.is_some_and(|p| p.0 .0.ip().is_loopback());
+    let (rp_id, origins) = rp_and_origins(&headers, trusted)?;
+    let auth = state.auth.clone();
+    let rp_clone = rp_id.clone();
+    let (challenge_id, challenge, allow_credentials) = tokio::task::spawn_blocking(move || {
+        auth.passkey_login_begin(req.username.as_deref(), &rp_clone, origins)
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("passkey login begin failed: {err}")))??;
+    Ok(Json(PasskeyLoginBeginResponse {
+        challenge_id,
+        challenge,
+        rp_id,
+        allow_credentials,
+    }))
+}
+
+pub async fn passkey_login_finish(
+    State(state): State<AppState>,
+    Json(req): Json<PasskeyLoginFinishRequest>,
+) -> Result<Response, ApiError> {
+    let auth = state.auth.clone();
+    let (token, u, role) = tokio::task::spawn_blocking(move || {
+        auth.passkey_login_finish(
+            &req.challenge_id,
+            &req.credential_id,
+            &req.client_data_json,
+            &req.authenticator_data,
+            &req.signature,
+        )
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("passkey login finish failed: {err}")))??;
+    Ok(logged_in_user(&state.auth, token, u, role))
+}
+
+pub async fn list_api_keys(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthUser>,
+) -> Result<Json<Vec<crate::auth::ApiKeySummary>>, ApiError> {
+    let auth = state.auth.clone();
+    let filter = if user.role == Role::Admin {
+        None
+    } else {
+        Some(user.username)
+    };
+    let keys = tokio::task::spawn_blocking(move || auth.list_api_keys(filter.as_deref()))
+        .await
+        .map_err(|err| ApiError::internal(format!("api key list failed: {err}")))??;
+    Ok(Json(keys))
+}
+
+pub async fn create_api_key(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthUser>,
+    Json(req): Json<CreateApiKeyRequest>,
+) -> Result<Json<CreateApiKeyResponse>, ApiError> {
+    let auth = state.auth.clone();
+    let (key, token) = tokio::task::spawn_blocking(move || {
+        auth.create_api_key(&user.username, user.role, &req.name, req.role, req.ttl_days)
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("api key create failed: {err}")))??;
+    Ok(Json(CreateApiKeyResponse { key, token }))
+}
+
+pub async fn revoke_api_key(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthUser>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let auth = state.auth.clone();
+    tokio::task::spawn_blocking(move || auth.revoke_api_key(&id, &user.username, user.role))
+        .await
+        .map_err(|err| ApiError::internal(format!("api key revoke failed: {err}")))??;
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {

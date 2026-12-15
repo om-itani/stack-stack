@@ -27,6 +27,7 @@ mod system;
 mod tls;
 mod virtualization;
 mod web;
+mod webauthn;
 
 use config::Config;
 use state::AppState;

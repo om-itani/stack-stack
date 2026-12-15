@@ -1,5 +1,5 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/terminal-Bv9HsRXe.js","assets/index-BIwjADml.js","assets/index-BZEzKF7c.css","assets/windows-D_JZ5Mau.js","assets/terminal-kHJ-D0s7.css"])))=>i.map(i=>d[i]);
-import{L as e,P as t,Q as n,S as r,T as i,_ as a,a as o,b as s,c,ct as l,d as u,g as d,h as f,m as p,mt as m,o as h,s as g,t as _,ut as v,w as y,z as b}from"./index-BIwjADml.js";var x=null;function S(){let e=x;return x=null,e}function C(e){return(e.split(`/`).pop()??e).replace(/[^a-z0-9_-]/gi,``).toLowerCase()||`app`}var w=`    security_opt:
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/terminal-1ODy_z5D.js","assets/index-DN9_fLq4.js","assets/index-B2H935Aj.css","assets/windows-D_JZ5Mau.js","assets/terminal-kHJ-D0s7.css"])))=>i.map(i=>d[i]);
+import{L as e,P as t,Q as n,S as r,T as i,_ as a,a as o,b as s,c,ct as l,d as u,g as d,h as f,m as p,mt as m,o as h,s as g,t as _,ut as v,w as y,z as b}from"./index-DN9_fLq4.js";var x=null;function S(){let e=x;return x=null,e}function C(e){return(e.split(`/`).pop()??e).replace(/[^a-z0-9_-]/gi,``).toLowerCase()||`app`}var w=`    security_opt:
       - no-new-privileges:true
     logging:
       driver: json-file
@@ -9,7 +9,7 @@ import{L as e,P as t,Q as n,S as r,T as i,_ as a,a as o,b as s,c,ct as l,d as u,
 `;function T(e){let t=C(e),n=e.toLowerCase();return`services:\n  ${t}:\n    image: ${e}\n    restart: unless-stopped\n${n===`nginx`||n===`library/nginx`?`    ports:
       - "8080:80"
 `:`    # add ports: ["8080:80"] if this image serves HTTP
-`}${w}`}var E=()=>_(()=>import(`./terminal-Bv9HsRXe.js`),__vite__mapDeps([0,1,2,3,4])),D=5e3,O=`services:
+`}${w}`}var E=()=>_(()=>import(`./terminal-1ODy_z5D.js`),__vite__mapDeps([0,1,2,3,4])),D=5e3,O=`services:
   web:
     image: nginx:1.27
     restart: unless-stopped

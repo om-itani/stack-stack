@@ -27,9 +27,9 @@ import type {
   VirtState,
   VmConfig,
 } from "../api";
-// xterm is loaded only when a console is opened, keeping it out of the initial
-// bundle.
+// xterm & custom RFB screen are loaded only when opened, keeping them out of the initial bundle.
 const loadTerminal = () => import("../terminal");
+const loadVnc = () => import("../vnc");
 import {
   badge,
   btn,
@@ -1535,10 +1535,52 @@ export function createVirtualizationPage(): PageHandle {
           ? `/api/virt/vms/${encodeURIComponent(status.id)}/console/ws`
           : `/api/virt/cts/${encodeURIComponent(status.id)}/console/ws`;
       void loadTerminal().then((terminal) =>
-      terminal.openConsole(path, status.kind === "vm" ? "serial console" : "shell", status.name),
-    );
+        terminal.openConsole(path, status.kind === "vm" ? "serial console" : "shell", status.name),
+      );
     });
     actions.append(consoleBtn);
+
+    if (status.kind === "vm") {
+      const vmCfg = state?.config.vms.find((v) => v.id === status.id);
+      if (vmCfg?.vnc_enabled !== false) {
+        const screenBtn = button("screen", "border-violet-500/40 text-violet-300 hover:border-violet-400");
+        screenBtn.disabled = !running || busy;
+        screenBtn.title = "Open custom graphical RFB/VNC screen with BIOS & UEFI keys";
+        screenBtn.addEventListener("click", () => {
+          void loadVnc().then((vnc) =>
+            vnc.openVmScreen({
+              vmId: status.id,
+              vmName: status.name,
+              onOpenSerial: () => {
+                void loadTerminal().then((terminal) =>
+                  terminal.openConsole(
+                    `/api/virt/vms/${encodeURIComponent(status.id)}/console/ws`,
+                    "serial console",
+                    status.name,
+                  ),
+                );
+              },
+            }),
+          );
+        });
+        actions.append(screenBtn);
+      }
+
+      const usbCount = vmCfg?.usb_devices?.length ?? 0;
+      const usbBtn = button(usbCount > 0 ? `usb (${usbCount})` : "usb");
+      usbBtn.disabled = busy;
+      usbBtn.title = "Attach or detach physical host USB devices";
+      usbBtn.addEventListener("click", () => openUsbModal(status, running));
+      actions.append(usbBtn);
+    }
+
+    const cloneBtn = button("clone");
+    cloneBtn.disabled = running || busy;
+    cloneBtn.title = running
+      ? "Stop this guest before cloning"
+      : "Create an independent full clone with fresh MAC, hostname & VNC";
+    cloneBtn.addEventListener("click", () => openCloneModal(status));
+    actions.append(cloneBtn);
 
     const deleteBtn = button("delete", "text-rose-400 hover:border-rose-500");
     deleteBtn.disabled = busy;
@@ -1561,6 +1603,168 @@ export function createVirtualizationPage(): PageHandle {
 
     card.append(head, meta, actions);
     return card;
+  }
+
+  function openCloneModal(status: GuestStatus): void {
+    let targetId = `${status.id}-clone`;
+    let targetName = `${status.name} Clone`;
+
+    const idInput = textInput(targetId, (v) => {
+      targetId = v.trim();
+    }, {
+      class: "w-full font-mono",
+      placeholder: "e.g. ubuntu-lab",
+    });
+    const nameInput = textInput(targetName, (v) => {
+      targetName = v.trim();
+    }, {
+      class: "w-full",
+      placeholder: "Optional display label",
+    });
+
+    const modal = openModal(
+      `Clone ${status.kind === "vm" ? "Virtual Machine" : "LXC Container"}`,
+      "max-w-md",
+    );
+    modal.body.append(
+      el("p", {
+        class: "text-xs leading-relaxed text-neutral-400",
+        text: `Creates an independent full clone of "${status.name}". The clone automatically gets a new MAC address, fresh hostname, unique VNC socket/port, and DHCP networking so it never conflicts on your LAN.`,
+      }),
+      field("New Guest ID", idInput, "Lowercase letters, numbers, hyphens or underscores."),
+      field("Display Name", nameInput, "Friendly label shown on the Virtualization card."),
+      el("div", { class: "flex justify-end gap-2 border-t border-[var(--line)] pt-3" }, [
+        btn("Cancel", () => modal.close(), "ghost"),
+        btn("Create full clone", () => {
+          modal.close();
+          void run(
+            () =>
+              status.kind === "vm"
+                ? virtApi.vmClone(status.id, targetId, targetName)
+                : virtApi.ctClone(status.id, targetId, targetName),
+            `cloning ${status.id}`,
+          );
+        }, "primary"),
+      ]),
+    );
+  }
+
+  function openUsbModal(status: GuestStatus, running: boolean): void {
+    const modal = openModal(`USB Passthrough · ${status.name}`, "max-w-lg");
+    const content = el("div", { class: "flex flex-col gap-3" }, [
+      emptyNote("Scanning host USB bus via lsusb…"),
+    ]);
+    modal.body.append(
+      el("p", {
+        class: "text-xs text-neutral-400",
+        text: running
+          ? "This VM is running — attaching or detaching sends live QMP hot-plug commands on xhci.0 and saves persistently."
+          : "This VM is stopped — selected USB devices will be attached via xHCI passthrough on next boot.",
+      }),
+      content,
+      el("div", { class: "flex justify-end border-t border-[var(--line)] pt-3" }, [
+        btn("Close", () => modal.close(), "ghost"),
+      ]),
+    );
+
+    const renderUsbList = async (): Promise<void> => {
+      const vmCfg = state?.config.vms.find((v) => v.id === status.id);
+      const attached = vmCfg?.usb_devices ?? [];
+      try {
+        const hostDevs = await virtApi.hostUsb();
+        content.replaceChildren();
+
+        const attachedBox = el("div", { class: "flex flex-col gap-1.5" }, [
+          el("div", {
+            class: "text-[11px] font-semibold uppercase tracking-wide text-neutral-400",
+            text: `Attached to ${status.name} (${attached.length})`,
+          }),
+        ]);
+        if (attached.length === 0) {
+          attachedBox.append(emptyNote("No host USB devices assigned to this VM yet."));
+        } else {
+          for (const dev of attached) {
+            const detachBtn = btn(
+              running ? "Hot-unplug" : "Detach",
+              () => {
+                detachBtn.disabled = true;
+                void run(
+                  () => virtApi.vmUsbDetach(status.id, dev.vendor_id, dev.product_id),
+                  `detaching USB ${dev.vendor_id}:${dev.product_id}`,
+                ).then(() => void renderUsbList());
+              },
+              "danger",
+              true,
+            );
+            attachedBox.append(
+              rowLine({
+                name: dev.description || `USB ${dev.vendor_id}:${dev.product_id}`,
+                sub: `${dev.vendor_id}:${dev.product_id}`,
+                actions: [detachBtn],
+              }),
+            );
+          }
+        }
+        content.append(attachedBox);
+
+        const availBox = el("div", { class: "flex flex-col gap-1.5" }, [
+          el("div", {
+            class: "text-[11px] font-semibold uppercase tracking-wide text-neutral-400",
+            text: `Host USB Devices (${hostDevs.length})`,
+          }),
+        ]);
+        if (hostDevs.length === 0) {
+          availBox.append(emptyNote("No external USB devices detected on host (lsusb returned only root hubs)."));
+        } else {
+          for (const h of hostDevs) {
+            const alreadyHere = attached.some(
+              (a) =>
+                a.vendor_id.toLowerCase() === h.vendor_id.toLowerCase() &&
+                a.product_id.toLowerCase() === h.product_id.toLowerCase(),
+            );
+            const otherVms = h.attached_to.filter((id) => id !== status.id);
+            const actionsWrap: HTMLElement[] = [];
+            if (otherVms.length > 0) {
+              actionsWrap.push(badge(`in use: ${otherVms.join(", ")}`, "warn"));
+            }
+            if (alreadyHere) {
+              actionsWrap.push(badge("attached", "ok"));
+            } else {
+              const attachBtn = btn(
+                running ? "Hot-plug" : "Attach",
+                () => {
+                  attachBtn.disabled = true;
+                  void run(
+                    () =>
+                      virtApi.vmUsbAttach(status.id, {
+                        vendor_id: h.vendor_id,
+                        product_id: h.product_id,
+                        description: h.description,
+                      }),
+                    `attaching USB ${h.vendor_id}:${h.product_id}`,
+                  ).then(() => void renderUsbList());
+                },
+                "primary",
+                true,
+              );
+              actionsWrap.push(attachBtn);
+            }
+            availBox.append(
+              rowLine({
+                name: h.description,
+                sub: `Bus ${h.bus} Dev ${h.device} · ${h.vendor_id}:${h.product_id}`,
+                actions: actionsWrap,
+              }),
+            );
+          }
+        }
+        content.append(availBox);
+      } catch (err) {
+        content.replaceChildren(emptyNote(`Failed to probe host USB devices: ${errorText(err)}`));
+      }
+    };
+
+    void renderUsbList();
   }
 
   // --- tab: new VM -------------------------------------------------------

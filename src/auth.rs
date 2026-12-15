@@ -28,6 +28,7 @@ use crate::error::ApiError;
 use crate::networking::store::write_atomic;
 use crate::rand::random_hex;
 use crate::runner::Runner;
+use crate::webauthn;
 
 /// Session cookie name. `HttpOnly` + `SameSite=Lax`; see `web::auth`.
 pub const COOKIE_NAME: &str = "stack_stack_session";
@@ -57,6 +58,75 @@ impl Role {
             Self::Viewer => "viewer",
         }
     }
+
+    pub fn rank(&self) -> u8 {
+        match self {
+            Self::Viewer => 0,
+            Self::Operator => 1,
+            Self::Admin => 2,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct TotpConfig {
+    pub secret_b32: String,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub recovery_hashes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PasskeyCredential {
+    pub id: String,
+    pub label: String,
+    pub cred_id_b64: String,
+    pub cose_alg: i64,
+    pub public_key_b64: String,
+    #[serde(default)]
+    pub sign_count: u32,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub last_used_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PasskeySummary {
+    pub id: String,
+    pub label: String,
+    pub created_at: i64,
+    pub last_used_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApiKeyEntry {
+    pub id: String,
+    pub name: String,
+    pub prefix: String,
+    pub token_hash: String,
+    pub owner: String,
+    #[serde(default)]
+    pub role: Role,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+    #[serde(default)]
+    pub last_used_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApiKeySummary {
+    pub id: String,
+    pub name: String,
+    pub prefix: String,
+    pub owner: String,
+    pub role: Role,
+    pub created_at: i64,
+    pub expires_at: Option<i64>,
+    pub last_used_at: Option<i64>,
 }
 
 /// A registered user account in the system.
@@ -68,6 +138,10 @@ pub struct UserEntry {
     pub role: Role,
     #[serde(default)]
     pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totp: Option<TotpConfig>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub passkeys: Vec<PasskeyCredential>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -75,6 +149,10 @@ pub struct UserSummary {
     pub username: String,
     pub role: Role,
     pub created_at: i64,
+    #[serde(default)]
+    pub totp_enabled: bool,
+    #[serde(default)]
+    pub passkey_count: usize,
 }
 
 pub fn validate_username(username: &str) -> Result<(), ApiError> {
@@ -113,6 +191,9 @@ pub struct AuthFile {
     /// Multi-user RBAC table.
     #[serde(default)]
     pub users: Vec<UserEntry>,
+    /// Scoped headless Bearer API keys (`stk_...`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub api_keys: Vec<ApiKeyEntry>,
 }
 
 impl AuthFile {
@@ -308,6 +389,37 @@ impl LoginLimiter {
     }
 }
 
+#[derive(Debug, Clone)]
+pub enum LoginOutcome {
+    Authenticated {
+        token: String,
+        username: String,
+        role: Role,
+    },
+    TotpRequired {
+        challenge: String,
+        username: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+struct PendingTotp {
+    username: String,
+    role: Role,
+    expires: Instant,
+}
+
+#[derive(Debug, Clone)]
+struct PendingWebAuthn {
+    kind: &'static str, // "register" | "login"
+    challenge_b64: String,
+    username: Option<String>,
+    rp_id: String,
+    allowed_origins: Vec<String>,
+    label: String,
+    expires: Instant,
+}
+
 /// Shared runtime handles for the auth surface.
 #[derive(Clone)]
 pub struct AuthContext {
@@ -316,6 +428,9 @@ pub struct AuthContext {
     pub sessions: Arc<Sessions>,
     pub ttl: Duration,
     limiter: Arc<LoginLimiter>,
+    pending_totp: Arc<Mutex<HashMap<String, PendingTotp>>>,
+    pending_webauthn: Arc<Mutex<HashMap<String, PendingWebAuthn>>>,
+    key_last_used: Arc<Mutex<HashMap<String, i64>>>,
 }
 
 impl AuthContext {
@@ -326,6 +441,9 @@ impl AuthContext {
             sessions: Arc::new(Sessions::new(ttl)),
             ttl,
             limiter: Arc::new(LoginLimiter::default()),
+            pending_totp: Arc::new(Mutex::new(HashMap::new())),
+            pending_webauthn: Arc::new(Mutex::new(HashMap::new())),
+            key_last_used: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -341,6 +459,8 @@ impl AuthContext {
                             password_hash: file.password_hash.clone(),
                             role: Role::Admin,
                             created_at: file.created_at,
+                            totp: None,
+                            passkeys: Vec::new(),
                         });
                         let _ = self.persist(&file);
                     }
@@ -436,7 +556,10 @@ impl AuthContext {
                 password_hash: hash,
                 role: Role::Admin,
                 created_at: now_unix(),
+                totp: None,
+                passkeys: Vec::new(),
             }],
+            api_keys: Vec::new(),
         })
     }
 
@@ -611,6 +734,7 @@ impl AuthContext {
             created_at: now_unix(),
             must_change: false,
             users,
+            api_keys: file.api_keys,
         })?;
         self.sessions.clear();
         Ok(())
@@ -663,6 +787,8 @@ impl AuthContext {
                 username: "admin".to_string(),
                 role: Role::Admin,
                 created_at: file.created_at,
+                totp_enabled: false,
+                passkey_count: 0,
             }]);
         }
 
@@ -673,6 +799,8 @@ impl AuthContext {
                 username: u.username,
                 role: u.role,
                 created_at: u.created_at,
+                totp_enabled: u.totp.as_ref().is_some_and(|t| t.enabled),
+                passkey_count: u.passkeys.len(),
             })
             .collect())
     }
@@ -714,6 +842,8 @@ impl AuthContext {
             password_hash: hash,
             role,
             created_at: now_unix(),
+            totp: None,
+            passkeys: Vec::new(),
         });
 
         self.persist(&file)
@@ -814,7 +944,710 @@ impl AuthContext {
         }
 
         file.users.remove(idx);
+        file.api_keys
+            .retain(|k| !k.owner.eq_ignore_ascii_case(trimmed));
         self.persist(&file)
+    }
+
+    // -----------------------------------------------------------------------
+    // 2FA (TOTP), Passkeys (WebAuthn), and Scoped API Keys
+    // -----------------------------------------------------------------------
+
+    /// Login that enforces TOTP 2FA if enabled on the matched user.
+    pub fn login_with_totp(
+        &self,
+        username: Option<&str>,
+        password: &str,
+        totp_code: Option<&str>,
+    ) -> Result<LoginOutcome, ApiError> {
+        let (session_token, resolved_user, resolved_role) = self.login_user(username, password)?;
+        let mut file = match self.state() {
+            AuthState::Configured(file) => *file,
+            _ => {
+                return Ok(LoginOutcome::Authenticated {
+                    token: session_token,
+                    username: resolved_user,
+                    role: resolved_role,
+                });
+            }
+        };
+
+        let totp_enabled = file
+            .users
+            .iter()
+            .find(|u| u.username.eq_ignore_ascii_case(&resolved_user))
+            .and_then(|u| u.totp.as_ref())
+            .is_some_and(|t| t.enabled);
+
+        if !totp_enabled {
+            return Ok(LoginOutcome::Authenticated {
+                token: session_token,
+                username: resolved_user,
+                role: resolved_role,
+            });
+        }
+
+        // Revoke the speculative session issued by `login_user` until TOTP clears.
+        self.sessions.remove(&session_token);
+
+        if let Some(code) = totp_code.map(str::trim).filter(|c| !c.is_empty()) {
+            if self.consume_totp_or_recovery(&mut file, &resolved_user, code)? {
+                let final_tok = self.issue_session_for(&resolved_user, resolved_role);
+                return Ok(LoginOutcome::Authenticated {
+                    token: final_tok,
+                    username: resolved_user,
+                    role: resolved_role,
+                });
+            }
+            return Err(ApiError::unauthorized("invalid 2FA or recovery code"));
+        }
+
+        let challenge = random_hex(24);
+        let mut guard = self.pending_totp.lock().expect("pending totp lock");
+        let now = Instant::now();
+        guard.retain(|_, v| v.expires > now);
+        guard.insert(
+            challenge.clone(),
+            PendingTotp {
+                username: resolved_user.clone(),
+                role: resolved_role,
+                expires: now + Duration::from_secs(300),
+            },
+        );
+        Ok(LoginOutcome::TotpRequired {
+            challenge,
+            username: resolved_user,
+        })
+    }
+
+    pub fn verify_pending_totp(
+        &self,
+        challenge: &str,
+        code: &str,
+    ) -> Result<(String, String, Role), ApiError> {
+        let pending = {
+            let mut guard = self.pending_totp.lock().expect("pending totp lock");
+            guard.retain(|_, v| v.expires > Instant::now());
+            guard.get(challenge.trim()).cloned()
+        }
+        .ok_or_else(|| ApiError::unauthorized("2FA challenge expired; sign in again"))?;
+
+        let rate_key = format!("totp:{}", pending.username.to_ascii_lowercase());
+        self.limiter.check(&rate_key)?;
+
+        let mut file = match self.state() {
+            AuthState::Configured(file) => *file,
+            AuthState::Missing => return Err(ApiError::unauthorized("auth not configured")),
+            AuthState::Broken(e) => return Err(ApiError::internal(e)),
+        };
+
+        if !self.consume_totp_or_recovery(&mut file, &pending.username, code)? {
+            self.limiter.record_failure(&rate_key, 5, 60);
+            return Err(ApiError::unauthorized("invalid 2FA or recovery code"));
+        }
+
+        self.limiter.record_success(&rate_key);
+        self.pending_totp
+            .lock()
+            .expect("pending totp lock")
+            .remove(challenge.trim());
+        let tok = self.issue_session_for(&pending.username, pending.role);
+        Ok((tok, pending.username, pending.role))
+    }
+
+    fn consume_totp_or_recovery(
+        &self,
+        file: &mut AuthFile,
+        username: &str,
+        code: &str,
+    ) -> Result<bool, ApiError> {
+        let idx = file
+            .users
+            .iter()
+            .position(|u| u.username.eq_ignore_ascii_case(username))
+            .ok_or_else(|| ApiError::not_found("user not found"))?;
+
+        let Some(totp) = file.users[idx].totp.as_mut() else {
+            return Ok(false);
+        };
+        if !totp.enabled {
+            return Ok(false);
+        }
+
+        if webauthn::verify_totp(&totp.secret_b32, code, now_unix()) {
+            return Ok(true);
+        }
+
+        let norm = code.trim().to_ascii_lowercase().replace('-', "");
+        let norm_hash = webauthn::sha256_hex(norm.as_bytes());
+        if let Some(pos) = totp
+            .recovery_hashes
+            .iter()
+            .position(|h| webauthn::constant_time_eq(h.as_bytes(), norm_hash.as_bytes()))
+        {
+            totp.recovery_hashes.remove(pos);
+            self.persist(file)?;
+            return Ok(true);
+        }
+
+        Ok(false)
+    }
+
+    pub fn security_summary(
+        &self,
+        username: &str,
+    ) -> Result<(bool, Vec<PasskeySummary>), ApiError> {
+        let file = match self.state() {
+            AuthState::Configured(file) => *file,
+            AuthState::Missing => return Err(ApiError::bad_request("auth not configured")),
+            AuthState::Broken(e) => return Err(ApiError::internal(e)),
+        };
+        let user = file
+            .users
+            .iter()
+            .find(|u| u.username.eq_ignore_ascii_case(username))
+            .ok_or_else(|| ApiError::not_found("user not found"))?;
+        let totp_enabled = user.totp.as_ref().is_some_and(|t| t.enabled);
+        let passkeys = user
+            .passkeys
+            .iter()
+            .map(|p| PasskeySummary {
+                id: p.id.clone(),
+                label: p.label.clone(),
+                created_at: p.created_at,
+                last_used_at: p.last_used_at,
+            })
+            .collect();
+        Ok((totp_enabled, passkeys))
+    }
+
+    pub fn totp_begin(&self, username: &str) -> Result<(String, String, Option<String>), ApiError> {
+        let mut file = match self.state() {
+            AuthState::Configured(file) => *file,
+            AuthState::Missing => return Err(ApiError::bad_request("auth not configured")),
+            AuthState::Broken(e) => return Err(ApiError::internal(e)),
+        };
+        let idx = file
+            .users
+            .iter()
+            .position(|u| u.username.eq_ignore_ascii_case(username))
+            .ok_or_else(|| ApiError::not_found("user not found"))?;
+        if file.users[idx].totp.as_ref().is_some_and(|t| t.enabled) {
+            return Err(ApiError::bad_request("TOTP 2FA is already enabled"));
+        }
+
+        let hex = random_hex(20);
+        let secret_bytes: Vec<u8> = (0..20)
+            .filter_map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok())
+            .collect();
+        let secret_b32 = webauthn::base32_encode(&secret_bytes);
+        let uri = webauthn::totp_uri("stack-stack", &file.users[idx].username, &secret_b32);
+        let qr = webauthn::qr_svg(&uri);
+
+        file.users[idx].totp = Some(TotpConfig {
+            secret_b32: secret_b32.clone(),
+            enabled: false,
+            recovery_hashes: Vec::new(),
+        });
+        self.persist(&file)?;
+        Ok((secret_b32, uri, qr))
+    }
+
+    pub fn totp_confirm(&self, username: &str, code: &str) -> Result<Vec<String>, ApiError> {
+        let mut file = match self.state() {
+            AuthState::Configured(file) => *file,
+            AuthState::Missing => return Err(ApiError::bad_request("auth not configured")),
+            AuthState::Broken(e) => return Err(ApiError::internal(e)),
+        };
+        let idx = file
+            .users
+            .iter()
+            .position(|u| u.username.eq_ignore_ascii_case(username))
+            .ok_or_else(|| ApiError::not_found("user not found"))?;
+        let Some(totp) = file.users[idx].totp.as_mut() else {
+            return Err(ApiError::bad_request("start TOTP setup first"));
+        };
+        if !webauthn::verify_totp(&totp.secret_b32, code, now_unix()) {
+            return Err(ApiError::bad_request("verification code did not match"));
+        }
+
+        let mut plain_codes = Vec::with_capacity(8);
+        let mut hashes = Vec::with_capacity(8);
+        for _ in 0..8 {
+            let raw = random_hex(6);
+            let display = format!("{}-{}-{}", &raw[0..4], &raw[4..8], &raw[8..12]);
+            hashes.push(webauthn::sha256_hex(raw.as_bytes()));
+            plain_codes.push(display);
+        }
+        totp.enabled = true;
+        totp.recovery_hashes = hashes;
+        self.persist(&file)?;
+        Ok(plain_codes)
+    }
+
+    pub fn totp_disable(
+        &self,
+        username: &str,
+        password: Option<&str>,
+        by_admin: bool,
+    ) -> Result<(), ApiError> {
+        let mut file = match self.state() {
+            AuthState::Configured(file) => *file,
+            AuthState::Missing => return Err(ApiError::bad_request("auth not configured")),
+            AuthState::Broken(e) => return Err(ApiError::internal(e)),
+        };
+        let idx = file
+            .users
+            .iter()
+            .position(|u| u.username.eq_ignore_ascii_case(username))
+            .ok_or_else(|| ApiError::not_found("user not found"))?;
+
+        if !by_admin {
+            let pass = password.ok_or_else(|| {
+                ApiError::bad_request("enter your current password to disable 2FA")
+            })?;
+            if !verify_password(self.runner.as_ref(), &file.users[idx].password_hash, pass)? {
+                return Err(ApiError::unauthorized("password is incorrect"));
+            }
+        }
+        file.users[idx].totp = None;
+        self.persist(&file)
+    }
+
+    pub fn passkey_register_begin(
+        &self,
+        username: &str,
+        label: &str,
+        rp_id: &str,
+        allowed_origins: Vec<String>,
+    ) -> Result<(String, String, String, Vec<String>), ApiError> {
+        let file = match self.state() {
+            AuthState::Configured(file) => file,
+            AuthState::Missing => return Err(ApiError::bad_request("auth not configured")),
+            AuthState::Broken(e) => return Err(ApiError::internal(e)),
+        };
+        let user = file
+            .users
+            .iter()
+            .find(|u| u.username.eq_ignore_ascii_case(username))
+            .ok_or_else(|| ApiError::not_found("user not found"))?;
+
+        let raw_ch = random_hex(32);
+        let ch_bytes: Vec<u8> = (0..32)
+            .filter_map(|i| u8::from_str_radix(&raw_ch[i * 2..i * 2 + 2], 16).ok())
+            .collect();
+        let challenge_b64 = webauthn::base64url_encode(&ch_bytes);
+        let challenge_id = random_hex(16);
+        let user_id_b64 = webauthn::base64url_encode(user.username.as_bytes());
+        let existing: Vec<String> = user
+            .passkeys
+            .iter()
+            .map(|p| p.cred_id_b64.clone())
+            .collect();
+
+        let mut guard = self.pending_webauthn.lock().expect("pending webauthn lock");
+        let now = Instant::now();
+        guard.retain(|_, v| v.expires > now);
+        guard.insert(
+            challenge_id.clone(),
+            PendingWebAuthn {
+                kind: "register",
+                challenge_b64: challenge_b64.clone(),
+                username: Some(user.username.clone()),
+                rp_id: rp_id.to_string(),
+                allowed_origins,
+                label: if label.trim().is_empty() {
+                    "Passkey".to_string()
+                } else {
+                    label.trim().chars().take(48).collect()
+                },
+                expires: now + Duration::from_secs(300),
+            },
+        );
+        Ok((challenge_id, challenge_b64, user_id_b64, existing))
+    }
+
+    pub fn passkey_register_finish(
+        &self,
+        username: &str,
+        challenge_id: &str,
+        client_data_b64: &str,
+        attestation_b64: &str,
+        label_override: Option<&str>,
+    ) -> Result<PasskeySummary, ApiError> {
+        let pending = {
+            let mut guard = self.pending_webauthn.lock().expect("pending webauthn lock");
+            guard.retain(|_, v| v.expires > Instant::now());
+            guard.remove(challenge_id.trim())
+        }
+        .ok_or_else(|| ApiError::bad_request("passkey registration challenge expired"))?;
+
+        if pending.kind != "register"
+            || !pending
+                .username
+                .as_deref()
+                .is_some_and(|u| u.eq_ignore_ascii_case(username))
+        {
+            return Err(ApiError::forbidden("challenge does not belong to this user"));
+        }
+
+        let parsed = webauthn::verify_passkey_registration(
+            client_data_b64,
+            attestation_b64,
+            &pending.challenge_b64,
+            &pending.rp_id,
+            &pending.allowed_origins,
+        )
+        .map_err(ApiError::bad_request)?;
+
+        let mut file = match self.state() {
+            AuthState::Configured(file) => *file,
+            AuthState::Missing => return Err(ApiError::bad_request("auth not configured")),
+            AuthState::Broken(e) => return Err(ApiError::internal(e)),
+        };
+        let idx = file
+            .users
+            .iter()
+            .position(|u| u.username.eq_ignore_ascii_case(username))
+            .ok_or_else(|| ApiError::not_found("user not found"))?;
+
+        if file.users[idx]
+            .passkeys
+            .iter()
+            .any(|p| p.cred_id_b64 == parsed.credential_id_b64)
+        {
+            return Err(ApiError::bad_request("passkey credential already registered"));
+        }
+
+        let id = random_hex(8);
+        let label = label_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(48).collect())
+            .unwrap_or(pending.label);
+        let created_at = now_unix();
+        file.users[idx].passkeys.push(PasskeyCredential {
+            id: id.clone(),
+            label: label.clone(),
+            cred_id_b64: parsed.credential_id_b64,
+            cose_alg: parsed.cose_alg,
+            public_key_b64: parsed.public_key_b64,
+            sign_count: parsed.sign_count,
+            created_at,
+            last_used_at: None,
+        });
+        self.persist(&file)?;
+        Ok(PasskeySummary {
+            id,
+            label,
+            created_at,
+            last_used_at: None,
+        })
+    }
+
+    pub fn passkey_login_begin(
+        &self,
+        username: Option<&str>,
+        rp_id: &str,
+        allowed_origins: Vec<String>,
+    ) -> Result<(String, String, Vec<String>), ApiError> {
+        let file = match self.state() {
+            AuthState::Configured(file) => file,
+            AuthState::Missing => return Err(ApiError::unauthorized("auth not configured")),
+            AuthState::Broken(e) => return Err(ApiError::internal(e)),
+        };
+
+        let allow_ids = if let Some(u) = username.map(str::trim).filter(|s| !s.is_empty()) {
+            file.users
+                .iter()
+                .find(|user| user.username.eq_ignore_ascii_case(u))
+                .map(|user| {
+                    user.passkeys
+                        .iter()
+                        .map(|p| p.cred_id_b64.clone())
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
+        let raw_ch = random_hex(32);
+        let ch_bytes: Vec<u8> = (0..32)
+            .filter_map(|i| u8::from_str_radix(&raw_ch[i * 2..i * 2 + 2], 16).ok())
+            .collect();
+        let challenge_b64 = webauthn::base64url_encode(&ch_bytes);
+        let challenge_id = random_hex(16);
+
+        let mut guard = self.pending_webauthn.lock().expect("pending webauthn lock");
+        let now = Instant::now();
+        guard.retain(|_, v| v.expires > now);
+        guard.insert(
+            challenge_id.clone(),
+            PendingWebAuthn {
+                kind: "login",
+                challenge_b64: challenge_b64.clone(),
+                username: username
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+                rp_id: rp_id.to_string(),
+                allowed_origins,
+                label: String::new(),
+                expires: now + Duration::from_secs(300),
+            },
+        );
+        Ok((challenge_id, challenge_b64, allow_ids))
+    }
+
+    pub fn passkey_login_finish(
+        &self,
+        challenge_id: &str,
+        cred_id_b64: &str,
+        client_data_b64: &str,
+        auth_data_b64: &str,
+        sig_b64: &str,
+    ) -> Result<(String, String, Role), ApiError> {
+        let pending = {
+            let mut guard = self.pending_webauthn.lock().expect("pending webauthn lock");
+            guard.retain(|_, v| v.expires > Instant::now());
+            guard.remove(challenge_id.trim())
+        }
+        .ok_or_else(|| ApiError::unauthorized("passkey login challenge expired"))?;
+        if pending.kind != "login" {
+            return Err(ApiError::bad_request("invalid passkey challenge type"));
+        }
+
+        let mut file = match self.state() {
+            AuthState::Configured(file) => *file,
+            AuthState::Missing => return Err(ApiError::unauthorized("auth not configured")),
+            AuthState::Broken(e) => return Err(ApiError::internal(e)),
+        };
+
+        let norm_cred = cred_id_b64.trim().trim_end_matches('=');
+        let mut matched: Option<(usize, usize)> = None;
+        for (ui, user) in file.users.iter().enumerate() {
+            if let Some(expected_u) = pending.username.as_deref()
+                && !user.username.eq_ignore_ascii_case(expected_u)
+            {
+                continue;
+            }
+            if let Some(pi) = user
+                .passkeys
+                .iter()
+                .position(|p| p.cred_id_b64.trim_end_matches('=') == norm_cred)
+            {
+                matched = Some((ui, pi));
+                break;
+            }
+        }
+        let (ui, pi) =
+            matched.ok_or_else(|| ApiError::unauthorized("unrecognized passkey credential"))?;
+
+        let new_count = {
+            let pk = &file.users[ui].passkeys[pi];
+            webauthn::verify_passkey_assertion(
+                client_data_b64,
+                auth_data_b64,
+                sig_b64,
+                &pending.challenge_b64,
+                &pending.rp_id,
+                &pending.allowed_origins,
+                pk.cose_alg,
+                &pk.public_key_b64,
+                pk.sign_count,
+            )
+            .map_err(ApiError::unauthorized)?
+        };
+
+        file.users[ui].passkeys[pi].sign_count = new_count;
+        file.users[ui].passkeys[pi].last_used_at = Some(now_unix());
+        let username = file.users[ui].username.clone();
+        let role = file.users[ui].role;
+        self.persist(&file)?;
+        let tok = self.issue_session_for(&username, role);
+        Ok((tok, username, role))
+    }
+
+    pub fn delete_passkey(&self, username: &str, passkey_id: &str) -> Result<(), ApiError> {
+        let mut file = match self.state() {
+            AuthState::Configured(file) => *file,
+            AuthState::Missing => return Err(ApiError::bad_request("auth not configured")),
+            AuthState::Broken(e) => return Err(ApiError::internal(e)),
+        };
+        let idx = file
+            .users
+            .iter()
+            .position(|u| u.username.eq_ignore_ascii_case(username))
+            .ok_or_else(|| ApiError::not_found("user not found"))?;
+        let before = file.users[idx].passkeys.len();
+        file.users[idx].passkeys.retain(|p| p.id != passkey_id);
+        if file.users[idx].passkeys.len() == before {
+            return Err(ApiError::not_found("passkey not found"));
+        }
+        self.persist(&file)
+    }
+
+    pub fn clear_user_passkeys(&self, username: &str) -> Result<(), ApiError> {
+        let mut file = match self.state() {
+            AuthState::Configured(file) => *file,
+            AuthState::Missing => return Err(ApiError::bad_request("auth not configured")),
+            AuthState::Broken(e) => return Err(ApiError::internal(e)),
+        };
+        let idx = file
+            .users
+            .iter()
+            .position(|u| u.username.eq_ignore_ascii_case(username))
+            .ok_or_else(|| ApiError::not_found("user not found"))?;
+        file.users[idx].passkeys.clear();
+        self.persist(&file)
+    }
+
+    pub fn list_api_keys(&self, owner_filter: Option<&str>) -> Result<Vec<ApiKeySummary>, ApiError> {
+        let file = match self.state() {
+            AuthState::Configured(file) => file,
+            AuthState::Missing => return Ok(Vec::new()),
+            AuthState::Broken(e) => return Err(ApiError::internal(e)),
+        };
+        let used = self.key_last_used.lock().expect("key last_used lock");
+        Ok(file
+            .api_keys
+            .iter()
+            .filter(|k| owner_filter.is_none_or(|o| k.owner.eq_ignore_ascii_case(o)))
+            .map(|k| ApiKeySummary {
+                id: k.id.clone(),
+                name: k.name.clone(),
+                prefix: k.prefix.clone(),
+                owner: k.owner.clone(),
+                role: k.role,
+                created_at: k.created_at,
+                expires_at: k.expires_at,
+                last_used_at: used.get(&k.id).copied().or(k.last_used_at),
+            })
+            .collect())
+    }
+
+    pub fn create_api_key(
+        &self,
+        owner: &str,
+        caller_role: Role,
+        name: &str,
+        requested_role: Role,
+        ttl_days: Option<u32>,
+    ) -> Result<(ApiKeySummary, String), ApiError> {
+        let clean_name = name.trim();
+        if clean_name.is_empty() || clean_name.len() > 64 {
+            return Err(ApiError::bad_request("API key name must be 1-64 characters"));
+        }
+        if requested_role.rank() > caller_role.rank() {
+            return Err(ApiError::forbidden(
+                "API key role cannot exceed your own account role",
+            ));
+        }
+
+        let mut file = match self.state() {
+            AuthState::Configured(file) => *file,
+            AuthState::Missing => return Err(ApiError::bad_request("auth not configured")),
+            AuthState::Broken(e) => return Err(ApiError::internal(e)),
+        };
+
+        let secret = format!("stk_{}", random_hex(24));
+        let prefix = secret.chars().take(12).collect::<String>();
+        let token_hash = webauthn::sha256_hex(secret.as_bytes());
+        let id = random_hex(8);
+        let created_at = now_unix();
+        let expires_at = ttl_days
+            .filter(|&d| d > 0)
+            .map(|d| created_at + i64::from(d) * 86400);
+
+        let entry = ApiKeyEntry {
+            id: id.clone(),
+            name: clean_name.to_string(),
+            prefix: prefix.clone(),
+            token_hash,
+            owner: owner.to_string(),
+            role: requested_role,
+            created_at,
+            expires_at,
+            last_used_at: None,
+        };
+        file.api_keys.push(entry);
+        self.persist(&file)?;
+
+        Ok((
+            ApiKeySummary {
+                id,
+                name: clean_name.to_string(),
+                prefix,
+                owner: owner.to_string(),
+                role: requested_role,
+                created_at,
+                expires_at,
+                last_used_at: None,
+            },
+            secret,
+        ))
+    }
+
+    pub fn revoke_api_key(
+        &self,
+        id: &str,
+        caller_username: &str,
+        caller_role: Role,
+    ) -> Result<(), ApiError> {
+        let mut file = match self.state() {
+            AuthState::Configured(file) => *file,
+            AuthState::Missing => return Err(ApiError::bad_request("auth not configured")),
+            AuthState::Broken(e) => return Err(ApiError::internal(e)),
+        };
+        let idx = file
+            .api_keys
+            .iter()
+            .position(|k| k.id == id)
+            .ok_or_else(|| ApiError::not_found("API key not found"))?;
+        if caller_role != Role::Admin
+            && !file.api_keys[idx].owner.eq_ignore_ascii_case(caller_username)
+        {
+            return Err(ApiError::forbidden("cannot revoke another user's API key"));
+        }
+        file.api_keys.remove(idx);
+        self.key_last_used.lock().expect("key last_used lock").remove(id);
+        self.persist(&file)
+    }
+
+    pub fn validate_api_key(&self, token: &str) -> Option<(String, Role)> {
+        if !token.starts_with("stk_") || token.len() < 16 || token.len() > 128 {
+            return None;
+        }
+        let AuthState::Configured(file) = self.state() else {
+            return None;
+        };
+        let hash = webauthn::sha256_hex(token.as_bytes());
+        let now = now_unix();
+        for key in &file.api_keys {
+            if webauthn::constant_time_eq(key.token_hash.as_bytes(), hash.as_bytes()) {
+                if let Some(exp) = key.expires_at
+                    && now >= exp
+                {
+                    return None;
+                }
+                let user = file
+                    .users
+                    .iter()
+                    .find(|u| u.username.eq_ignore_ascii_case(&key.owner))?;
+                let effective = if key.role.rank() <= user.role.rank() {
+                    key.role
+                } else {
+                    user.role
+                };
+                self.key_last_used
+                    .lock()
+                    .expect("key last_used lock")
+                    .insert(key.id.clone(), now);
+                return Some((user.username.clone(), effective));
+            }
+        }
+        None
     }
 
     fn persist(&self, file: &AuthFile) -> Result<(), ApiError> {
@@ -1277,5 +2110,57 @@ mod tests {
         assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(a, b, "two 256-bit draws must not collide");
         assert_eq!(random_hex(16).len(), 32);
+    }
+
+    #[test]
+    fn totp_and_recovery_codes_gate_login_and_scoped_api_keys_respect_rbac() {
+        let ctx = AuthContext::new(
+            temp_path("phase2-sec"),
+            Arc::new(CryptRunner),
+            Duration::from_secs(3600),
+        );
+        ctx.setup("correct-horse-battery").expect("setup");
+        ctx.add_user("ops", "operator-secret-pass", Role::Operator)
+            .expect("add ops");
+
+        let (secret_b32, uri, qr) = ctx.totp_begin("admin").expect("begin");
+        assert!(uri.contains(&secret_b32));
+        assert!(qr.is_some());
+
+        let secret = webauthn::base32_decode(&secret_b32).expect("b32");
+        let code = webauthn::totp_code(&secret, (now_unix() as u64) / 30);
+        let recovery = ctx.totp_confirm("admin", &code).expect("confirm");
+        assert_eq!(recovery.len(), 8);
+
+        let challenge = match ctx
+            .login_with_totp(Some("admin"), "correct-horse-battery", None)
+            .expect("step 1")
+        {
+            LoginOutcome::TotpRequired { challenge, .. } => challenge,
+            _ => panic!("expected TOTP challenge"),
+        };
+
+        let (tok, user, role) = ctx
+            .verify_pending_totp(&challenge, &recovery[0])
+            .expect("recovery ok");
+        assert_eq!(user, "admin");
+        assert_eq!(role, Role::Admin);
+        assert!(ctx.validate_token(&tok));
+
+        assert!(
+            ctx.create_api_key("ops", Role::Operator, "bad-admin-key", Role::Admin, None)
+                .is_err()
+        );
+        let (summary, plain) = ctx
+            .create_api_key("ops", Role::Operator, "ci-reader", Role::Viewer, Some(30))
+            .expect("create key");
+        assert!(plain.starts_with("stk_"));
+        assert_eq!(
+            ctx.validate_api_key(&plain),
+            Some(("ops".to_string(), Role::Viewer))
+        );
+        ctx.revoke_api_key(&summary.id, "ops", Role::Operator)
+            .expect("revoke");
+        assert_eq!(ctx.validate_api_key(&plain), None);
     }
 }

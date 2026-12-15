@@ -86,3 +86,25 @@ pub async fn delete_user(
         .map_err(|err| ApiError::internal(format!("user task failed: {err}")))??;
     Ok(Json(OkResponse { ok: true }))
 }
+
+pub async fn admin_disable_totp(
+    State(state): State<AppState>,
+    Path(username): Path<String>,
+) -> Result<Json<OkResponse>, ApiError> {
+    let auth = state.auth.clone();
+    tokio::task::spawn_blocking(move || auth.totp_disable(&username, None, true))
+        .await
+        .map_err(|err| ApiError::internal(format!("disable totp failed: {err}")))??;
+    Ok(Json(OkResponse { ok: true }))
+}
+
+pub async fn admin_clear_passkeys(
+    State(state): State<AppState>,
+    Path(username): Path<String>,
+) -> Result<Json<OkResponse>, ApiError> {
+    let auth = state.auth.clone();
+    tokio::task::spawn_blocking(move || auth.clear_user_passkeys(&username))
+        .await
+        .map_err(|err| ApiError::internal(format!("clear passkeys failed: {err}")))??;
+    Ok(Json(OkResponse { ok: true }))
+}
