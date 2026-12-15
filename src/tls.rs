@@ -390,6 +390,30 @@ pub struct PortCheck {
     pub detail: String,
 }
 
+/// True if `host` is the configured admin hostname, an IP literal, or an
+/// enabled reverse-proxy route whose upstream points directly to this admin port.
+async fn is_admin_or_self_proxy(state: &AppState, host: &str) -> bool {
+    if is_admin_host(host, &state.tls.admin_hostname) {
+        return true;
+    }
+    let config = load_proxy_cached(state).await;
+    let Some(route) = config.find(host) else {
+        return false;
+    };
+    if let Upstream::Url { url } = &route.upstream
+        && let Some(parsed) = proxy::parse_upstream_url(url)
+        && !parsed.tls
+        && parsed.port == state.config.port
+        && matches!(
+            parsed.host.to_ascii_lowercase().as_str(),
+            "127.0.0.1" | "localhost" | "::1" | "[::1]"
+        )
+    {
+        return true;
+    }
+    false
+}
+
 /// True for the admin hostname, a bare IP literal, or a missing host.
 pub fn is_admin_host(host: &str, admin_hostname: &str) -> bool {
     let host = proxy::normalise_host(host);
@@ -866,8 +890,8 @@ async fn accept_https(
             };
             let is_admin = {
                 let hello = start.client_hello();
-                let sni = hello.server_name().unwrap_or("");
-                is_admin_host(sni, &state.tls.admin_hostname)
+                let sni = hello.server_name().unwrap_or("").to_string();
+                is_admin_or_self_proxy(&state, &sni).await
             };
             let cfg = if is_admin { admin_tls } else { proxy_tls };
             let tls = match start.into_stream(cfg).await {
@@ -949,7 +973,7 @@ where
         .unwrap_or("")
         .to_string();
 
-    if !is_admin_host(&host, &state.tls.admin_hostname) {
+    if !is_admin_or_self_proxy(&state, &host).await {
         let resp = axum::http::Response::builder()
             .status(421)
             .body(())?;
@@ -1014,7 +1038,7 @@ where
     let (raw, offset, parsed) = head;
     let host = parsed.host().unwrap_or_default();
 
-    if is_admin_host(&host, &state.tls.admin_hostname) {
+    if is_admin_or_self_proxy(&state, &host).await {
         serve_admin(router, PrefixedIo::new(raw, tls), state.tls.https_port).await;
         return;
     }
