@@ -194,12 +194,21 @@ fn render_input(
         let _ = writeln!(out, "    ip6 nexthdr icmpv6 accept");
     }
 
-    if let Some(lan) = &firewall.lan_interface.as_deref().filter(|s| !s.is_empty()) {
+    if let Some(lan) = firewall.lan_interface.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        // When the chosen LAN interface is enslaved to a bridge (for example
+        // `enp1s0.20` inside `br0`), L3 packets arriving on the router enter
+        // the input hook with `iifname == "br0"`, not the member port.
+        let effective_lan = config
+            .bridges
+            .iter()
+            .find(|b| b.members.iter().any(|m| m == lan))
+            .map(|b| b.name.as_str())
+            .unwrap_or(lan);
         let _ = writeln!(
             out,
             "    # accept all traffic from the designated LAN interface"
         );
-        let _ = writeln!(out, "    iifname \"{lan}\" accept");
+        let _ = writeln!(out, "    iifname \"{effective_lan}\" accept");
     } else {
         let _ = writeln!(
             out,
@@ -849,6 +858,22 @@ mod tests {
         config.firewall.lan_interface = Some("enp1s0".to_string());
         let ruleset = render(&config);
         assert!(ruleset.contains("iifname \"enp1s0\" accept"), "{ruleset}");
+    }
+
+    #[test]
+    fn bridged_lan_interface_resolves_to_its_bridge_for_input_accept() {
+        let mut config = router_config();
+        config.bridges.push(BridgeConfig {
+            name: "br0".to_string(),
+            members: vec!["enp1s0.20".to_string()],
+            address: Some("10.0.0.1/24".to_string()),
+            stp: false,
+            comment: String::new(),
+        });
+        config.firewall.lan_interface = Some("enp1s0.20".to_string());
+        let ruleset = render(&config);
+        assert!(ruleset.contains("iifname \"br0\" accept"), "{ruleset}");
+        assert!(!ruleset.contains("iifname \"enp1s0.20\" accept"), "{ruleset}");
     }
 
     #[test]
