@@ -202,6 +202,12 @@ export function createVpnPage(): PageHandle {
             activeTab = group.tabs[0].id;
             syncSubRoute("vpn", [activeTab]);
             render();
+            if (activeTab === "outbound") {
+              void vpnOutboundApi.status().then((st) => {
+                sidecarStatus = st;
+                render();
+              }).catch(() => null);
+            }
           }
         }),
       );
@@ -283,14 +289,26 @@ export function createVpnPage(): PageHandle {
     status = "loading…";
     render();
     try {
-      const [wgState, remote, out] = await Promise.all([
+      const probePromise = vpnOutboundApi.status().catch(() => null);
+      const [wgState, remote, out, scStatus] = await Promise.all([
         wireguardApi.state(),
         remoteAccessApi.status().catch(() => null),
         vpnOutboundApi.state().catch(() => null),
+        activeTab === "outbound" ? probePromise : Promise.resolve(null),
       ]);
       state = wgState;
       remoteOverview = remote;
       outbound = out;
+      if (activeTab === "outbound") {
+        sidecarStatus = scStatus;
+      } else {
+        void probePromise.then((st) => {
+          sidecarStatus = st;
+          if (activeTab === "outbound") {
+            render();
+          }
+        });
+      }
       status = "";
     } catch (err) {
       status = errorText(err);
@@ -1025,15 +1043,18 @@ export function createVpnPage(): PageHandle {
       powerToggle.setAttribute("disabled", "true");
     }
 
+    const checkingStatus = sidecarStatus === null && cfg.enabled;
     const statusTags: HTMLElement[] = [
       powerToggle,
       badge(
         sidecarBusy
           ? "applying…"
-          : tunnelRunning
-            ? `Exit IP: ${verifiedIp}`
-            : "offline",
-        sidecarBusy
+          : checkingStatus
+            ? "checking…"
+            : tunnelRunning
+              ? `Exit IP: ${verifiedIp}`
+              : "offline",
+        sidecarBusy || checkingStatus
           ? "warn"
           : sidecarStatus?.public_ip
             ? "ok"
