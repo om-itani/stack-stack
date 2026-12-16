@@ -24,10 +24,14 @@ use std::path::Path;
 use crate::error::ApiError;
 use crate::networking::store::write_atomic;
 
-/// The sidecar container name every routed workload joins.
+/// The tunnel container name every routed workload joins in per-container mode.
 pub const SIDECAR_NAME: &str = "stack-stack-vpn";
 /// Image pinned deliberately: a moving tag would silently change behaviour.
 pub const SIDECAR_IMAGE: &str = "qmcgaw/gluetun:v3.40.0";
+/// Host-wide WireGuard client interface used when `scope == "server"`.
+pub const HOST_WG_IFACE: &str = "wg-out";
+/// Dedicated routing table & fwmark used by `wg-out`.
+pub const HOST_WG_TABLE: u32 = 51821;
 
 /// A commercial provider and the environment variables it needs.
 ///
@@ -191,12 +195,19 @@ pub struct WireGuardClientFields {
     pub persistent_keepalive_s: Option<u16>,
 }
 
+fn default_scope() -> String {
+    "containers".to_string()
+}
+
 /// The saved configuration for the outbound tunnel.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OutboundConfig {
-    /// Whether the sidecar should be running.
+    /// Whether the outbound VPN tunnel should be active.
     pub enabled: bool,
+    /// Routing scope: `"containers"` (selected Docker apps) or `"server"` (entire server + LAN).
+    #[serde(default = "default_scope")]
+    pub scope: String,
     /// Provider id from `PROVIDERS`.
     pub provider: String,
     /// Preferred server countries, in order. Empty means "let the provider pick".
@@ -206,6 +217,29 @@ pub struct OutboundConfig {
     /// Optional manual WireGuard parameters imported from `.conf`.
     #[serde(default)]
     pub wireguard: Option<WireGuardClientFields>,
+}
+
+impl Default for OutboundConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            scope: default_scope(),
+            provider: String::new(),
+            countries: Vec::new(),
+            routed: Vec::new(),
+            wireguard: None,
+        }
+    }
+}
+
+impl OutboundConfig {
+    pub fn effective_scope(&self) -> &str {
+        if self.scope == "server" {
+            "server"
+        } else {
+            "containers"
+        }
+    }
 }
 
 /// Parse a `wg-quick` `.conf` snippet (`[Interface]` / `[Peer]`) such as PureVPN's
@@ -329,6 +363,10 @@ pub fn parse_wireguard_conf(raw: &str) -> Result<(Option<String>, WireGuardClien
 pub fn validate(config: &OutboundConfig) -> Vec<crate::networking::model::Problem> {
     let mut problems = Vec::new();
 
+    if !config.scope.is_empty() && config.scope != "containers" && config.scope != "server" {
+        problems.push(problem("scope", "scope must be containers or server"));
+    }
+
     if config.enabled {
         let Some(provider) = provider(&config.provider) else {
             problems.push(problem("provider", "choose a VPN provider"));
@@ -336,6 +374,29 @@ pub fn validate(config: &OutboundConfig) -> Vec<crate::networking::model::Proble
         };
         if provider.service.is_empty() {
             problems.push(problem("provider", "provider is missing a service name"));
+        }
+        if config.effective_scope() == "server" {
+            if config.provider != "custom" {
+                problems.push(problem(
+                    "scope",
+                    "whole-server mode uses Custom WireGuard (.conf) so host routing stays exact",
+                ));
+            } else {
+                match &config.wireguard {
+                    None => problems.push(problem("wireguard", "import or fill WireGuard fields first")),
+                    Some(wg) => {
+                        if wg.addresses.trim().is_empty() {
+                            problems.push(problem("wireguard", "Interface Address is required"));
+                        }
+                        if wg.public_key.trim().is_empty() {
+                            problems.push(problem("wireguard", "Peer PublicKey is required"));
+                        }
+                        if wg.endpoint_host.trim().is_empty() || wg.endpoint_port == 0 {
+                            problems.push(problem("wireguard", "Peer Endpoint host:port is required"));
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -424,18 +485,40 @@ pub fn render_sidecar_env(config: &OutboundConfig) -> Vec<(String, String)> {
     env
 }
 
-/// Standalone Gluetun sidecar compose document safe for direct `deploy_stack`
+/// Standalone Gluetun tunnel compose document safe for direct `deploy_stack`
 /// execution (external workloads join via `network_mode: "container:stack-stack-vpn"`).
+#[allow(dead_code)]
 pub fn render_sidecar_only_compose(
     config: &OutboundConfig,
     exposed_ports: &[(u16, u16)],
 ) -> String {
+    render_sidecar_only_compose_with_networks(config, exposed_ports, &[])
+}
+
+pub fn render_sidecar_only_compose_with_networks(
+    config: &OutboundConfig,
+    exposed_ports: &[(u16, u16)],
+    extra_networks: &[&str],
+) -> String {
     let mut out = String::new();
+    if !extra_networks.is_empty() {
+        out.push_str("networks:\n  default:\n");
+        for net in extra_networks {
+            out.push_str(&format!("  {net}:\n    external: true\n"));
+        }
+        out.push('\n');
+    }
     out.push_str("services:\n");
     out.push_str(&format!("  {SIDECAR_NAME}:\n"));
     out.push_str(&format!("    image: {SIDECAR_IMAGE}\n"));
     out.push_str("    container_name: stack-stack-vpn\n");
     out.push_str("    restart: unless-stopped\n");
+    if !extra_networks.is_empty() {
+        out.push_str("    networks:\n      - default\n");
+        for net in extra_networks {
+            out.push_str(&format!("      - {net}\n"));
+        }
+    }
     out.push_str("    cap_add:\n      - NET_ADMIN\n");
     out.push_str("    devices:\n      - /dev/net/tun:/dev/net/tun\n");
     out.push_str("    ports:\n");
@@ -449,6 +532,83 @@ pub fn render_sidecar_only_compose(
         out.push_str(&format!("      {key}: \"{escaped}\"\n"));
     }
     out
+}
+
+/// Render `/etc/wireguard/wg-out.conf` for whole-server + LAN outbound routing.
+///
+/// Uses a dedicated routing table + `suppress_prefixlength 0` so local LAN
+/// (`10.0.0.0/24`), upstream WAN (`192.168.0.0/24`), Docker bridge subnets
+/// (`172.16.0.0/12`), and router WebUI/SSH access keep using direct routes, while
+/// all internet egress routes through `wg-out` with NAT masquerade and MSS clamp.
+pub fn render_host_wg_conf(config: &OutboundConfig, private_key: &str) -> Result<String, ApiError> {
+    if config.provider != "custom" {
+        return Err(ApiError::bad_request(
+            "whole-server VPN requires Custom WireGuard (.conf) settings",
+        ));
+    }
+    let wg = config
+        .wireguard
+        .as_ref()
+        .ok_or_else(|| ApiError::bad_request("WireGuard endpoint details are missing"))?;
+    let key = private_key.trim();
+    if key.is_empty() {
+        return Err(ApiError::bad_request("WireGuard PrivateKey is missing"));
+    }
+    let addr = wg.addresses.trim();
+    let pub_key = wg.public_key.trim();
+    let endpoint = wg
+        .endpoint_ip
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| wg.endpoint_host.trim());
+    if addr.is_empty() || pub_key.is_empty() || endpoint.is_empty() || wg.endpoint_port == 0 {
+        return Err(ApiError::bad_request(
+            "WireGuard Address, PublicKey, and Endpoint are required",
+        ));
+    }
+    let keepalive = wg.persistent_keepalive_s.unwrap_or(21).max(1);
+    let post_up = format!(
+        "ip rule del not fwmark {t} table {t} priority 100 2>/dev/null || true; \
+ip rule del table main suppress_prefixlength 0 priority 90 2>/dev/null || true; \
+ip rule add table main suppress_prefixlength 0 priority 90; \
+ip rule add not fwmark {t} table {t} priority 100; \
+nft delete table inet wg_out_nat 2>/dev/null || true; \
+nft add table inet wg_out_nat; \
+nft add chain inet wg_out_nat postrouting '{{ type nat hook postrouting priority srcnat; policy accept; }}'; \
+nft add rule inet wg_out_nat postrouting oifname \"{iface}\" masquerade; \
+nft add chain inet wg_out_nat forward '{{ type filter hook forward priority mangle; policy accept; }}'; \
+nft add rule inet wg_out_nat forward oifname \"{iface}\" tcp flags syn tcp option maxseg size set rt mtu; \
+iptables -C FORWARD -o {iface} -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -o {iface} -j ACCEPT; \
+iptables -C FORWARD -i {iface} -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -i {iface} -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
+        t = HOST_WG_TABLE,
+        iface = HOST_WG_IFACE,
+    );
+    let post_down = format!(
+        "ip rule del not fwmark {t} table {t} priority 100 2>/dev/null || true; \
+ip rule del table main suppress_prefixlength 0 priority 90 2>/dev/null || true; \
+nft delete table inet wg_out_nat 2>/dev/null || true; \
+iptables -D FORWARD -o {iface} -j ACCEPT 2>/dev/null || true; \
+iptables -D FORWARD -i {iface} -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || true",
+        t = HOST_WG_TABLE,
+        iface = HOST_WG_IFACE,
+    );
+    Ok(format!(
+        "[Interface]\n\
+PrivateKey = {key}\n\
+Address = {addr}\n\
+Table = {t}\n\
+FwMark = {t}\n\
+PostUp = {post_up}\n\
+PostDown = {post_down}\n\n\
+[Peer]\n\
+PublicKey = {pub_key}\n\
+AllowedIPs = 0.0.0.0/0\n\
+Endpoint = {endpoint}:{port}\n\
+PersistentKeepalive = {keepalive}\n",
+        t = HOST_WG_TABLE,
+        port = wg.endpoint_port,
+    ))
 }
 
 fn provider_service(id: &str) -> String {
@@ -613,11 +773,43 @@ mod tests {
             provider: "ivpn".to_string(),
             countries: vec!["Iceland".to_string()],
             routed: vec!["qbittorrent".to_string()],
-            wireguard: None,
+            ..Default::default()
         };
         save(&path, &config).expect("save");
         assert_eq!(load(&path), config);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn outbound_scope_defaults_to_containers() {
+        let cfg: OutboundConfig = serde_json::from_str("{}").expect("parse empty json");
+        assert_eq!(cfg.scope, "containers");
+        assert_eq!(cfg.effective_scope(), "containers");
+    }
+
+    #[test]
+    fn host_wg_conf_routes_lan_and_docker_safely() {
+        let cfg = OutboundConfig {
+            enabled: true,
+            scope: "server".to_string(),
+            provider: "custom".to_string(),
+            wireguard: Some(WireGuardClientFields {
+                addresses: "172.21.52.20/32".to_string(),
+                public_key: "LjX3360agN8ZZv4GhS8pUahQa95wvWJZ9yeAvrDLbww=".to_string(),
+                endpoint_host: "nl.example.com".to_string(),
+                endpoint_port: 51820,
+                endpoint_ip: Some("194.127.173.18".to_string()),
+                dns: "194.127.173.17".to_string(),
+                persistent_keepalive_s: Some(21),
+            }),
+            ..Default::default()
+        };
+        assert!(validate(&cfg).is_empty());
+        let conf = render_host_wg_conf(&cfg, "PRIVKEY==").expect("render wg-out");
+        assert!(conf.contains("Table = 51821"));
+        assert!(conf.contains("suppress_prefixlength 0"));
+        assert!(conf.contains("oifname \"wg-out\" masquerade"));
+        assert!(conf.contains("Endpoint = 194.127.173.18:51820"));
     }
 
     #[test]
@@ -652,9 +844,8 @@ PersistentKeepalive=21
         let cfg = OutboundConfig {
             enabled: true,
             provider: "custom".to_string(),
-            countries: vec![],
-            routed: vec![],
             wireguard: Some(parsed),
+            ..Default::default()
         };
         let env = render_sidecar_env(&cfg);
         assert!(env.iter().any(|(k, v)| k == "WIREGUARD_ADDRESSES" && v == "172.21.164.227/32"));

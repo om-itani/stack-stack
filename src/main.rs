@@ -134,6 +134,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         let boot_state = app_state.clone();
         tokio::spawn(async move {
             let path = boot_state.network.config_path.clone();
+            #[cfg(unix)]
             let has_file = path.is_file();
             let (net_cfg, err) =
                 tokio::task::spawn_blocking(move || networking::store::load(&path))
@@ -173,6 +174,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     Err(err) => tracing::warn!(%err, "failed to restore network stack on boot"),
                 }
+                web::vpn_outbound::restore_outbound_on_boot(&boot_state).await;
             }
 
             if !net_cfg.dns.enabled {

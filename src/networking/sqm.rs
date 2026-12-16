@@ -119,18 +119,92 @@ pub fn apply_commands(config: &NetworkConfig) -> Vec<Command> {
     let wan = &config.sqm.interface;
     let ifb = &config.sqm.ifb;
 
-    let mut commands: Vec<Command> = Vec::with_capacity(6);
+    let mut child_vlans: Vec<u16> = config
+        .vlans
+        .iter()
+        .filter(|v| v.parent == *wan)
+        .map(|v| v.id)
+        .collect();
+    child_vlans.sort_unstable();
+    child_vlans.dedup();
 
-    let mut egress = vec![
-        "qdisc".to_string(),
-        "replace".to_string(),
-        "dev".to_string(),
-        wan.clone(),
-        "root".to_string(),
-        "cake".to_string(),
-    ];
-    egress.extend(cake_args(false, config));
-    commands.push(("tc".to_string(), egress));
+    let mut commands: Vec<Command> = Vec::with_capacity(8 + child_vlans.len() * 2);
+
+    if child_vlans.is_empty() {
+        let mut egress = vec![
+            "qdisc".to_string(),
+            "replace".to_string(),
+            "dev".to_string(),
+            wan.clone(),
+            "root".to_string(),
+            "cake".to_string(),
+        ];
+        egress.extend(cake_args(false, config));
+        commands.push(("tc".to_string(), egress));
+    } else {
+        // Router-on-a-stick: `wan` carries both untagged WAN upload and tagged
+        // LAN VLAN frames (`enp1s0.20` download). Split egress with `prio` so
+        // tagged LAN VLAN frames take unthrottled band `1:1` (`fq_codel`) while
+        // untagged WAN upload hits band `1:2` (`cake`).
+        commands.push((
+            "tc".to_string(),
+            vec![
+                "qdisc", "replace", "dev", wan, "root", "handle", "1:", "prio", "bands", "3",
+                "priomap", "1", "1", "1", "1", "1", "1", "1", "1", "1", "1", "1", "1", "1", "1",
+                "1", "1",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+        ));
+        commands.push((
+            "tc".to_string(),
+            vec![
+                "qdisc", "replace", "dev", wan, "parent", "1:1", "handle", "10:", "fq_codel",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+        ));
+        let mut egress_cake = vec![
+            "qdisc".to_string(),
+            "replace".to_string(),
+            "dev".to_string(),
+            wan.clone(),
+            "parent".to_string(),
+            "1:2".to_string(),
+            "handle".to_string(),
+            "20:".to_string(),
+            "cake".to_string(),
+        ];
+        egress_cake.extend(cake_args(false, config));
+        commands.push(("tc".to_string(), egress_cake));
+
+        for vlan_id in &child_vlans {
+            commands.push((
+                "tc".to_string(),
+                vec![
+                    "filter".to_string(),
+                    "replace".to_string(),
+                    "dev".to_string(),
+                    wan.clone(),
+                    "parent".to_string(),
+                    "1:".to_string(),
+                    "protocol".to_string(),
+                    "802.1Q".to_string(),
+                    "pref".to_string(),
+                    "100".to_string(),
+                    "handle".to_string(),
+                    vlan_id.to_string(),
+                    "flower".to_string(),
+                    "vlan_id".to_string(),
+                    vlan_id.to_string(),
+                    "classid".to_string(),
+                    "1:1".to_string(),
+                ],
+            ));
+        }
+    }
 
     // Ingress: mirror WAN traffic into the ifb device, shape there.
     commands.push(("modprobe".to_string(), vec!["ifb".to_string()]));
@@ -166,6 +240,30 @@ pub fn apply_commands(config: &NetworkConfig) -> Vec<Command> {
             "ingress".to_string(),
         ],
     ));
+    for vlan_id in &child_vlans {
+        commands.push((
+            "tc".to_string(),
+            vec![
+                "filter".to_string(),
+                "replace".to_string(),
+                "dev".to_string(),
+                wan.clone(),
+                "parent".to_string(),
+                "ffff:".to_string(),
+                "protocol".to_string(),
+                "802.1Q".to_string(),
+                "pref".to_string(),
+                "10".to_string(),
+                "handle".to_string(),
+                vlan_id.to_string(),
+                "flower".to_string(),
+                "vlan_id".to_string(),
+                vlan_id.to_string(),
+                "action".to_string(),
+                "pass".to_string(),
+            ],
+        ));
+    }
     commands.push((
         "tc".to_string(),
         vec![
@@ -177,6 +275,8 @@ pub fn apply_commands(config: &NetworkConfig) -> Vec<Command> {
             "ffff:".to_string(),
             "protocol".to_string(),
             "all".to_string(),
+            "pref".to_string(),
+            "100".to_string(),
             "u32".to_string(),
             "match".to_string(),
             "u32".to_string(),
@@ -544,5 +644,28 @@ mod tests {
         assert_eq!(parsed.tins[0].name, "Bulk");
         assert_eq!(parsed.tins[3].name, "Voice");
         assert_eq!(parsed.tins[3].peak_delay_us, 300);
+    }
+
+    #[test]
+    fn router_on_a_stick_vlans_bypass_wan_cake_shaping() {
+        let mut config = sqm_config();
+        config.vlans.push(crate::networking::model::VlanConfig {
+            name: "eth0.20".to_string(),
+            parent: "eth0".to_string(),
+            id: 20,
+            address: None,
+            comment: "LAN".to_string(),
+        });
+        let commands = apply_commands(&config);
+        let rendered: Vec<String> = commands
+            .iter()
+            .map(|(program, args)| format!("{program} {}", args.join(" ")))
+            .collect();
+
+        assert!(rendered.iter().any(|l| l.contains("root handle 1: prio bands 3")));
+        assert!(rendered.iter().any(|l| l.contains("parent 1:1 handle 10: fq_codel")));
+        assert!(rendered.iter().any(|l| l.contains("parent 1:2 handle 20: cake bandwidth 20000kbit")));
+        assert!(rendered.iter().any(|l| l.contains("parent 1: protocol 802.1Q pref 100 handle 20 flower vlan_id 20 classid 1:1")));
+        assert!(rendered.iter().any(|l| l.contains("parent ffff: protocol 802.1Q pref 10 handle 20 flower vlan_id 20 action pass")));
     }
 }

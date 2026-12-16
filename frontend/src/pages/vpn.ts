@@ -6,9 +6,8 @@
  *   "Reach home"    — get into this network from elsewhere. WireGuard (owned
  *                     here, with its server key, peers and client export) plus
  *                     Tailscale and NetBird overlays.
- *   "Route traffic out"— send this machine's traffic out through a VPN
- *                     provider. Backend-only placeholder for now; see the
- *                     SEAM comment on `buildOutbound`.
+ *   "Route traffic out" — send selected containers or the entire server + LAN
+ *                       out through a WireGuard VPN tunnel.
  *
  * WireGuard's interface stays an inline draft because this page is its editor:
  * fields write straight into `state.config` and "apply" is what persists them.
@@ -181,7 +180,7 @@ export function createVpnPage(): PageHandle {
         {
           id: "outbound",
           label: "Outbound VPN",
-          hint: "Route selected Docker containers through an external VPN provider via an isolated Gluetun sidecar.",
+          hint: "Route selected Docker containers or the entire server + LAN through an external WireGuard VPN.",
           build: buildOutbound,
         },
       ],
@@ -241,7 +240,17 @@ export function createVpnPage(): PageHandle {
       const count = state.config.peers.length;
       return `${count} peer${count === 1 ? "" : "s"} · ${state.config.enabled ? "enabled" : "disabled"}`;
     }
-    if (activeTab === "outbound") return "no provider configured";
+    if (activeTab === "outbound") {
+      if (!outbound) return "loading…";
+      const cfg = outbound.config;
+      const scopeLabel = cfg.scope === "server" ? "whole server + LAN" : "per-container";
+      const prov = outbound.providers.find((p) => p.id === cfg.provider)?.name ?? cfg.provider;
+      if (!cfg.provider) return "not configured";
+      if (sidecarStatus?.public_ip) {
+        return `${scopeLabel} · ${prov} · Exit ${sidecarStatus.public_ip}`;
+      }
+      return `${scopeLabel} · ${prov || "WireGuard"} · ${cfg.enabled ? "connecting" : "off"}`;
+    }
     return "";
   }
 
@@ -907,16 +916,12 @@ export function createVpnPage(): PageHandle {
   // --- tab: outbound VPN -------------------------------------------------
 
   /**
-   * Route selected Docker containers out through a commercial VPN.
+   * Route selected Docker containers or the whole server + LAN through an external VPN.
    *
-   * The mechanism is a Gluetun sidecar: it holds the tunnel, and each routed
-   * workload joins its network namespace, so a routed container has no path to
-   * the internet except through the VPN. If the tunnel drops, the workload's
-   * traffic stops instead of falling back to the host connection.
-   *
-   * Credentials never reach this page. They are written to the secrets store
-   * and referenced in the generated compose as `{{secret.NAME}}`, resolved at
-   * deploy time by the server.
+   * - `containers` scope: runs `stack-stack-vpn` (Gluetun) as a tunnel namespace;
+   *   attached containers drop traffic if the tunnel goes down.
+   * - `server` scope: runs host WireGuard (`wg-out`) with policy routing so LAN,
+   *   Wi-Fi, host, and containers exit via VPN while `10.0.0.1`/SSH stays direct.
    */
   function buildOutbound(): HTMLElement {
     const wrap = el("div", { class: "flex flex-col gap-3" });
@@ -927,147 +932,233 @@ export function createVpnPage(): PageHandle {
     }
     const snapshot = outbound;
     const cfg = snapshot.config;
+    const scope: "containers" | "server" = cfg.scope === "server" ? "server" : "containers";
     const provider = snapshot.providers.find((p) => p.id === cfg.provider);
 
-    // --- status ---------------------------------------------------------
-    const status = collapsible("Outbound VPN", true);
-    status.meta.textContent = cfg.enabled ? provider?.name ?? cfg.provider : "off";
-    const sidecarRunning = sidecarStatus?.container_running ?? false;
+    // --- status & power toggle -----------------------------------------
+    const statusSec = collapsible("Outbound VPN", true);
+    const tunnelRunning = sidecarStatus?.container_running ?? false;
+    const isTunnelOn = tunnelRunning || cfg.enabled;
+    statusSec.meta.textContent = isTunnelOn
+      ? `${scope === "server" ? "Whole server" : "Per-container"} · ${provider?.name ?? cfg.provider}`
+      : "off";
+
     const verifiedIp = sidecarStatus?.public_ip
       ? `${sidecarStatus.public_ip}${sidecarStatus.country ? ` (${sidecarStatus.country})` : ""}`
-      : sidecarRunning
+      : tunnelRunning
         ? (sidecarStatus?.tunnel_status || "connecting…")
-        : "sidecar stopped";
+        : "offline";
 
-    const sidecarBadges: HTMLElement[] = [
-      toggleBadge(cfg.enabled, async () => {
-        await vpnOutboundApi.save({ ...cfg, enabled: !cfg.enabled });
+    async function setTunnelPower(turnOn: boolean): Promise<void> {
+      if (sidecarBusy) return;
+      sidecarBusy = true;
+      render();
+      try {
+        await vpnOutboundApi.deploy(turnOn ? "up" : "down");
+        sidecarStatus = await vpnOutboundApi.status().catch(() => null);
         await loadOutbound();
-      }, "Outbound VPN"),
+        showToast({
+          tone: "ok",
+          title: turnOn ? "VPN connected" : "VPN turned off",
+          message: turnOn
+            ? scope === "server"
+              ? "Whole-server & LAN VPN (wg-out) is active."
+              : "VPN tunnel is active."
+            : "Outbound VPN tunnel stopped.",
+        });
+      } catch (err) {
+        showToast({
+          tone: "error",
+          title: turnOn ? "Could not start VPN" : "Could not stop VPN",
+          message: errorText(err),
+        });
+      } finally {
+        sidecarBusy = false;
+        render();
+      }
+    }
+
+    async function switchScope(nextScope: "containers" | "server"): Promise<void> {
+      if (scope === nextScope || sidecarBusy) return;
+      if (nextScope === "server" && (cfg.provider !== "custom" || !cfg.wireguard?.endpoint_host)) {
+        showToast({
+          tone: "info",
+          title: "Custom WireGuard required",
+          message: "Paste a PureVPN / WireGuard .conf in Configure to use Whole server mode.",
+        });
+        openOutboundWizard(1, "server");
+        return;
+      }
+      sidecarBusy = true;
+      render();
+      try {
+        const updated = { ...cfg, scope: nextScope };
+        await vpnOutboundApi.save(updated);
+        if (updated.enabled || tunnelRunning) {
+          await vpnOutboundApi.deploy("up");
+        }
+        sidecarStatus = await vpnOutboundApi.status().catch(() => null);
+        await loadOutbound();
+        showToast({
+          tone: "ok",
+          title: nextScope === "server" ? "Whole server + LAN mode" : "Per-container mode",
+          message: nextScope === "server"
+            ? "All server, LAN & Wi-Fi traffic routes via wg-out."
+            : "Only selected containers route through the VPN.",
+        });
+      } catch (err) {
+        showToast({ tone: "error", title: "Mode switch failed", message: errorText(err) });
+      } finally {
+        sidecarBusy = false;
+        render();
+      }
+    }
+
+    const powerToggle = toggleBadge(
+      isTunnelOn,
+      async () => {
+        await setTunnelPower(!isTunnelOn);
+      },
+      "VPN tunnel",
+    );
+    if (sidecarBusy) {
+      powerToggle.setAttribute("disabled", "true");
+    }
+
+    const statusTags: HTMLElement[] = [
+      powerToggle,
       badge(
-        sidecarRunning ? `Exit IP: ${verifiedIp}` : "sidecar offline",
-        sidecarStatus?.public_ip ? "ok" : sidecarRunning ? "warn" : "muted",
+        sidecarBusy
+          ? "applying…"
+          : tunnelRunning
+            ? `Exit IP: ${verifiedIp}`
+            : "offline",
+        sidecarBusy
+          ? "warn"
+          : sidecarStatus?.public_ip
+            ? "ok"
+            : tunnelRunning
+              ? "warn"
+              : "muted",
       ),
     ];
 
-    const deployBtn = btn(
-      sidecarBusy ? "Deploying…" : sidecarRunning ? "Redeploy sidecar" : "Deploy sidecar",
-      async () => {
-        sidecarBusy = true;
-        render();
-        try {
-          await vpnOutboundApi.deploy("up");
-          sidecarStatus = await vpnOutboundApi.status().catch(() => null);
-          await loadOutbound();
-          showToast({ tone: "ok", title: "VPN sidecar deployed", message: "stack-stack-vpn container started cleanly." });
-        } catch (err) {
-          showToast({ tone: "error", title: "Sidecar deploy failed", message: errorText(err) });
-        } finally {
-          sidecarBusy = false;
-          render();
-        }
-      },
-      "primary",
-      true,
-    ) as HTMLButtonElement;
-    deployBtn.disabled = sidecarBusy;
-
     const actionsRow: HTMLElement[] = [
-      deployBtn,
-      btn("Verify VPN IP", async () => {
-        sidecarStatus = await vpnOutboundApi.status();
+      btn("Check IP", async () => {
+        sidecarStatus = await vpnOutboundApi.status().catch(() => null);
         render();
       }, "ghost", true),
+      btn("Configure", () => openOutboundWizard(0), "ghost", true),
     ];
-    if (sidecarRunning) {
-      actionsRow.push(
-        btn("Stop sidecar", async () => {
-          sidecarBusy = true;
-          render();
-          try {
-            await vpnOutboundApi.deploy("down");
-            sidecarStatus = await vpnOutboundApi.status().catch(() => null);
-            await loadOutbound();
-            showToast({ tone: "ok", title: "VPN sidecar stopped", message: "stack-stack-vpn removed cleanly." });
-          } catch (err) {
-            showToast({ tone: "error", title: "Stop failed", message: errorText(err) });
-          } finally {
-            sidecarBusy = false;
-            render();
-          }
-        }, "danger", true),
-      );
-    }
-    actionsRow.push(btn("configure", () => openOutboundWizard(), "ghost", true));
+
+    const scopeBar = el("div", { class: "mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-white/5 bg-black/25 px-2.5 py-2" }, [
+      el("div", { class: "flex flex-col gap-0.5" }, [
+        el("span", { class: "text-[12px] font-medium text-neutral-200", text: "Routing scope" }),
+        el("span", {
+          class: "text-[11px] text-neutral-500",
+          text: scope === "server"
+            ? "Entire server, LAN (10.0.0.0/24), Wi-Fi & Docker containers go through the VPN."
+            : "Only the containers you toggle on below go through the VPN (ISP stays fast for LAN & games).",
+        }),
+      ]),
+      el("div", { class: "flex items-center gap-1 rounded-md border border-white/10 bg-black/40 p-0.5" }, [
+        btn("Per-container", () => void switchScope("containers"), scope === "containers" ? "primary" : "ghost", true),
+        btn("Whole server + LAN", () => void switchScope("server"), scope === "server" ? "primary" : "ghost", true),
+      ]),
+    ]);
 
     const wgSub = cfg.provider === "custom" && cfg.wireguard?.endpoint_host
       ? `${cfg.wireguard.addresses || "wg"} → ${cfg.wireguard.endpoint_host}:${cfg.wireguard.endpoint_port}`
       : cfg.enabled
         ? `${cfg.routed.length} workload(s) routed · ${cfg.countries.join(", ") || "any server"}`
-        : "containers connect directly to the internet";
+        : "Turn on to start the WireGuard tunnel";
 
-    status.body.append(
+    statusSec.body.append(
+      scopeBar,
       rowLine({
-        name: cfg.enabled ? provider?.name ?? "Unknown provider" : "Not routed through a VPN",
+        name: cfg.provider ? (provider?.name ?? cfg.provider) : "VPN not configured",
         sub: wgSub,
-        tags: sidecarBadges,
+        tags: statusTags,
         actions: actionsRow,
       }),
       el("div", {
         class: "mt-2 rounded border border-white/5 bg-black/30 px-2.5 py-2 text-[11px] text-neutral-400",
-        text: "Docker kill-switch tip: attach containers like qBittorrent with network_mode: \"container:stack-stack-vpn\" so traffic drops immediately if the WireGuard tunnel disconnects.",
+        text: scope === "server"
+          ? "Whole-server mode uses host WireGuard (wg-out) while keeping 10.0.0.1 LAN, SSH, and WebUI directly reachable."
+          : "Kill-switch: containers attached with network_mode: \"container:stack-stack-vpn\" (like qBittorrent) drop offline immediately if the tunnel disconnects.",
       }),
     );
-    wrap.append(status.root);
+    wrap.append(statusSec.root);
 
     // --- routed workloads ------------------------------------------------
     const routed = collapsible("Routed workloads", true);
-    routed.meta.textContent = `${cfg.routed.length} routed`;
-    const rows = cfg.routed.map((name) => {
-      const candidate = snapshot.candidates.find((c) => c.name === name);
-      const ports = candidate?.ports.length ? candidate.ports.join(", ") : "no published ports";
-      return rowLine({
-        name,
-        sub: candidate ? `ports ${ports}` : "not currently running",
-        tags: [badge(candidate?.running ? "running" : "stopped", candidate?.running ? "ok" : "muted")],
-        actions: [
-          btn("unroute", () => {
-            void routeWorkload(name, false);
-          }, "ghost", true),
-        ],
+    if (scope === "server") {
+      routed.meta.textContent = "all traffic";
+      routed.body.append(
+        rowLine({
+          name: "Whole server + LAN",
+          sub: "Ethernet LAN (10.0.0.0/24), Wi-Fi (Fujitsu), server host, and Docker networks exit via wg-out.",
+          tags: [
+            toggleBadge(isTunnelOn, async () => setTunnelPower(!isTunnelOn), "Whole server routing"),
+          ],
+          actions: [],
+        }),
+        el("p", {
+          class: "pt-2 text-[11px] text-neutral-500",
+          text: "Note: per-container tunnel stack-stack-vpn is paused in Whole server mode so PureVPN does not reject duplicate WireGuard keys. Switch back to Per-container for qBittorrent-only isolation.",
+        }),
+      );
+    } else {
+      routed.meta.textContent = `${cfg.routed.length} on`;
+      const rows = cfg.routed.map((name) => {
+        const candidate = snapshot.candidates.find((c) => c.name === name);
+        const ports = candidate?.ports.length ? candidate.ports.join(", ") : "tunnel-managed ports";
+        return rowLine({
+          name,
+          sub: candidate ? ports : "not currently running",
+          tags: [
+            toggleBadge(true, async () => {
+              await routeWorkload(name, false);
+            }, `Route ${name}`),
+            badge(candidate?.running ? "running" : "stopped", candidate?.running ? "ok" : "muted"),
+          ],
+          actions: [],
+        });
       });
-    });
-    routed.body.append(
-      sectionList(rows, "route a container", () => openOutboundWizard(2), "No workload is routed through the VPN."),
-    );
+      routed.body.append(
+        sectionList(rows, "route a container", () => openOutboundWizard(2), "No container is routed through the VPN yet."),
+      );
+    }
     wrap.append(routed.root);
 
     // --- generated compose ----------------------------------------------
-    const composeSec = collapsible("Generated compose");
-    composeSec.meta.textContent = "what would deploy";
-    const pre = el("pre", {
-      class:
-        "overflow-x-auto rounded-md border border-white/10 bg-black/40 p-3 font-mono text-[11px] leading-relaxed text-neutral-300",
-    });
-    pre.textContent = outbound.compose;
-    composeSec.body.append(
-      el("p", {
-        class: "pb-2 text-[11px] leading-relaxed text-neutral-500",
-        text: "This is the sidecar and workload configuration stack-stack would deploy. Credentials appear as {{secret.NAME}} and are substituted on the server, never written to disk in the clear.",
-      }),
-      pre,
-      el("div", { class: "flex gap-2 pt-2" }, [
-        btn("copy", () => {
-          void navigator.clipboard.writeText(outbound?.compose ?? "");
-          showToast({ tone: "ok", title: "Copied", message: "Compose document copied to the clipboard" });
-        }, "default", true),
-      ]),
-    );
-    wrap.append(composeSec.root);
+    if (scope === "containers") {
+      const composeSec = collapsible("Generated compose");
+      composeSec.meta.textContent = "what would deploy";
+      const pre = el("pre", {
+        class:
+          "overflow-x-auto rounded-md border border-white/10 bg-black/40 p-3 font-mono text-[11px] leading-relaxed text-neutral-300",
+      });
+      pre.textContent = outbound.compose;
+      composeSec.body.append(
+        el("p", {
+          class: "pb-2 text-[11px] leading-relaxed text-neutral-500",
+          text: "Compose definition for the per-container tunnel. Secrets appear as {{secret.NAME}} and are injected only during deploy.",
+        }),
+        pre,
+        el("div", { class: "flex gap-2 pt-2" }, [
+          btn("copy", () => {
+            void navigator.clipboard.writeText(outbound?.compose ?? "");
+            showToast({ tone: "ok", title: "Copied", message: "Compose document copied to the clipboard" });
+          }, "default", true),
+        ]),
+      );
+      wrap.append(composeSec.root);
+    }
 
     // --- limitations -----------------------------------------------------
     if (outbound.limitations.length > 0) {
-      const notes = collapsible("What is not routable");
+      const notes = collapsible("Notes");
       notes.meta.textContent = `${outbound.limitations.length} notes`;
       for (const line of outbound.limitations) {
         notes.body.append(el("p", { class: "pb-1.5 text-[11.5px] leading-relaxed text-neutral-500", text: line }));
@@ -1079,11 +1170,16 @@ export function createVpnPage(): PageHandle {
   }
 
   /** The configure flow: provider, credentials, then which containers route. */
-  function openOutboundWizard(initialStep = 0): void {
+  function openOutboundWizard(initialStep = 0, forceScope?: "containers" | "server"): void {
     if (!outbound) {
       return;
     }
     const draft = structuredClone(outbound.config);
+    if (forceScope) {
+      draft.scope = forceScope;
+    } else if (!draft.scope) {
+      draft.scope = "containers";
+    }
     let chosenProvider: VpnProvider | undefined = outbound.providers.find((p) => p.id === draft.provider);
     wizard(
       "Outbound VPN",
@@ -1098,7 +1194,25 @@ export function createVpnPage(): PageHandle {
             const paint = (): void => {
               host.replaceChildren();
               host.append(
-                checkbox(draft.enabled, (v) => { draft.enabled = v; paint(); }, "Route traffic through a VPN"),
+                checkbox(draft.enabled, (v) => { draft.enabled = v; paint(); }, "Enable outbound VPN"),
+                field(
+                  "Routing scope",
+                  dropdown(
+                    draft.scope === "server" ? "server" : "containers",
+                    [
+                      { value: "containers", label: "Per-container", hint: "Only chosen Docker apps (keeps LAN & games fast)" },
+                      { value: "server", label: "Whole server + LAN", hint: "Server host, Ethernet LAN, Wi-Fi & Docker" },
+                    ],
+                    (value) => {
+                      draft.scope = value === "server" ? "server" : "containers";
+                      if (draft.scope === "server" && !draft.provider) {
+                        draft.provider = "custom";
+                        chosenProvider = outbound!.providers.find((p) => p.id === "custom");
+                      }
+                      paint();
+                    },
+                  ).root,
+                ),
                 field(
                   "Provider",
                   dropdown(
@@ -1269,6 +1383,14 @@ export function createVpnPage(): PageHandle {
         }
         pendingSecrets.clear();
         await vpnOutboundApi.save(draft);
+        if (draft.enabled) {
+          try {
+            await vpnOutboundApi.deploy("up");
+          } catch (err) {
+            showToast({ tone: "error", title: "Saved, tunnel pending", message: errorText(err) });
+          }
+        }
+        sidecarStatus = await vpnOutboundApi.status().catch(() => null);
         await loadOutbound();
         showToast({ tone: "ok", title: "Saved", message: "Outbound VPN configuration updated" });
       },

@@ -2961,6 +2961,7 @@ export interface WireGuardClientFields {
 
 export interface VpnOutboundConfig {
   enabled: boolean;
+  scope?: "containers" | "server";
   provider: string;
   countries: string[];
   routed: string[];

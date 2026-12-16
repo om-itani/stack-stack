@@ -92,9 +92,9 @@ pub async fn state(State(state): State<AppState>) -> Json<OutboundState> {
         candidates,
         compose,
         limitations: vec![
-            "Only Docker containers can be routed. An LXC guest has its own network namespace, so it cannot be joined to the tunnel this way.".to_string(),
-            "A routed container loses its own published ports; the tunnel publishes them instead.".to_string(),
-            "WireGuard credentials are stored in the secrets store and referenced as {{secret.NAME}}, never written into the compose file.".to_string(),
+            "Per-container mode can route any Docker container. An LXC guest has its own network namespace, so use Whole server + LAN mode when you want LXC guests or LAN devices covered too.".to_string(),
+            "A routed container in Per-container mode loses its own published ports; the VPN tunnel publishes them on its behalf.".to_string(),
+            "WireGuard credentials stay in the 0600 secrets store ({{secret.CUSTOM_WG_KEY}}) and are never written in plaintext to compose files.".to_string(),
         ],
     })
 }
@@ -231,20 +231,33 @@ pub struct DeploySidecarResponse {
     pub output: String,
 }
 
-/// Deploy or tear down the isolated `stack-stack-vpn` Gluetun Docker sidecar.
+/// Start or stop the outbound VPN tunnel (`containers` Gluetun or `server` `wg-out`).
 pub async fn deploy(
     State(state): State<AppState>,
     Json(req): Json<DeploySidecarRequest>,
 ) -> Result<Json<DeploySidecarResponse>, ApiError> {
     let action = req.action.trim().to_ascii_lowercase();
     if action == "down" || action == "stop" {
-        let output =
+        let mut out_parts = Vec::new();
+        let _ = stop_host_wg().await;
+        if let Ok(output) =
             crate::containers::store::remove_stack(&state.config, vpn_outbound::SIDECAR_NAME, false)
-                .await?;
+                .await
+            && !output.trim().is_empty()
+        {
+            out_parts.push(output);
+        }
         let mut cfg = vpn_outbound::load(&state.vpn_outbound_path);
         cfg.enabled = false;
         let _ = vpn_outbound::save(&state.vpn_outbound_path, &cfg);
-        return Ok(Json(DeploySidecarResponse { ok: true, output }));
+        return Ok(Json(DeploySidecarResponse {
+            ok: true,
+            output: if out_parts.is_empty() {
+                "Outbound VPN stopped".to_string()
+            } else {
+                out_parts.join("\n")
+            },
+        }));
     }
 
     let mut config = vpn_outbound::load(&state.vpn_outbound_path);
@@ -273,6 +286,26 @@ pub async fn deploy(
         }
     }
 
+    if config.effective_scope() == "server" {
+        // Avoid two active WireGuard sessions with the same client key/address.
+        let _ =
+            crate::containers::store::remove_stack(&state.config, vpn_outbound::SIDECAR_NAME, false)
+                .await;
+        let priv_key = secrets
+            .secrets
+            .get("CUSTOM_WG_KEY")
+            .map(String::as_str)
+            .unwrap_or("");
+        let conf_text = vpn_outbound::render_host_wg_conf(&config, priv_key)?;
+        let output = start_host_wg(conf_text).await?;
+        vpn_outbound::save(&state.vpn_outbound_path, &config)?;
+        return Ok(Json(DeploySidecarResponse { ok: true, output }));
+    }
+
+    // Per-container mode: bring down host-wide wg-out if it was active so
+    // the container tunnel owns the WireGuard peer cleanly.
+    let _ = stop_host_wg().await;
+
     let containers = state.docker.list("", &[], &[]).await.unwrap_or_default();
     let mut ports: Vec<(u16, u16)> = Vec::new();
     for name in &config.routed {
@@ -288,13 +321,106 @@ pub async fn deploy(
             }
         }
     }
+    // Preserve ports already published on `stack-stack-vpn` (e.g. 8080:8080 for
+    // `network_mode: "container:stack-stack-vpn"` workloads whose own ports are empty).
+    if let Some(sc) = containers
+        .iter()
+        .find(|c| c.name.trim_start_matches('/') == vpn_outbound::SIDECAR_NAME)
+    {
+        for p in &sc.ports {
+            let host_p = p.public.unwrap_or(p.private);
+            if host_p != 8000 && !ports.contains(&(host_p, p.private)) {
+                ports.push((host_p, p.private));
+            }
+        }
+    }
+    // Also retain ports from any prior stack-stack-vpn compose on disk when re-enabling after stop.
+    let existing_compose = std::path::Path::new(&state.config.stacks_dir)
+        .join(vpn_outbound::SIDECAR_NAME)
+        .join("docker-compose.yml");
+    if let Ok(raw) = std::fs::read_to_string(&existing_compose) {
+        for (hp, cp) in parse_compose_ports(&raw) {
+            if hp != 8000 && !ports.contains(&(hp, cp)) {
+                ports.push((hp, cp));
+            }
+        }
+    }
 
-    let yaml = vpn_outbound::render_sidecar_only_compose(&config, &ports);
+    let has_media_net = tokio::task::spawn_blocking(|| {
+        std::process::Command::new("docker")
+            .args(["network", "inspect", "media"])
+            .output()
+            .is_ok_and(|o| o.status.success())
+    })
+    .await
+    .unwrap_or(false);
+    let extra_nets: Vec<&str> = if has_media_net { vec!["media"] } else { Vec::new() };
+
+    let yaml = vpn_outbound::render_sidecar_only_compose_with_networks(&config, &ports, &extra_nets);
     let output =
         crate::containers::store::deploy_stack(&state.config, vpn_outbound::SIDECAR_NAME, &yaml)
             .await?;
     vpn_outbound::save(&state.vpn_outbound_path, &config)?;
     Ok(Json(DeploySidecarResponse { ok: true, output }))
+}
+
+fn parse_compose_ports(yaml: &str) -> Vec<(u16, u16)> {
+    let mut out = Vec::new();
+    for line in yaml.lines() {
+        let trimmed = line.trim().trim_start_matches('-').trim().trim_matches('"').trim_matches('\'');
+        if trimmed.starts_with("127.0.0.1:") {
+            continue;
+        }
+        if let Some((a, b)) = trimmed.split_once(':')
+            && let (Ok(hp), Ok(cp)) = (a.trim().parse::<u16>(), b.trim().parse::<u16>())
+        {
+            out.push((hp, cp));
+        }
+    }
+    out
+}
+
+async fn start_host_wg(conf_text: String) -> Result<String, ApiError> {
+    tokio::task::spawn_blocking(move || {
+        let dir = std::path::Path::new("/etc/wireguard");
+        std::fs::create_dir_all(dir)
+            .map_err(|e| ApiError::internal(format!("cannot create /etc/wireguard: {e}")))?;
+        let conf_path = dir.join(format!("{}.conf", vpn_outbound::HOST_WG_IFACE));
+        crate::networking::store::write_atomic(&conf_path, conf_text.as_bytes())
+            .map_err(|e| ApiError::internal(format!("cannot write {}: {e}", conf_path.display())))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&conf_path, std::fs::Permissions::from_mode(0o600));
+        }
+        let _ = std::process::Command::new("wg-quick")
+            .args(["down", vpn_outbound::HOST_WG_IFACE])
+            .output();
+        let out = std::process::Command::new("wg-quick")
+            .args(["up", vpn_outbound::HOST_WG_IFACE])
+            .output()
+            .map_err(|e| ApiError::internal(format!("failed to run wg-quick up: {e}")))?;
+        if !out.status.success() {
+            let err_msg = String::from_utf8_lossy(&out.stderr);
+            return Err(ApiError::internal(format!("wg-quick up wg-out failed: {}", err_msg.trim())));
+        }
+        Ok("Whole-server WireGuard tunnel (wg-out) started".to_string())
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("wg-out start task failed: {e}")))?
+}
+
+async fn stop_host_wg() -> Result<(), ApiError> {
+    tokio::task::spawn_blocking(|| {
+        let _ = std::process::Command::new("wg-quick")
+            .args(["down", vpn_outbound::HOST_WG_IFACE])
+            .output();
+        let conf_path = std::path::Path::new("/etc/wireguard")
+            .join(format!("{}.conf", vpn_outbound::HOST_WG_IFACE));
+        let _ = std::fs::remove_file(conf_path);
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("wg-out stop task failed: {e}")))
 }
 
 #[derive(Debug, Serialize)]
@@ -306,8 +432,22 @@ pub struct SidecarStatusResponse {
     pub city: Option<String>,
 }
 
-/// Probe `stack-stack-vpn` container state and Gluetun's loopback control endpoint (`:8000`).
+/// Probe either whole-server `wg-out` or `stack-stack-vpn` container + `:8000` status.
 pub async fn sidecar_status(State(state): State<AppState>) -> Json<SidecarStatusResponse> {
+    let cfg = vpn_outbound::load(&state.vpn_outbound_path);
+    if cfg.effective_scope() == "server" {
+        let probe = tokio::task::spawn_blocking(probe_host_wg_status)
+            .await
+            .ok();
+        return Json(probe.unwrap_or(SidecarStatusResponse {
+            container_running: false,
+            tunnel_status: None,
+            public_ip: None,
+            country: None,
+            city: None,
+        }));
+    }
+
     let container_running = state
         .docker
         .list("", &[], &[])
@@ -359,6 +499,98 @@ pub async fn sidecar_status(State(state): State<AppState>) -> Json<SidecarStatus
         country,
         city,
     })
+}
+
+fn probe_host_wg_status() -> SidecarStatusResponse {
+    let link_up = std::process::Command::new("ip")
+        .args(["link", "show", "dev", vpn_outbound::HOST_WG_IFACE])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !link_up {
+        return SidecarStatusResponse {
+            container_running: false,
+            tunnel_status: None,
+            public_ip: None,
+            country: None,
+            city: None,
+        };
+    }
+    let rx_nonzero = std::process::Command::new("wg")
+        .args(["show", vpn_outbound::HOST_WG_IFACE, "transfer"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .is_some_and(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .any(|line| {
+                    line.split_whitespace()
+                        .nth(1)
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .is_some_and(|rx| rx > 0)
+                })
+        });
+    let ip_json = std::process::Command::new("curl")
+        .args([
+            "-s",
+            "--interface",
+            vpn_outbound::HOST_WG_IFACE,
+            "--max-time",
+            "3",
+            "https://ipinfo.io/json",
+        ])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok());
+
+    let public_ip = ip_json
+        .as_ref()
+        .and_then(|v| v.get("ip").and_then(|s| s.as_str()).map(str::to_string));
+    let country = ip_json
+        .as_ref()
+        .and_then(|v| v.get("country").and_then(|s| s.as_str()).map(str::to_string));
+    let city = ip_json
+        .as_ref()
+        .and_then(|v| v.get("city").and_then(|s| s.as_str()).map(str::to_string));
+    let tunnel_status = Some(
+        if public_ip.is_some() || rx_nonzero {
+            "running"
+        } else {
+            "connecting"
+        }
+        .to_string(),
+    );
+    SidecarStatusResponse {
+        container_running: true,
+        tunnel_status,
+        public_ip,
+        country,
+        city,
+    }
+}
+
+/// Re-apply whole-server `wg-out` at startup if committed config has it enabled.
+#[cfg(unix)]
+pub(crate) async fn restore_outbound_on_boot(state: &AppState) {
+    let config = vpn_outbound::load(&state.vpn_outbound_path);
+    if !config.enabled || config.effective_scope() != "server" {
+        return;
+    }
+    let secrets =
+        crate::services::secrets::load_secrets(std::path::Path::new(&state.config.app_secrets_path));
+    let priv_key = secrets
+        .secrets
+        .get("CUSTOM_WG_KEY")
+        .map(String::as_str)
+        .unwrap_or("");
+    match vpn_outbound::render_host_wg_conf(&config, priv_key) {
+        Ok(conf_text) => match start_host_wg(conf_text).await {
+            Ok(msg) => tracing::info!(detail = %msg, "restored whole-server VPN on boot"),
+            Err(err) => tracing::warn!(?err, "failed to restore whole-server VPN on boot"),
+        },
+        Err(err) => tracing::warn!(?err, "whole-server VPN config invalid on boot"),
+    }
 }
 
 fn probe_gluetun_json(url: &str) -> Option<serde_json::Value> {
