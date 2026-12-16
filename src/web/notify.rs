@@ -100,7 +100,13 @@ pub async fn list_providers(
     let providers = alerts_doc
         .providers
         .into_iter()
-        .map(|provider| if redact { provider.redacted() } else { provider })
+        .map(|provider| {
+            if redact {
+                provider.redacted()
+            } else {
+                provider
+            }
+        })
         .collect();
     Json(NotificationProvidersResponse {
         providers,

@@ -9,9 +9,9 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 #[cfg(unix)]
 use std::sync::Arc;
+use std::sync::OnceLock;
 #[cfg(unix)]
 use std::time::Duration;
 
@@ -77,14 +77,10 @@ pub fn load_schedule(config_path: &Path) -> PowerScheduleConfig {
 
 pub fn save_schedule(config_path: &Path, schedule: &PowerScheduleConfig) -> Result<(), ApiError> {
     if schedule.start_hour >= 24 || schedule.end_hour >= 24 {
-        return Err(ApiError::bad_request(
-            "hours must be between 0 and 23",
-        ));
+        return Err(ApiError::bad_request("hours must be between 0 and 23"));
     }
     if schedule.start_hour == schedule.end_hour {
-        return Err(ApiError::bad_request(
-            "start_hour and end_hour must differ",
-        ));
+        return Err(ApiError::bad_request("start_hour and end_hour must differ"));
     }
     let path = schedule_path(config_path);
     let mut body = serde_json::to_vec_pretty(schedule)
@@ -232,7 +228,11 @@ pub fn spawn_power_scheduler(config_path: PathBuf, runner: Arc<dyn Runner>) {
                     return None;
                 }
                 let hour = crate::networking::blocklists::local_hour().clamp(0, 23) as u8;
-                Some(in_quiet_window(hour, schedule.start_hour, schedule.end_hour))
+                Some(in_quiet_window(
+                    hour,
+                    schedule.start_hour,
+                    schedule.end_hour,
+                ))
             })
             .await;
 
@@ -244,10 +244,9 @@ pub fn spawn_power_scheduler(config_path: PathBuf, runner: Arc<dyn Runner>) {
                         PowerProfile::Balanced
                     };
                     let r = Arc::clone(&runner);
-                    let applied = tokio::task::spawn_blocking(move || {
-                        set_power_profile(r.as_ref(), target)
-                    })
-                    .await;
+                    let applied =
+                        tokio::task::spawn_blocking(move || set_power_profile(r.as_ref(), target))
+                            .await;
                     if let Ok(Ok(msg)) = applied {
                         tracing::info!(quiet, detail = %msg, "applied scheduled power profile");
                         last_quiet = Some(quiet);

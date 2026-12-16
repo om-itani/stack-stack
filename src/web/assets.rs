@@ -44,7 +44,7 @@ pub async fn serve(headers: HeaderMap, uri: Uri) -> Response {
         .unwrap_or_else(|| (StatusCode::NOT_FOUND, "not found").into_response())
 }
 
-fn pick_precompressed<'a>(
+fn pick_precompressed(
     headers: &HeaderMap,
     path: &str,
 ) -> Option<(rust_embed::EmbeddedFile, &'static str)> {
@@ -219,7 +219,10 @@ mod tests {
     #[tokio::test]
     async fn serves_precompressed_brotli_when_present_and_accepted() {
         let mut headers = HeaderMap::new();
-        headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip, deflate, br"));
+        headers.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("gzip, deflate, br"),
+        );
         let uri: Uri = "/".parse().unwrap();
         let res = serve(headers, uri).await;
         assert_eq!(res.status(), StatusCode::OK);

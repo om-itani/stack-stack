@@ -20,7 +20,7 @@ use crate::error::ApiError;
 use crate::networking::apply::StepResult;
 use crate::networking::ipmath::{Ipv4Net, parse_ipv4};
 use crate::networking::model::Problem;
-use crate::networking::store::write_atomic;
+use crate::networking::store::{write_atomic, write_atomic_mode};
 use crate::runner::Runner;
 use crate::services::{step, trimmed};
 
@@ -81,9 +81,9 @@ impl Default for WgConfig {
 impl WgConfig {
     pub fn validate(&self) -> Vec<Problem> {
         let mut problems = Vec::new();
-        if !self.enabled {
-            return problems;
-        }
+        // Always validate the interface name: `reset_sync` builds a conf path
+        // and runs `wg-quick` from it even when the tunnel is disabled, so an
+        // unchecked name here would be a path traversal / odd-argv vector.
         if !self.interface.starts_with("wg")
             || self.interface.len() > 15
             || !self.interface[2..].chars().all(|c| c.is_ascii_digit())
@@ -92,6 +92,9 @@ impl WgConfig {
                 field: "interface".to_string(),
                 message: "interface must be wg0, wg1, …".to_string(),
             });
+        }
+        if !self.enabled {
+            return problems;
         }
         if Ipv4Net::parse(&self.address_cidr).is_err() {
             problems.push(Problem {
@@ -130,7 +133,8 @@ impl WgConfig {
             {
                 problems.push(Problem {
                     field: format!("{field}.name"),
-                    message: "peer name contains disallowed control or config characters".to_string(),
+                    message: "peer name contains disallowed control or config characters"
+                        .to_string(),
                 });
             } else if names.iter().any(|seen| seen.eq_ignore_ascii_case(name)) {
                 problems.push(Problem {
@@ -343,9 +347,8 @@ pub fn save_secrets(path: &Path, secrets: &WgSecrets) -> Result<(), ApiError> {
     let mut body = serde_json::to_vec_pretty(secrets)
         .map_err(|err| ApiError::internal(format!("cannot serialise wireguard secrets: {err}")))?;
     body.push(b'\n');
-    write_atomic(path, &body)
+    write_atomic_mode(path, &body, Some(0o600))
         .map_err(|err| ApiError::internal(format!("cannot write {}: {err}", path.display())))?;
-    restrict_600(path);
     Ok(())
 }
 
@@ -536,16 +539,22 @@ fn apply_sync(context: &WgContext, config: &WgConfig) -> Vec<StepResult> {
         if !is_wg_key(&secrets.private_key) {
             return Err("no server private key has been generated yet".to_string());
         }
-        write_atomic(&conf, config.render(&secrets.private_key).as_bytes())
-            .map_err(|err| format!("cannot write {}: {err}", conf.display()))?;
-        restrict_600(&conf);
+        write_atomic_mode(
+            &conf,
+            config.render(&secrets.private_key).as_bytes(),
+            Some(0o600),
+        )
+        .map_err(|err| format!("cannot write {}: {err}", conf.display()))?;
         Ok(format!("{} written", conf.display()))
     })();
     steps.push(step("config", write));
 
     let quick = (|| -> Result<String, String> {
         if !config.enabled && !conf.exists() {
-            return Ok(format!("{} is already down (no config file)", config.interface));
+            return Ok(format!(
+                "{} is already down (no config file)",
+                config.interface
+            ));
         }
         let action = if config.enabled { "up" } else { "down" };
         let output = context
@@ -561,10 +570,7 @@ fn apply_sync(context: &WgContext, config: &WgConfig) -> Vec<StepResult> {
             || combined.contains("is not present")
             || combined.contains("does not exist");
         if !output.success() && !already {
-            return Err(format!(
-                "wg-quick {action}: {}",
-                trimmed(&combined)
-            ));
+            return Err(format!("wg-quick {action}: {}", trimmed(&combined)));
         }
         if config.enabled {
             Ok(format!("{} is up", config.interface))
@@ -596,15 +602,6 @@ pub fn reset_sync(context: &WgContext) -> Result<(), ApiError> {
     save_secrets(&context.secrets_path, &WgSecrets::default())?;
     Ok(())
 }
-
-#[cfg(unix)]
-fn restrict_600(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-}
-
-#[cfg(not(unix))]
-fn restrict_600(_path: &Path) {}
 
 #[cfg(test)]
 mod tests {
@@ -827,12 +824,22 @@ mod tests {
         let cfg_path = dir.join("wg.json");
         let sec_path = dir.join("wg.secrets.json");
         save(&cfg_path, &config()).expect("save cfg");
-        save_secrets(&sec_path, &WgSecrets { private_key: PRIVATE.to_string() }).expect("save sec");
+        save_secrets(
+            &sec_path,
+            &WgSecrets {
+                private_key: PRIVATE.to_string(),
+            },
+        )
+        .expect("save sec");
         std::fs::write(conf_dir.join("wg0.conf"), "dummy").expect("write conf");
 
         let runner = Arc::new(FakeRunner::new().respond("wg-quick", Some(0), "", ""));
-        let context = WgContext::new(cfg_path.clone(), sec_path.clone(), runner.clone() as Arc<dyn Runner>)
-            .with_conf_dir(conf_dir.clone());
+        let context = WgContext::new(
+            cfg_path.clone(),
+            sec_path.clone(),
+            runner.clone() as Arc<dyn Runner>,
+        )
+        .with_conf_dir(conf_dir.clone());
         reset_sync(&context).expect("reset");
 
         assert!(runner.ran_with("wg-quick", &["down", "wg0"]));

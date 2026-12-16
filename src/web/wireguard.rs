@@ -88,7 +88,9 @@ pub async fn state(
     State(state): State<AppState>,
     Query(query): Query<StatusQuery>,
 ) -> Result<Json<WgState>, ApiError> {
-    Ok(Json(collect_async(&state, query.live.unwrap_or(true)).await?))
+    Ok(Json(
+        collect_async(&state, query.live.unwrap_or(true)).await?,
+    ))
 }
 
 pub async fn save(

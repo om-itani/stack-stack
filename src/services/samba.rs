@@ -134,6 +134,18 @@ impl SmbConfig {
                 message: "hosts allow cannot contain newline or control characters".to_string(),
             });
         }
+        // `interfaces` is written verbatim into smb.conf; a newline there would
+        // inject arbitrary directives, so each entry must be a plain token.
+        for interface in &self.interfaces {
+            if has_ctrl(interface) || interface.chars().any(char::is_whitespace) {
+                problems.push(Problem {
+                    field: "interfaces".to_string(),
+                    message: format!(
+                        "{interface:?} must be a single interface token with no whitespace or control characters"
+                    ),
+                });
+            }
+        }
         for user in &self.users {
             if let Err(err) = validate_samba_username(&user.username) {
                 problems.push(Problem {
@@ -574,11 +586,12 @@ pub fn set_password(runner: &dyn Runner, username: &str, password: &str) -> Resu
 }
 
 pub fn set_enabled(runner: &dyn Runner, username: &str, enabled: bool) -> Result<(), ApiError> {
+    let username = validate_samba_username(username)?;
     let flag = if enabled { "-e" } else { "-d" };
     let output = runner
         .run_timeout(
             "smbpasswd",
-            &[flag.to_string(), username.trim().to_string()],
+            &[flag.to_string(), username.to_string()],
             Duration::from_secs(15),
         )
         .map_err(|err| ApiError::unavailable(format!("smbpasswd is not available: {err}")))?;
@@ -929,8 +942,8 @@ pub fn close_firewall(runner: &dyn Runner) -> Result<String, String> {
     ) && output.success()
     {
         for line in output.stdout.lines() {
-            let is_smb_rule = line.contains("tcp dport { 139, 445 }")
-                || line.contains("udp dport { 137, 138 }");
+            let is_smb_rule =
+                line.contains("tcp dport { 139, 445 }") || line.contains("udp dport { 137, 138 }");
             if is_smb_rule && let Some(idx) = line.rfind("handle ") {
                 let handle_str = line[idx + 7..].trim();
                 let handle_digits: String = handle_str

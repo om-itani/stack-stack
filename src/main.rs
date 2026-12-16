@@ -100,6 +100,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     web::ddns::spawn_scheduler(app_state.clone());
     web::network::spawn_blocklist_scheduler(app_state.clone());
     web::network::spawn_curfew_scheduler(app_state.clone());
+    #[cfg(unix)]
+    web::network::spawn_interface_watchdog(app_state.clone());
     web::updates::spawn_scheduler(app_state.clone());
     web::tasks::spawn_scheduler(app_state.clone());
     web::virtualization::spawn_snapshot_scheduler(app_state.clone());
@@ -113,10 +115,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             tracing::debug!(%err, "could not enable net.netfilter.nf_conntrack_acct");
         }
         // Raise UDP socket buffer limits to 7.5 MiB for HTTP/3 (QUIC), WireGuard, and DNS bursts.
-        for path in [
-            "/proc/sys/net/core/rmem_max",
-            "/proc/sys/net/core/wmem_max",
-        ] {
+        for path in ["/proc/sys/net/core/rmem_max", "/proc/sys/net/core/wmem_max"] {
             if let Err(err) = std::fs::write(path, b"7500000") {
                 tracing::debug!(path, %err, "could not raise UDP socket buffer max");
             }
@@ -200,18 +199,15 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             #[cfg(not(unix))]
             if net_cfg.dns.filter_active() {
                 let addrs = networking::dns_filter::listen_addrs(&net_cfg.dns);
-                match boot_state
-                    .network
-                    .dns_filter
-                    .ensure_listening(&addrs)
-                    .await
-                {
+                match boot_state.network.dns_filter.ensure_listening(&addrs).await {
                     Ok(bound) => tracing::info!(
                         addrs = ?bound,
                         rules = %boot_state.network.dns_filter.summary(),
                         "built-in DNS filter resumed on boot"
                     ),
-                    Err(err) => tracing::warn!(%err, "could not resume the built-in DNS filter on boot"),
+                    Err(err) => {
+                        tracing::warn!(%err, "could not resume the built-in DNS filter on boot")
+                    }
                 }
             }
         });
@@ -248,7 +244,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             // endpoint cannot drift; it also hot-swaps the live filter.
             match web::network::refresh_blocklists_now(&heal_state).await {
                 Ok((total, failed, _)) => {
-                    tracing::info!(domains = total, failed, "auto-refreshed DNS blocklists on boot")
+                    tracing::info!(
+                        domains = total,
+                        failed,
+                        "auto-refreshed DNS blocklists on boot"
+                    )
                 }
                 Err(err) => tracing::warn!(%err, "failed to refresh DNS blocklists on boot"),
             }
@@ -308,11 +308,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
-        .with_graceful_shutdown(async move {
-            shutdown_signal().await;
-            stop_filter.stop();
-        })
-        .await?;
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        stop_filter.stop();
+    })
+    .await?;
 
     dns_filter.stop();
 

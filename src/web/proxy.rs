@@ -511,7 +511,7 @@ async fn persist_enabled(state: &AppState, enabled: bool) -> Result<(), ApiError
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(crate::config::DEFAULT_CONFIG_PATH));
     // One small file, but it is still blocking I/O — keep it off the runtime.
-    let written = tokio::task::spawn_blocking(move || -> Result<(), ApiError> {
+    tokio::task::spawn_blocking(move || -> Result<(), ApiError> {
         let mut config = match std::fs::read_to_string(&path) {
             Ok(raw) => serde_json::from_str::<crate::config::Config>(&raw).unwrap_or_default(),
             Err(_) => crate::config::Config::default(),
@@ -528,7 +528,7 @@ async fn persist_enabled(state: &AppState, enabled: bool) -> Result<(), ApiError
     .await
     .map_err(|err| ApiError::internal(format!("config write task failed: {err}")))??;
     let _ = state;
-    Ok(written)
+    Ok(())
 }
 
 fn ok_step(subsystem: &str, detail: impl Into<String>) -> StepResult {

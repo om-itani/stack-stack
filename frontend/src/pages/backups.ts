@@ -201,8 +201,14 @@ export function createBackupsPage(): PageHandle {
       actions: [
         btn("run", async () => {
           showToast({ tone: "info", title: "Backup Initiated", message: `Initiating backup for '${job.name}'…` });
-          await withBusy(() => backupApi.run(job.id));
-          showToast({ tone: "ok", title: "Backup Finished", message: `Backup run for '${job.name}' finished` });
+          const report = await withBusy(() => backupApi.run(job.id));
+          if (report) {
+            showToast({
+              tone: report.run.ok ? "ok" : "error",
+              title: report.run.ok ? "Backup Finished" : "Backup Failed",
+              message: report.run.detail || (report.run.ok ? `Backup run for '${job.name}' finished` : `Backup run for '${job.name}' failed`),
+            });
+          }
           await load();
         }, "ghost", true),
         btn("verify", async () => {
@@ -211,7 +217,7 @@ export function createBackupsPage(): PageHandle {
           showToast({
             tone: result?.ok ? "ok" : "error",
             title: "Verification Result",
-            message: result?.detail ?? "Repository integrity verified successfully",
+            message: result?.ok ? (result.detail ?? "Repository integrity verified successfully") : "Verification failed or timed out; check the activity log.",
           });
           await load();
         }, "ghost", true),
@@ -515,6 +521,7 @@ export function createBackupsPage(): PageHandle {
   }
 
   function openJobWizard(job: BackupJob, isNewJob: boolean): void {
+    const originalId = job.id;
     let repositoryPassword = "";
     let s3AccessKey = "";
     let s3SecretKey = "";
@@ -926,7 +933,7 @@ export function createBackupsPage(): PageHandle {
         try {
           const jobs = isNewJob
             ? [...state!.config.jobs, job]
-            : state!.config.jobs.map((entry) => (entry.id === job.id ? job : entry));
+            : state!.config.jobs.map((entry) => (entry.id === originalId ? job : entry));
 
           const res = await backupApi.saveConfig({ jobs });
           state = res;

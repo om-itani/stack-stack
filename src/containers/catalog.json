@@ -665,7 +665,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  lidarr:\n    image: linuxserver/lidarr\n    container_name: lidarr\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=lidarr\n    ports:\n      - \"8686:8686\"\n    volumes:\n      - lidarr-config:/config\n      - /srv/media/music:/srv/media/music\nvolumes:\n  lidarr-config:\n"
+    "compose": "services:\n  lidarr:\n    image: linuxserver/lidarr:3.1.6\n    container_name: lidarr\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=lidarr\n    ports:\n      - \"8686:8686\"\n    volumes:\n      - lidarr-config:/config\n      - /srv/media/music:/srv/media/music\nvolumes:\n  lidarr-config:\n"
   },
   {
     "id": "bazarr",
@@ -684,7 +684,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  bazarr:\n    image: linuxserver/bazarr\n    container_name: bazarr\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=bazarr\n    ports:\n      - \"6767:6767\"\n    volumes:\n      - bazarr-config:/config\n      - /srv/media:/srv/media\nvolumes:\n  bazarr-config:\n"
+    "compose": "services:\n  bazarr:\n    image: linuxserver/bazarr:1.6.3\n    container_name: bazarr\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=bazarr\n    ports:\n      - \"6767:6767\"\n    volumes:\n      - bazarr-config:/config\n      - /srv/media:/srv/media\nvolumes:\n  bazarr-config:\n"
   },
   {
     "id": "prowlarr",
@@ -703,7 +703,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  prowlarr:\n    image: linuxserver/prowlarr\n    container_name: prowlarr\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=prowlarr\n    ports:\n      - \"9696:9696\"\n    volumes:\n      - prowlarr-config:/config\nvolumes:\n  prowlarr-config:\n"
+    "compose": "services:\n  prowlarr:\n    image: linuxserver/prowlarr:3.1.0\n    container_name: prowlarr\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=prowlarr\n    ports:\n      - \"9696:9696\"\n    volumes:\n      - prowlarr-config:/config\nvolumes:\n  prowlarr-config:\n"
   },
   {
     "id": "readarr",
@@ -722,7 +722,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  readarr:\n    image: linuxserver/readarr\n    container_name: readarr\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=readarr\n    ports:\n      - \"8787:8787\"\n    volumes:\n      - readarr-config:/config\n      - /srv/media/books:/srv/media/books\nvolumes:\n  readarr-config:\n"
+    "compose": "services:\n  readarr:\n    image: linuxserver/readarr:nightly-0.4.19.2811-ls400\n    container_name: readarr\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=readarr\n    ports:\n      - \"8787:8787\"\n    volumes:\n      - readarr-config:/config\n      - /srv/media/books:/srv/media/books\nvolumes:\n  readarr-config:\n"
   },
   {
     "id": "jellyseerr",
@@ -741,7 +741,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  jellyseerr:\n    image: fallenbagel/jellyseerr\n    container_name: jellyseerr\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=jellyseerr\n    ports:\n      - \"5055:5055\"\n    volumes:\n      - jellyseerr-config:/config\nvolumes:\n  jellyseerr-config:\n"
+    "compose": "services:\n  jellyseerr:\n    image: fallenbagel/jellyseerr:2.7.3\n    container_name: jellyseerr\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=jellyseerr\n    ports:\n      - \"5055:5055\"\n    volumes:\n      - jellyseerr-config:/config\nvolumes:\n  jellyseerr-config:\n"
   },
   {
     "id": "tautulli",
@@ -760,7 +760,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  tautulli:\n    image: linuxserver/tautulli\n    container_name: tautulli\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=tautulli\n    ports:\n      - \"8181:8181\"\n    volumes:\n      - tautulli-config:/config\nvolumes:\n  tautulli-config:\n"
+    "compose": "services:\n  tautulli:\n    image: linuxserver/tautulli:2.19.2\n    container_name: tautulli\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=tautulli\n    ports:\n      - \"8181:8181\"\n    volumes:\n      - tautulli-config:/config\nvolumes:\n  tautulli-config:\n"
   },
   {
     "id": "emby",
@@ -779,7 +779,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  emby:\n    image: linuxserver/emby\n    container_name: emby\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=emby\n    ports:\n      - \"8096:8096\"\n    volumes:\n      - emby-config:/config\n      - /srv/media:/srv/media\nvolumes:\n  emby-config:\n"
+    "compose": "services:\n  emby:\n    image: linuxserver/emby:4.10.3\n    container_name: emby\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=emby\n    ports:\n      - \"8096:8096\"\n    volumes:\n      - emby-config:/config\n      - /srv/media:/srv/media\nvolumes:\n  emby-config:\n"
   },
   {
     "id": "kavita",
@@ -798,7 +798,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  kavita:\n    image: linuxserver/kavita\n    container_name: kavita\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=kavita\n    ports:\n      - \"5000:5000\"\n    volumes:\n      - kavita-config:/config\n      - /srv/media/books:/srv/media/books\nvolumes:\n  kavita-config:\n"
+    "compose": "services:\n  kavita:\n    image: linuxserver/kavita:0.9.1\n    container_name: kavita\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=kavita\n    ports:\n      - \"5000:5000\"\n    volumes:\n      - kavita-config:/config\n      - /srv/media/books:/srv/media/books\nvolumes:\n  kavita-config:\n"
   },
   {
     "id": "airsonic-advanced",
@@ -817,7 +817,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  airsonic-advanced:\n    image: linuxserver/airsonic-advanced\n    container_name: airsonic-advanced\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=airsonic-advanced\n    ports:\n      - \"4040:4040\"\n    volumes:\n      - airsonic-advanced-config:/config\n      - /srv/media/music:/srv/media/music\nvolumes:\n  airsonic-advanced-config:\n"
+    "compose": "services:\n  airsonic-advanced:\n    image: linuxserver/airsonic-advanced:11.1.4\n    container_name: airsonic-advanced\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=airsonic-advanced\n    ports:\n      - \"4040:4040\"\n    volumes:\n      - airsonic-advanced-config:/config\n      - /srv/media/music:/srv/media/music\nvolumes:\n  airsonic-advanced-config:\n"
   },
   {
     "id": "mylar3",
@@ -836,7 +836,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  mylar3:\n    image: linuxserver/mylar3\n    container_name: mylar3\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=mylar3\n    ports:\n      - \"8090:8090\"\n    volumes:\n      - mylar3-config:/config\n      - /srv/media/comics:/srv/media/comics\nvolumes:\n  mylar3-config:\n"
+    "compose": "services:\n  mylar3:\n    image: linuxserver/mylar3:0.11.0\n    container_name: mylar3\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=mylar3\n    ports:\n      - \"8090:8090\"\n    volumes:\n      - mylar3-config:/config\n      - /srv/media/comics:/srv/media/comics\nvolumes:\n  mylar3-config:\n"
   },
   {
     "id": "lazylibrarian",
@@ -855,7 +855,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  lazylibrarian:\n    image: linuxserver/lazylibrarian\n    container_name: lazylibrarian\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=lazylibrarian\n    ports:\n      - \"5299:5299\"\n    volumes:\n      - lazylibrarian-config:/config\n      - /srv/media/books:/srv/media/books\nvolumes:\n  lazylibrarian-config:\n"
+    "compose": "services:\n  lazylibrarian:\n    image: linuxserver/lazylibrarian:1683fd81-ls421\n    container_name: lazylibrarian\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=lazylibrarian\n    ports:\n      - \"5299:5299\"\n    volumes:\n      - lazylibrarian-config:/config\n      - /srv/media/books:/srv/media/books\nvolumes:\n  lazylibrarian-config:\n"
   },
   {
     "id": "photoprism",
@@ -874,7 +874,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  photoprism:\n    image: photoprism/photoprism\n    container_name: photoprism\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=photoprism\n    ports:\n      - \"2342:2342\"\n    volumes:\n      - photoprism-config:/config\n      - /srv/media/photos:/srv/media/photos\nvolumes:\n  photoprism-config:\n"
+    "compose": "services:\n  photoprism:\n    image: photoprism/photoprism:261029\n    container_name: photoprism\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=photoprism\n    ports:\n      - \"2342:2342\"\n    volumes:\n      - photoprism-config:/config\n      - /srv/media/photos:/srv/media/photos\nvolumes:\n  photoprism-config:\n"
   },
   {
     "id": "sabnzbd",
@@ -893,7 +893,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  sabnzbd:\n    image: linuxserver/sabnzbd\n    container_name: sabnzbd\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=sabnzbd\n    ports:\n      - \"8081:8080\"\n    volumes:\n      - sabnzbd-config:/config\n      - /srv/downloads:/srv/downloads\nvolumes:\n  sabnzbd-config:\n"
+    "compose": "services:\n  sabnzbd:\n    image: linuxserver/sabnzbd:5.2.0\n    container_name: sabnzbd\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=sabnzbd\n    ports:\n      - \"8081:8080\"\n    volumes:\n      - sabnzbd-config:/config\n      - /srv/downloads:/srv/downloads\nvolumes:\n  sabnzbd-config:\n"
   },
   {
     "id": "nzbget",
@@ -912,7 +912,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  nzbget:\n    image: linuxserver/nzbget\n    container_name: nzbget\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=nzbget\n    ports:\n      - \"6789:6789\"\n    volumes:\n      - nzbget-config:/config\n      - /srv/downloads:/srv/downloads\nvolumes:\n  nzbget-config:\n"
+    "compose": "services:\n  nzbget:\n    image: linuxserver/nzbget:26.3.20261212\n    container_name: nzbget\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=nzbget\n    ports:\n      - \"6789:6789\"\n    volumes:\n      - nzbget-config:/config\n      - /srv/downloads:/srv/downloads\nvolumes:\n  nzbget-config:\n"
   },
   {
     "id": "jackett",
@@ -931,7 +931,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  jackett:\n    image: linuxserver/jackett\n    container_name: jackett\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=jackett\n    ports:\n      - \"9117:9117\"\n    volumes:\n      - jackett-config:/config\nvolumes:\n  jackett-config:\n"
+    "compose": "services:\n  jackett:\n    image: linuxserver/jackett:0.25.176\n    container_name: jackett\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=jackett\n    ports:\n      - \"9117:9117\"\n    volumes:\n      - jackett-config:/config\nvolumes:\n  jackett-config:\n"
   },
   {
     "id": "outline",
@@ -950,7 +950,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  outline:\n    image: outlinewiki/outline\n    container_name: outline\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=outline\n    ports:\n      - \"3000:3000\"\n    volumes:\n      - outline-config:/config\nvolumes:\n  outline-config:\n"
+    "compose": "services:\n  outline:\n    image: outlinewiki/outline:1.13\n    container_name: outline\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=outline\n    ports:\n      - \"3000:3000\"\n    volumes:\n      - outline-config:/config\nvolumes:\n  outline-config:\n"
   },
   {
     "id": "wikijs",
@@ -969,7 +969,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  wikijs:\n    image: linuxserver/wikijs\n    container_name: wikijs\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=wikijs\n    ports:\n      - \"3001:3000\"\n    volumes:\n      - wikijs-config:/config\nvolumes:\n  wikijs-config:\n"
+    "compose": "services:\n  wikijs:\n    image: linuxserver/wikijs:2.5.317\n    container_name: wikijs\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=wikijs\n    ports:\n      - \"3001:3000\"\n    volumes:\n      - wikijs-config:/config\nvolumes:\n  wikijs-config:\n"
   },
   {
     "id": "bookstack",
@@ -988,7 +988,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  bookstack:\n    image: linuxserver/bookstack\n    container_name: bookstack\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=bookstack\n    ports:\n      - \"6875:80\"\n    volumes:\n      - bookstack-config:/config\nvolumes:\n  bookstack-config:\n"
+    "compose": "services:\n  bookstack:\n    image: linuxserver/bookstack:26.12.20261215\n    container_name: bookstack\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=bookstack\n    ports:\n      - \"6875:80\"\n    volumes:\n      - bookstack-config:/config\nvolumes:\n  bookstack-config:\n"
   },
   {
     "id": "joplin",
@@ -1007,7 +1007,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  joplin:\n    image: joplin/server\n    container_name: joplin\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=joplin\n    ports:\n      - \"22300:22300\"\n    volumes:\n      - joplin-config:/config\nvolumes:\n  joplin-config:\n"
+    "compose": "services:\n  joplin:\n    image: joplin/server:3.7.6\n    container_name: joplin\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=joplin\n    ports:\n      - \"22300:22300\"\n    volumes:\n      - joplin-config:/config\nvolumes:\n  joplin-config:\n"
   },
   {
     "id": "trilium",
@@ -1026,7 +1026,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  trilium:\n    image: triliumnext/notes\n    container_name: trilium\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=trilium\n    ports:\n      - \"8082:8080\"\n    volumes:\n      - trilium-config:/config\nvolumes:\n  trilium-config:\n"
+    "compose": "services:\n  trilium:\n    image: triliumnext/notes:v0.95.0\n    container_name: trilium\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=trilium\n    ports:\n      - \"8082:8080\"\n    volumes:\n      - trilium-config:/config\nvolumes:\n  trilium-config:\n"
   },
   {
     "id": "wallabag",
@@ -1045,7 +1045,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  wallabag:\n    image: wallabag/wallabag\n    container_name: wallabag\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=wallabag\n    ports:\n      - \"8083:80\"\n    volumes:\n      - wallabag-config:/config\nvolumes:\n  wallabag-config:\n"
+    "compose": "services:\n  wallabag:\n    image: wallabag/wallabag:2.6.19\n    container_name: wallabag\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=wallabag\n    ports:\n      - \"8083:80\"\n    volumes:\n      - wallabag-config:/config\nvolumes:\n  wallabag-config:\n"
   },
   {
     "id": "miniflux",
@@ -1064,7 +1064,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  miniflux:\n    image: miniflux/miniflux\n    container_name: miniflux\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=miniflux\n    ports:\n      - \"8084:8080\"\n    volumes:\n      - miniflux-config:/config\nvolumes:\n  miniflux-config:\n"
+    "compose": "services:\n  miniflux:\n    image: miniflux/miniflux:2.3.6\n    container_name: miniflux\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=miniflux\n    ports:\n      - \"8084:8080\"\n    volumes:\n      - miniflux-config:/config\nvolumes:\n  miniflux-config:\n"
   },
   {
     "id": "freshrss",
@@ -1083,7 +1083,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  freshrss:\n    image: linuxserver/freshrss\n    container_name: freshrss\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=freshrss\n    ports:\n      - \"8085:80\"\n    volumes:\n      - freshrss-config:/config\nvolumes:\n  freshrss-config:\n"
+    "compose": "services:\n  freshrss:\n    image: linuxserver/freshrss:1.31.0\n    container_name: freshrss\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=freshrss\n    ports:\n      - \"8085:80\"\n    volumes:\n      - freshrss-config:/config\nvolumes:\n  freshrss-config:\n"
   },
   {
     "id": "nocodb",
@@ -1102,7 +1102,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  nocodb:\n    image: nocodb/nocodb\n    container_name: nocodb\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=nocodb\n    ports:\n      - \"8086:8080\"\n    volumes:\n      - nocodb-config:/config\nvolumes:\n  nocodb-config:\n"
+    "compose": "services:\n  nocodb:\n    image: nocodb/nocodb:2026.11.0\n    container_name: nocodb\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=nocodb\n    ports:\n      - \"8086:8080\"\n    volumes:\n      - nocodb-config:/config\nvolumes:\n  nocodb-config:\n"
   },
   {
     "id": "baserow",
@@ -1121,7 +1121,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  baserow:\n    image: baserow/baserow\n    container_name: baserow\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=baserow\n    ports:\n      - \"8087:80\"\n    volumes:\n      - baserow-config:/config\nvolumes:\n  baserow-config:\n"
+    "compose": "services:\n  baserow:\n    image: baserow/baserow:3.0.1\n    container_name: baserow\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=baserow\n    ports:\n      - \"8087:80\"\n    volumes:\n      - baserow-config:/config\nvolumes:\n  baserow-config:\n"
   },
   {
     "id": "metabase",
@@ -1140,7 +1140,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  metabase:\n    image: metabase/metabase\n    container_name: metabase\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=metabase\n    ports:\n      - \"3002:3000\"\n    volumes:\n      - metabase-config:/config\nvolumes:\n  metabase-config:\n"
+    "compose": "services:\n  metabase:\n    image: metabase/metabase:v0.66.1.1\n    container_name: metabase\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=metabase\n    ports:\n      - \"3002:3000\"\n    volumes:\n      - metabase-config:/config\nvolumes:\n  metabase-config:\n"
   },
   {
     "id": "n8n",
@@ -1159,7 +1159,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  n8n:\n    image: n8nio/n8n\n    container_name: n8n\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=n8n\n    ports:\n      - \"5678:5678\"\n    volumes:\n      - n8n-config:/config\nvolumes:\n  n8n-config:\n"
+    "compose": "services:\n  n8n:\n    image: n8nio/n8n:3.7.1\n    container_name: n8n\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=n8n\n    ports:\n      - \"5678:5678\"\n    volumes:\n      - n8n-config:/config\nvolumes:\n  n8n-config:\n"
   },
   {
     "id": "tooljet",
@@ -1178,7 +1178,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  tooljet:\n    image: tooljet/tooljet\n    container_name: tooljet\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=tooljet\n    ports:\n      - \"8088:80\"\n    volumes:\n      - tooljet-config:/config\nvolumes:\n  tooljet-config:\n"
+    "compose": "services:\n  tooljet:\n    image: tooljet/tooljet:v4.0.14-lts\n    container_name: tooljet\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=tooljet\n    ports:\n      - \"8088:80\"\n    volumes:\n      - tooljet-config:/config\nvolumes:\n  tooljet-config:\n"
   },
   {
     "id": "appsmith",
@@ -1197,7 +1197,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  appsmith:\n    image: appsmith/appsmith-ce\n    container_name: appsmith\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=appsmith\n    ports:\n      - \"8089:80\"\n    volumes:\n      - appsmith-config:/config\nvolumes:\n  appsmith-config:\n"
+    "compose": "services:\n  appsmith:\n    image: appsmith/appsmith-ce:v2.8.1\n    container_name: appsmith\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=appsmith\n    ports:\n      - \"8089:80\"\n    volumes:\n      - appsmith-config:/config\nvolumes:\n  appsmith-config:\n"
   },
   {
     "id": "shlink",
@@ -1216,7 +1216,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  shlink:\n    image: shlinkio/shlink\n    container_name: shlink\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=shlink\n    ports:\n      - \"8090:8080\"\n    volumes:\n      - shlink-config:/config\nvolumes:\n  shlink-config:\n"
+    "compose": "services:\n  shlink:\n    image: shlinkio/shlink:5.2.0\n    container_name: shlink\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=shlink\n    ports:\n      - \"8090:8080\"\n    volumes:\n      - shlink-config:/config\nvolumes:\n  shlink-config:\n"
   },
   {
     "id": "portainer",
@@ -1235,7 +1235,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  portainer:\n    image: portainer/portainer-ce\n    container_name: portainer\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=portainer\n    ports:\n      - \"9000:9000\"\n    volumes:\n      - portainer-config:/config\nvolumes:\n  portainer-config:\n"
+    "compose": "services:\n  portainer:\n    image: portainer/portainer-ce:2.45.5\n    container_name: portainer\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=portainer\n    ports:\n      - \"9000:9000\"\n    volumes:\n      - portainer-config:/config\nvolumes:\n  portainer-config:\n"
   },
   {
     "id": "influxdb",
@@ -1254,7 +1254,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  influxdb:\n    image: influxdata/influxdb\n    container_name: influxdb\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=influxdb\n    ports:\n      - \"8091:8086\"\n    volumes:\n      - influxdb-config:/config\nvolumes:\n  influxdb-config:\n"
+    "compose": "services:\n  influxdb:\n    image: library/influxdb:2.10.3\n    container_name: influxdb\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=influxdb\n    ports:\n      - \"8091:8086\"\n    volumes:\n      - influxdb-config:/config\nvolumes:\n  influxdb-config:\n"
   },
   {
     "id": "chronograf",
@@ -1273,7 +1273,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  chronograf:\n    image: influxdata/chronograf\n    container_name: chronograf\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=chronograf\n    ports:\n      - \"8888:8888\"\n    volumes:\n      - chronograf-config:/config\nvolumes:\n  chronograf-config:\n"
+    "compose": "services:\n  chronograf:\n    image: library/chronograf:1.11.9\n    container_name: chronograf\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=chronograf\n    ports:\n      - \"8888:8888\"\n    volumes:\n      - chronograf-config:/config\nvolumes:\n  chronograf-config:\n"
   },
   {
     "id": "pgadmin",
@@ -1292,7 +1292,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  pgadmin:\n    image: dpage/pgadmin4\n    container_name: pgadmin\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=pgadmin\n    ports:\n      - \"8092:80\"\n    volumes:\n      - pgadmin-config:/config\nvolumes:\n  pgadmin-config:\n"
+    "compose": "services:\n  pgadmin:\n    image: dpage/pgadmin4:9.20\n    container_name: pgadmin\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=pgadmin\n    ports:\n      - \"8092:80\"\n    volumes:\n      - pgadmin-config:/config\nvolumes:\n  pgadmin-config:\n"
   },
   {
     "id": "adminer",
@@ -1311,7 +1311,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  adminer:\n    image: adminer\n    container_name: adminer\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=adminer\n    ports:\n      - \"8093:8080\"\n    volumes:\n      - adminer-config:/config\nvolumes:\n  adminer-config:\n"
+    "compose": "services:\n  adminer:\n    image: adminer:6.3.2\n    container_name: adminer\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=adminer\n    ports:\n      - \"8093:8080\"\n    volumes:\n      - adminer-config:/config\nvolumes:\n  adminer-config:\n"
   },
   {
     "id": "glances",
@@ -1330,7 +1330,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  glances:\n    image: nicolargo/glances\n    container_name: glances\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=glances\n    ports:\n      - \"61208:61208\"\n    volumes:\n      - glances-config:/config\nvolumes:\n  glances-config:\n"
+    "compose": "services:\n  glances:\n    image: nicolargo/glances:5.0.0.1\n    container_name: glances\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=glances\n    ports:\n      - \"61208:61208\"\n    volumes:\n      - glances-config:/config\nvolumes:\n  glances-config:\n"
   },
   {
     "id": "healthchecks",
@@ -1349,7 +1349,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  healthchecks:\n    image: linuxserver/healthchecks\n    container_name: healthchecks\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=healthchecks\n    ports:\n      - \"8000:8000\"\n    volumes:\n      - healthchecks-config:/config\nvolumes:\n  healthchecks-config:\n"
+    "compose": "services:\n  healthchecks:\n    image: linuxserver/healthchecks:5.1.20261215\n    container_name: healthchecks\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=healthchecks\n    ports:\n      - \"8000:8000\"\n    volumes:\n      - healthchecks-config:/config\nvolumes:\n  healthchecks-config:\n"
   },
   {
     "id": "gotify",
@@ -1368,7 +1368,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  gotify:\n    image: gotify/server\n    container_name: gotify\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=gotify\n    ports:\n      - \"8094:80\"\n    volumes:\n      - gotify-config:/config\nvolumes:\n  gotify-config:\n"
+    "compose": "services:\n  gotify:\n    image: gotify/server:3.2.0\n    container_name: gotify\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=gotify\n    ports:\n      - \"8094:80\"\n    volumes:\n      - gotify-config:/config\nvolumes:\n  gotify-config:\n"
   },
   {
     "id": "ntfy",
@@ -1387,7 +1387,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  ntfy:\n    image: binwiederhier/ntfy\n    container_name: ntfy\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=ntfy\n    ports:\n      - \"8095:80\"\n    volumes:\n      - ntfy-config:/config\nvolumes:\n  ntfy-config:\n"
+    "compose": "services:\n  ntfy:\n    image: binwiederhier/ntfy:v2.38.4\n    container_name: ntfy\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=ntfy\n    ports:\n      - \"8095:80\"\n    volumes:\n      - ntfy-config:/config\nvolumes:\n  ntfy-config:\n"
   },
   {
     "id": "traefik",
@@ -1406,7 +1406,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  traefik:\n    image: traefik\n    container_name: traefik\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=traefik\n    ports:\n      - \"8096:8080\"\n    volumes:\n      - traefik-config:/config\nvolumes:\n  traefik-config:\n"
+    "compose": "services:\n  traefik:\n    image: traefik:3.8.2\n    container_name: traefik\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=traefik\n    ports:\n      - \"8096:8080\"\n    volumes:\n      - traefik-config:/config\nvolumes:\n  traefik-config:\n"
   },
   {
     "id": "caddy",
@@ -1425,7 +1425,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  caddy:\n    image: caddy\n    container_name: caddy\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=caddy\n    ports:\n      - \"8097:80\"\n    volumes:\n      - caddy-config:/config\nvolumes:\n  caddy-config:\n"
+    "compose": "services:\n  caddy:\n    image: caddy:2.11.9\n    container_name: caddy\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=caddy\n    ports:\n      - \"8097:80\"\n    volumes:\n      - caddy-config:/config\nvolumes:\n  caddy-config:\n"
   },
   {
     "id": "swag",
@@ -1444,7 +1444,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  swag:\n    image: linuxserver/swag\n    container_name: swag\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=swag\n    ports:\n      - \"8443:443\"\n    volumes:\n      - swag-config:/config\nvolumes:\n  swag-config:\n"
+    "compose": "services:\n  swag:\n    image: linuxserver/swag:5.12.0\n    container_name: swag\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=swag\n    ports:\n      - \"8443:443\"\n    volumes:\n      - swag-config:/config\nvolumes:\n  swag-config:\n"
   },
   {
     "id": "vault",
@@ -1463,7 +1463,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  vault:\n    image: hashicorp/vault\n    container_name: vault\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=vault\n    ports:\n      - \"8200:8200\"\n    volumes:\n      - vault-config:/config\nvolumes:\n  vault-config:\n"
+    "compose": "services:\n  vault:\n    image: hashicorp/vault:2.2.2\n    container_name: vault\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=vault\n    ports:\n      - \"8200:8200\"\n    volumes:\n      - vault-config:/config\nvolumes:\n  vault-config:\n"
   },
   {
     "id": "forgejo",
@@ -1482,7 +1482,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  forgejo:\n    image: forgejo/forgejo\n    container_name: forgejo\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=forgejo\n    ports:\n      - \"3004:3000\"\n    volumes:\n      - forgejo-config:/config\nvolumes:\n  forgejo-config:\n"
+    "compose": "services:\n  forgejo:\n    image: codeberg.org/forgejo/forgejo:9.0.3\n    container_name: forgejo\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=forgejo\n    ports:\n      - \"3004:3000\"\n    volumes:\n      - forgejo-config:/config\nvolumes:\n  forgejo-config:\n"
   },
   {
     "id": "gitlab",
@@ -1501,7 +1501,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  gitlab:\n    image: gitlab/gitlab-ce\n    container_name: gitlab\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=gitlab\n    ports:\n      - \"8100:80\"\n    volumes:\n      - gitlab-config:/config\nvolumes:\n  gitlab-config:\n"
+    "compose": "services:\n  gitlab:\n    image: gitlab/gitlab-ce:19.6.4-ce.0\n    container_name: gitlab\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=gitlab\n    ports:\n      - \"8100:80\"\n    volumes:\n      - gitlab-config:/config\nvolumes:\n  gitlab-config:\n"
   },
   {
     "id": "jenkins",
@@ -1520,7 +1520,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  jenkins:\n    image: jenkins/jenkins\n    container_name: jenkins\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=jenkins\n    ports:\n      - \"8101:8080\"\n    volumes:\n      - jenkins-config:/config\nvolumes:\n  jenkins-config:\n"
+    "compose": "services:\n  jenkins:\n    image: jenkins/jenkins:2.595\n    container_name: jenkins\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=jenkins\n    ports:\n      - \"8101:8080\"\n    volumes:\n      - jenkins-config:/config\nvolumes:\n  jenkins-config:\n"
   },
   {
     "id": "woodpecker",
@@ -1539,7 +1539,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  woodpecker:\n    image: woodpeckerci/woodpecker-server\n    container_name: woodpecker\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=woodpecker\n    ports:\n      - \"8102:8000\"\n    volumes:\n      - woodpecker-config:/config\nvolumes:\n  woodpecker-config:\n"
+    "compose": "services:\n  woodpecker:\n    image: woodpeckerci/woodpecker-server:v3.21\n    container_name: woodpecker\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=woodpecker\n    ports:\n      - \"8102:8000\"\n    volumes:\n      - woodpecker-config:/config\nvolumes:\n  woodpecker-config:\n"
   },
   {
     "id": "verdaccio",
@@ -1558,7 +1558,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  verdaccio:\n    image: verdaccio/verdaccio\n    container_name: verdaccio\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=verdaccio\n    ports:\n      - \"4873:4873\"\n    volumes:\n      - verdaccio-config:/config\nvolumes:\n  verdaccio-config:\n"
+    "compose": "services:\n  verdaccio:\n    image: verdaccio/verdaccio:7.2.0\n    container_name: verdaccio\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=verdaccio\n    ports:\n      - \"4873:4873\"\n    volumes:\n      - verdaccio-config:/config\nvolumes:\n  verdaccio-config:\n"
   },
   {
     "id": "flowise",
@@ -1577,7 +1577,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  flowise:\n    image: flowiseai/flowise\n    container_name: flowise\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=flowise\n    ports:\n      - \"3005:3000\"\n    volumes:\n      - flowise-config:/config\nvolumes:\n  flowise-config:\n"
+    "compose": "services:\n  flowise:\n    image: flowiseai/flowise:3.1.4\n    container_name: flowise\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=flowise\n    ports:\n      - \"3005:3000\"\n    volumes:\n      - flowise-config:/config\nvolumes:\n  flowise-config:\n"
   },
   {
     "id": "esphome",
@@ -1596,7 +1596,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  esphome:\n    image: esphome/esphome\n    container_name: esphome\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=esphome\n    ports:\n      - \"6052:6052\"\n    volumes:\n      - esphome-config:/config\nvolumes:\n  esphome-config:\n"
+    "compose": "services:\n  esphome:\n    image: esphome/esphome:2026.11.3\n    container_name: esphome\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=esphome\n    ports:\n      - \"6052:6052\"\n    volumes:\n      - esphome-config:/config\nvolumes:\n  esphome-config:\n"
   },
   {
     "id": "emqx",
@@ -1615,7 +1615,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  emqx:\n    image: emqx/emqx\n    container_name: emqx\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=emqx\n    ports:\n      - \"18083:18083\"\n    volumes:\n      - emqx-config:/config\nvolumes:\n  emqx-config:\n"
+    "compose": "services:\n  emqx:\n    image: emqx/emqx:6.3.3\n    container_name: emqx\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=emqx\n    ports:\n      - \"18083:18083\"\n    volumes:\n      - emqx-config:/config\nvolumes:\n  emqx-config:\n"
   },
   {
     "id": "synapse",
@@ -1634,7 +1634,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  synapse:\n    image: matrixdotorg/synapse\n    container_name: synapse\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=synapse\n    ports:\n      - \"8008:8008\"\n    volumes:\n      - synapse-config:/config\nvolumes:\n  synapse-config:\n"
+    "compose": "services:\n  synapse:\n    image: matrixdotorg/synapse:v1.167.0\n    container_name: synapse\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=synapse\n    ports:\n      - \"8008:8008\"\n    volumes:\n      - synapse-config:/config\nvolumes:\n  synapse-config:\n"
   },
   {
     "id": "heimdall",
@@ -1653,7 +1653,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  heimdall:\n    image: linuxserver/heimdall\n    container_name: heimdall\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=heimdall\n    ports:\n      - \"8104:80\"\n    volumes:\n      - heimdall-config:/config\nvolumes:\n  heimdall-config:\n"
+    "compose": "services:\n  heimdall:\n    image: linuxserver/heimdall:2.8.5\n    container_name: heimdall\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=heimdall\n    ports:\n      - \"8104:80\"\n    volumes:\n      - heimdall-config:/config\nvolumes:\n  heimdall-config:\n"
   },
   {
     "id": "dashy",
@@ -1672,7 +1672,7 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  dashy:\n    image: lissy93/dashy\n    container_name: dashy\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=dashy\n    ports:\n      - \"8105:8080\"\n    volumes:\n      - dashy-config:/config\nvolumes:\n  dashy-config:\n"
+    "compose": "services:\n  dashy:\n    image: lissy93/dashy:4.10.4\n    container_name: dashy\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=dashy\n    ports:\n      - \"8105:8080\"\n    volumes:\n      - dashy-config:/config\nvolumes:\n  dashy-config:\n"
   },
   {
     "id": "flame",
@@ -1691,6 +1691,6 @@
         "protocol": "tcp"
       }
     ],
-    "compose": "services:\n  flame:\n    image: pawelmalak/flame\n    container_name: flame\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=flame\n    ports:\n      - \"5005:5005\"\n    volumes:\n      - flame-config:/config\nvolumes:\n  flame-config:\n"
+    "compose": "services:\n  flame:\n    image: pawelmalak/flame:2.4.0\n    container_name: flame\n    restart: unless-stopped\n    labels:\n      - stack-stack.app=flame\n    ports:\n      - \"5005:5005\"\n    volumes:\n      - flame-config:/config\nvolumes:\n  flame-config:\n"
   }
 ]

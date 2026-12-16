@@ -416,7 +416,11 @@ pub fn merge_clients(
     list.sort_by(|a, b| {
         state_rank(&a.state)
             .cmp(&state_rank(&b.state))
-            .then_with(|| b.sources.contains(&"dhcp".to_string()).cmp(&a.sources.contains(&"dhcp".to_string())))
+            .then_with(|| {
+                b.sources
+                    .contains(&"dhcp".to_string())
+                    .cmp(&a.sources.contains(&"dhcp".to_string()))
+            })
             .then_with(|| a.ip.cmp(&b.ip))
             .then_with(|| a.mac.cmp(&b.mac))
     });
@@ -539,7 +543,11 @@ fn resolve_policy_ips(
         }
     }
     for res in &config.dhcp.reservations {
-        if MacAddr::parse(&res.mac).ok().map(|m| m.to_string()).as_deref() == Some(mac)
+        if MacAddr::parse(&res.mac)
+            .ok()
+            .map(|m| m.to_string())
+            .as_deref()
+            == Some(mac)
             && let Ok(ip) = res.ip.parse::<Ipv4Addr>()
             && !ip.is_loopback()
             && !ip.is_unspecified()
@@ -629,9 +637,15 @@ pub fn sync_device_caps(caps: &[DeviceCap], runner: &dyn Runner) -> Result<(), S
     if !table_check.success() {
         return Ok(());
     }
-    let chain_check = runner.call("nft", &["list", "chain", "inet", "stackstack", "device_caps"])?;
+    let chain_check = runner.call(
+        "nft",
+        &["list", "chain", "inet", "stackstack", "device_caps"],
+    )?;
     if !chain_check.success() {
-        let add_chain = runner.call("nft", &["add", "chain", "inet", "stackstack", "device_caps"])?;
+        let add_chain = runner.call(
+            "nft",
+            &["add", "chain", "inet", "stackstack", "device_caps"],
+        )?;
         if !add_chain.success() {
             return Err(format!(
                 "nft add chain device_caps failed: {}",
@@ -657,7 +671,10 @@ pub fn sync_device_caps(caps: &[DeviceCap], runner: &dyn Runner) -> Result<(), S
             ));
         }
     }
-    let flush = runner.call("nft", &["flush", "chain", "inet", "stackstack", "device_caps"])?;
+    let flush = runner.call(
+        "nft",
+        &["flush", "chain", "inet", "stackstack", "device_caps"],
+    )?;
     if !flush.success() {
         return Err(format!(
             "nft flush device_caps failed: {}",
@@ -771,7 +788,8 @@ pub fn send_wol(mac: &str) -> Result<String, ApiError> {
     let parsed = MacAddr::parse(mac).map_err(ApiError::bad_request)?;
     let octets = parsed.octets();
     let mut packet = [0xFFu8; 102];
-    for chunk in packet[6..].chunks_exact_mut(6) {
+    let (repeats, _) = packet[6..].as_chunks_mut::<6>();
+    for chunk in repeats {
         chunk.copy_from_slice(&octets);
     }
 
@@ -930,11 +948,12 @@ bad line here
     #[test]
     fn merge_clients_excludes_wan_and_container_arp_neighbors() {
         let mut cfg = NetworkConfig::default();
-        cfg.interfaces.push(crate::networking::model::InterfaceConfig {
-            name: "enp1s0".to_string(),
-            role: crate::networking::model::InterfaceRole::Wan,
-            address: None,
-        });
+        cfg.interfaces
+            .push(crate::networking::model::InterfaceConfig {
+                name: "enp1s0".to_string(),
+                role: crate::networking::model::InterfaceRole::Wan,
+                address: None,
+            });
         cfg.bridges.push(crate::networking::model::BridgeConfig {
             name: "br0".to_string(),
             members: vec!["enp1s0.20".to_string()],

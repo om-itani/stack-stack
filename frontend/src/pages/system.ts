@@ -419,12 +419,15 @@ export function createSystemPage(telemetry: Telemetry): PageHandle {
         : "rounded border border-white/10 px-1.5 py-0.5 text-[10px] text-neutral-500 transition-colors duration-200 hover:text-neutral-200";
       btnEl.addEventListener("click", async () => {
         if (p.id !== currentPowerProfile) {
+          const previous = currentPowerProfile;
           currentPowerProfile = p.id;
           powerProfileControl(host);
           try {
             await systemPowerApi.setProfile(p.id);
           } catch (e) {
             console.error("failed to set power profile:", e);
+            currentPowerProfile = previous;
+            powerProfileControl(host);
           }
         }
       });
@@ -899,7 +902,12 @@ export function createSystemPage(telemetry: Telemetry): PageHandle {
     powerProfileControl(cpuPowerEl, status);
   });
 
-  telemetry.onSnapshot(render);
+  telemetry.onSnapshot((snapshot) => {
+    // Hidden page (display:none) keeps the SVG connected; skip the work so
+    // sparklines do not animate behind another page.
+    if (root.style.display === "none") return;
+    render(snapshot);
+  });
   void telemetry.currentSnapshot().then((snapshot) => {
     if (snapshot) {
       render(snapshot);

@@ -811,10 +811,8 @@ export function createVpnPage(): PageHandle {
         actions: ts.running
           ? [
               btn("Disconnect", async () => {
-                await withBusy(async () => {
-                  await remoteAccessApi.tailscaleDown();
-                  await load();
-                });
+                await withBusy(() => remoteAccessApi.tailscaleDown());
+                await load();
               }, "danger", true),
             ]
           : [btn("Connect", () => openTailscaleConnectModal(), "primary", true)],

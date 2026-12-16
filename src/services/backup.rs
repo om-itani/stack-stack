@@ -20,7 +20,7 @@ use tokio::sync::Mutex;
 
 use crate::error::ApiError;
 use crate::networking::model::Problem;
-use crate::networking::store::write_atomic;
+use crate::networking::store::{write_atomic, write_atomic_mode};
 use crate::runner::Runner;
 
 /// How many runs are remembered for the history table.
@@ -307,9 +307,8 @@ pub fn save_secrets(path: &std::path::Path, secrets: &BackupSecrets) -> Result<(
     let mut body = serde_json::to_vec_pretty(secrets)
         .map_err(|err| ApiError::internal(format!("cannot serialise secrets: {err}")))?;
     body.push(b'\n');
-    write_atomic(path, &body)
+    write_atomic_mode(path, &body, Some(0o600))
         .map_err(|err| ApiError::internal(format!("cannot write {}: {err}", path.display())))?;
-    restrict_600(path);
     Ok(())
 }
 
@@ -1127,15 +1126,6 @@ pub fn next_run_local(schedule: &Schedule, from: u64) -> u64 {
     let (offset_min, _) = local_tz_info();
     next_run_with_offset(schedule, from, offset_min as i64 * 60)
 }
-
-#[cfg(unix)]
-fn restrict_600(path: &std::path::Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-}
-
-#[cfg(not(unix))]
-fn restrict_600(_path: &std::path::Path) {}
 
 fn default_true() -> bool {
     true

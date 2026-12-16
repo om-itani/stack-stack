@@ -75,6 +75,10 @@ pub struct TotpConfig {
     pub enabled: bool,
     #[serde(default)]
     pub recovery_hashes: Vec<String>,
+    /// Last accepted 30-second time step, persisted so a code (or an adjacent
+    /// step's code) cannot be replayed inside the ±1 window.
+    #[serde(default)]
+    pub last_step: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -305,6 +309,17 @@ impl Sessions {
         self.entries.lock().expect("session lock").clear();
     }
 
+    /// Drop all sessions belonging to `username` (case-insensitive). Used when
+    /// that user's role, password, or 2FA state changes, or the user is deleted,
+    /// so an already-issued cookie cannot outlive the revocation.
+    pub fn remove_for_user(&self, username: &str) {
+        let needle = username.trim();
+        self.entries
+            .lock()
+            .expect("session lock")
+            .retain(|_, entry| !entry.username.eq_ignore_ascii_case(needle));
+    }
+
     /// Remove expired entries. Called periodically; also implicit on access.
     pub fn sweep(&self) -> usize {
         let now = Instant::now();
@@ -382,10 +397,7 @@ impl LoginLimiter {
     }
 
     fn record_success(&self, key: &str) {
-        self.entries
-            .lock()
-            .expect("login limiter lock")
-            .remove(key);
+        self.entries.lock().expect("login limiter lock").remove(key);
     }
 }
 
@@ -686,7 +698,20 @@ impl AuthContext {
 
     /// Change the password. Verifies the current one; on success every existing
     /// session is dropped so a stolen cookie cannot survive the rotation.
+    #[cfg(test)]
     pub fn change_password(&self, current: &str, new: &str) -> Result<(), ApiError> {
+        self.change_password_for("admin", current, new)
+    }
+
+    /// Change the password of `username`, verifying the current one first. On
+    /// success every existing session is dropped so a stolen cookie cannot
+    /// survive the rotation.
+    pub fn change_password_for(
+        &self,
+        username: &str,
+        current: &str,
+        new: &str,
+    ) -> Result<(), ApiError> {
         let file = match self.state() {
             AuthState::Configured(file) => file,
             AuthState::Missing => {
@@ -700,37 +725,49 @@ impl AuthContext {
         validate_password(new)?;
         if !self.openssl_available() {
             return Err(ApiError::unavailable(
-                "openssl is required to change the admin password and was not found",
+                "openssl is required to change the password and was not found",
             ));
         }
 
-        let verified = if !file.password_hash.is_empty() {
-            verify_password(self.runner.as_ref(), &file.password_hash, current)?
-        } else if let Some(admin) = file
+        let trimmed = username.trim();
+        let is_admin = trimmed.eq_ignore_ascii_case("admin");
+        let user_hash = file
             .users
             .iter()
-            .find(|u| u.username.eq_ignore_ascii_case("admin"))
-        {
-            verify_password(self.runner.as_ref(), &admin.password_hash, current)?
+            .find(|u| u.username.eq_ignore_ascii_case(trimmed))
+            .map(|u| u.password_hash.clone());
+        let legacy_hash = if is_admin && !file.password_hash.is_empty() {
+            Some(file.password_hash.clone())
         } else {
-            false
+            None
         };
 
+        let verified = match user_hash.as_deref().or(legacy_hash.as_deref()) {
+            Some(hash) => verify_password(self.runner.as_ref(), hash, current)?,
+            None => return Err(ApiError::not_found(format!("user '{trimmed}' not found"))),
+        };
         if !verified {
             return Err(ApiError::unauthorized("current password is incorrect"));
         }
 
         let hash = hash_password(self.runner.as_ref(), new, &new_salt())?;
         let mut users = file.users.clone();
-        if let Some(admin) = users
+        if let Some(user) = users
             .iter_mut()
-            .find(|u| u.username.eq_ignore_ascii_case("admin"))
+            .find(|u| u.username.eq_ignore_ascii_case(trimmed))
         {
-            admin.password_hash = hash.clone();
+            user.password_hash = hash.clone();
         }
 
+        // Only the legacy `admin` row is mirrored into the top-level hash.
+        let password_hash = if is_admin {
+            hash
+        } else {
+            file.password_hash.clone()
+        };
+
         self.persist(&AuthFile {
-            password_hash: hash,
+            password_hash,
             created_at: now_unix(),
             must_change: false,
             users,
@@ -876,7 +913,9 @@ impl AuthContext {
         }
 
         file.users[idx].role = new_role;
-        self.persist(&file)
+        self.persist(&file)?;
+        self.sessions.remove_for_user(trimmed);
+        Ok(())
     }
 
     pub fn set_user_password(&self, username: &str, new_password: &str) -> Result<(), ApiError> {
@@ -909,7 +948,10 @@ impl AuthContext {
             file.password_hash = hash;
         }
 
-        self.persist(&file)
+        self.persist(&file)?;
+        // A password reset must kill any session issued under the old password.
+        self.sessions.remove_for_user(trimmed);
+        Ok(())
     }
 
     pub fn delete_user(&self, username: &str, current_username: &str) -> Result<(), ApiError> {
@@ -946,7 +988,10 @@ impl AuthContext {
         file.users.remove(idx);
         file.api_keys
             .retain(|k| !k.owner.eq_ignore_ascii_case(trimmed));
-        self.persist(&file)
+        self.persist(&file)?;
+        // Deleting a user must invalidate their live sessions immediately.
+        self.sessions.remove_for_user(trimmed);
+        Ok(())
     }
 
     // -----------------------------------------------------------------------
@@ -1074,7 +1119,13 @@ impl AuthContext {
             return Ok(false);
         }
 
-        if webauthn::verify_totp(&totp.secret_b32, code, now_unix()) {
+        if let Some(step) =
+            webauthn::verify_totp_step(&totp.secret_b32, code, now_unix(), totp.last_step)
+        {
+            // Record the consumed step before returning so the same (or an
+            // earlier) code cannot be replayed inside the ±1-step window.
+            totp.last_step = Some(step);
+            self.persist(file)?;
             return Ok(true);
         }
 
@@ -1148,6 +1199,7 @@ impl AuthContext {
             secret_b32: secret_b32.clone(),
             enabled: false,
             recovery_hashes: Vec::new(),
+            last_step: None,
         });
         self.persist(&file)?;
         Ok((secret_b32, uri, qr))
@@ -1167,9 +1219,13 @@ impl AuthContext {
         let Some(totp) = file.users[idx].totp.as_mut() else {
             return Err(ApiError::bad_request("start TOTP setup first"));
         };
-        if !webauthn::verify_totp(&totp.secret_b32, code, now_unix()) {
-            return Err(ApiError::bad_request("verification code did not match"));
-        }
+        let confirmed_step =
+            match webauthn::verify_totp_step(&totp.secret_b32, code, now_unix(), totp.last_step) {
+                Some(step) => step,
+                None => {
+                    return Err(ApiError::bad_request("verification code did not match"));
+                }
+            };
 
         let mut plain_codes = Vec::with_capacity(8);
         let mut hashes = Vec::with_capacity(8);
@@ -1181,6 +1237,7 @@ impl AuthContext {
         }
         totp.enabled = true;
         totp.recovery_hashes = hashes;
+        totp.last_step = Some(confirmed_step);
         self.persist(&file)?;
         Ok(plain_codes)
     }
@@ -1288,7 +1345,9 @@ impl AuthContext {
                 .as_deref()
                 .is_some_and(|u| u.eq_ignore_ascii_case(username))
         {
-            return Err(ApiError::forbidden("challenge does not belong to this user"));
+            return Err(ApiError::forbidden(
+                "challenge does not belong to this user",
+            ));
         }
 
         let parsed = webauthn::verify_passkey_registration(
@@ -1316,7 +1375,9 @@ impl AuthContext {
             .iter()
             .any(|p| p.cred_id_b64 == parsed.credential_id_b64)
         {
-            return Err(ApiError::bad_request("passkey credential already registered"));
+            return Err(ApiError::bad_request(
+                "passkey credential already registered",
+            ));
         }
 
         let id = random_hex(8);
@@ -1503,7 +1564,10 @@ impl AuthContext {
         self.persist(&file)
     }
 
-    pub fn list_api_keys(&self, owner_filter: Option<&str>) -> Result<Vec<ApiKeySummary>, ApiError> {
+    pub fn list_api_keys(
+        &self,
+        owner_filter: Option<&str>,
+    ) -> Result<Vec<ApiKeySummary>, ApiError> {
         let file = match self.state() {
             AuthState::Configured(file) => file,
             AuthState::Missing => return Ok(Vec::new()),
@@ -1537,7 +1601,9 @@ impl AuthContext {
     ) -> Result<(ApiKeySummary, String), ApiError> {
         let clean_name = name.trim();
         if clean_name.is_empty() || clean_name.len() > 64 {
-            return Err(ApiError::bad_request("API key name must be 1-64 characters"));
+            return Err(ApiError::bad_request(
+                "API key name must be 1-64 characters",
+            ));
         }
         if requested_role.rank() > caller_role.rank() {
             return Err(ApiError::forbidden(
@@ -1606,12 +1672,17 @@ impl AuthContext {
             .position(|k| k.id == id)
             .ok_or_else(|| ApiError::not_found("API key not found"))?;
         if caller_role != Role::Admin
-            && !file.api_keys[idx].owner.eq_ignore_ascii_case(caller_username)
+            && !file.api_keys[idx]
+                .owner
+                .eq_ignore_ascii_case(caller_username)
         {
             return Err(ApiError::forbidden("cannot revoke another user's API key"));
         }
         file.api_keys.remove(idx);
-        self.key_last_used.lock().expect("key last_used lock").remove(id);
+        self.key_last_used
+            .lock()
+            .expect("key last_used lock")
+            .remove(id);
         self.persist(&file)
     }
 
@@ -1857,13 +1928,18 @@ mod tests {
         ctx.setup("correct-password-123").expect("setup");
 
         for _ in 0..5 {
-            let err = ctx.login_user(Some("admin"), "wrong-password-1").expect_err("fail");
+            let err = ctx
+                .login_user(Some("admin"), "wrong-password-1")
+                .expect_err("fail");
             assert!(matches!(err, ApiError::Unauthorized(_)), "{err:?}");
         }
         let blocked = ctx
             .login_user(Some("admin"), "correct-password-123")
             .expect_err("rate limited");
-        assert!(matches!(blocked, ApiError::TooManyRequests(_)), "{blocked:?}");
+        assert!(
+            matches!(blocked, ApiError::TooManyRequests(_)),
+            "{blocked:?}"
+        );
     }
 
     #[test]

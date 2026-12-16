@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ApiError;
 use crate::networking::model::{NetworkConfig, Problem};
-use crate::networking::store::{self, write_atomic};
+use crate::networking::store::{self, write_atomic, write_atomic_mode};
 use crate::runner::Runner;
 
 pub const DEFAULT_INTERVAL_MIN: u32 = 15;
@@ -127,9 +127,8 @@ pub fn save_secrets(path: &Path, secrets: &DdnsSecrets) -> Result<(), ApiError> 
     let mut body = serde_json::to_vec_pretty(secrets)
         .map_err(|err| ApiError::internal(format!("cannot serialise ddns secrets: {err}")))?;
     body.push(b'\n');
-    write_atomic(path, &body)
+    write_atomic_mode(path, &body, Some(0o600))
         .map_err(|err| ApiError::internal(format!("cannot write {}: {err}", path.display())))?;
-    restrict_600(path);
     Ok(())
 }
 
@@ -465,15 +464,6 @@ fn now_secs() -> u64 {
         .map(|duration| duration.as_secs())
         .unwrap_or(0)
 }
-
-#[cfg(unix)]
-fn restrict_600(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-}
-
-#[cfg(not(unix))]
-fn restrict_600(_path: &Path) {}
 
 #[cfg(test)]
 mod tests {

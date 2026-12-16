@@ -91,7 +91,10 @@ pub fn router(state: AppState) -> Router {
             "/api/users/{username}/password",
             put(users::set_user_password),
         )
-        .route("/api/users/{username}/totp", delete(users::admin_disable_totp))
+        .route(
+            "/api/users/{username}/totp",
+            delete(users::admin_disable_totp),
+        )
         .route(
             "/api/users/{username}/passkeys",
             delete(users::admin_clear_passkeys),
@@ -288,12 +291,21 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/vpn/outbound", get(vpn_outbound::state))
         .route("/api/vpn/outbound/config", post(vpn_outbound::save))
-        .route("/api/vpn/outbound/credentials", get(vpn_outbound::credential_status))
+        .route(
+            "/api/vpn/outbound/credentials",
+            get(vpn_outbound::credential_status),
+        )
         .route("/api/vpn/outbound/compose", get(vpn_outbound::compose))
         .route("/api/vpn/outbound/endpoint", get(vpn_outbound::endpoint))
-        .route("/api/vpn/outbound/parse-conf", post(vpn_outbound::parse_conf))
+        .route(
+            "/api/vpn/outbound/parse-conf",
+            post(vpn_outbound::parse_conf),
+        )
         .route("/api/vpn/outbound/deploy", post(vpn_outbound::deploy))
-        .route("/api/vpn/outbound/status", get(vpn_outbound::sidecar_status))
+        .route(
+            "/api/vpn/outbound/status",
+            get(vpn_outbound::sidecar_status),
+        )
         .route("/api/wireguard", get(wireguard::state))
         .route(
             "/api/wireguard/config",
@@ -425,7 +437,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/virt/vms/{id}/resize", post(virtualization::vm_resize))
         .route("/api/virt/vms/{id}/clone", post(virtualization::vm_clone))
-        .route("/api/virt/vms/{id}/usb", post(virtualization::vm_usb_attach))
+        .route(
+            "/api/virt/vms/{id}/usb",
+            post(virtualization::vm_usb_attach),
+        )
         .route(
             "/api/virt/vms/{id}/usb/{vp}",
             delete(virtualization::vm_usb_detach),
@@ -439,10 +454,7 @@ pub fn router(state: AppState) -> Router {
             "/api/virt/vms/{id}/console/ws",
             get(virtualization::vm_console_ws),
         )
-        .route(
-            "/api/virt/vms/{id}/vnc/ws",
-            get(virtualization::vm_vnc_ws),
-        )
+        .route("/api/virt/vms/{id}/vnc/ws", get(virtualization::vm_vnc_ws))
         .route(
             "/api/virt/community-scripts",
             get(virtualization::community_scripts_list),

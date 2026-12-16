@@ -436,10 +436,7 @@ pub fn parse_tc_cake_json(interface: &str, json_text: &str) -> Option<SqmDirecti
         bytes: cake.get("bytes").and_then(|v| v.as_u64()).unwrap_or(0),
         packets: cake.get("packets").and_then(|v| v.as_u64()).unwrap_or(0),
         drops: cake.get("drops").and_then(|v| v.as_u64()).unwrap_or(0),
-        overlimits: cake
-            .get("overlimits")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0),
+        overlimits: cake.get("overlimits").and_then(|v| v.as_u64()).unwrap_or(0),
         backlog_bytes: cake.get("backlog").and_then(|v| v.as_u64()).unwrap_or(0),
         memory_used: cake
             .get("memory_used")
@@ -605,7 +602,10 @@ mod tests {
             commands.last().expect("ingress").0,
             commands.last().expect("ingress").1.join(" ")
         );
-        assert!(egress.contains("nat ack-filter no-split-gso metro"), "{egress}");
+        assert!(
+            egress.contains("nat ack-filter no-split-gso metro"),
+            "{egress}"
+        );
         assert!(!egress.contains("wash"), "{egress}");
         assert!(
             ingress.contains("nat wash no-split-gso autorate-ingress metro"),
@@ -662,10 +662,26 @@ mod tests {
             .map(|(program, args)| format!("{program} {}", args.join(" ")))
             .collect();
 
-        assert!(rendered.iter().any(|l| l.contains("root handle 1: prio bands 3")));
-        assert!(rendered.iter().any(|l| l.contains("parent 1:1 handle 10: fq_codel")));
-        assert!(rendered.iter().any(|l| l.contains("parent 1:2 handle 20: cake bandwidth 20000kbit")));
-        assert!(rendered.iter().any(|l| l.contains("parent 1: protocol 802.1Q pref 100 handle 20 flower vlan_id 20 classid 1:1")));
-        assert!(rendered.iter().any(|l| l.contains("parent ffff: protocol 802.1Q pref 10 handle 20 flower vlan_id 20 action pass")));
+        assert!(
+            rendered
+                .iter()
+                .any(|l| l.contains("root handle 1: prio bands 3"))
+        );
+        assert!(
+            rendered
+                .iter()
+                .any(|l| l.contains("parent 1:1 handle 10: fq_codel"))
+        );
+        assert!(
+            rendered
+                .iter()
+                .any(|l| l.contains("parent 1:2 handle 20: cake bandwidth 20000kbit"))
+        );
+        assert!(rendered.iter().any(|l| l.contains(
+            "parent 1: protocol 802.1Q pref 100 handle 20 flower vlan_id 20 classid 1:1"
+        )));
+        assert!(rendered.iter().any(|l| l.contains(
+            "parent ffff: protocol 802.1Q pref 10 handle 20 flower vlan_id 20 action pass"
+        )));
     }
 }

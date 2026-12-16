@@ -468,7 +468,9 @@ pub fn clone_vm(
     require_unix()?;
     crate::virtualization::model::sanitize_id(new_id).map_err(ApiError::bad_request)?;
     if doc.vms.iter().any(|v| v.id == new_id) || doc.cts.iter().any(|c| c.id == new_id) {
-        return Err(ApiError::bad_request(format!("guest {new_id} already exists")));
+        return Err(ApiError::bad_request(format!(
+            "guest {new_id} already exists"
+        )));
     }
     if status::probe_vm(cfg, source).state == "running" {
         return Err(ApiError::bad_request(
@@ -486,8 +488,9 @@ pub fn clone_vm(
 
     let cloned = clone_vm_config(doc, source, new_id, new_name);
     let dest_dir = store::guest_dir(cfg, &cloned.id);
-    fs::create_dir_all(&dest_dir)
-        .map_err(|err| ApiError::internal(format!("cannot create {}: {err}", dest_dir.display())))?;
+    fs::create_dir_all(&dest_dir).map_err(|err| {
+        ApiError::internal(format!("cannot create {}: {err}", dest_dir.display()))
+    })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -605,8 +608,9 @@ pub fn detach_vm_usb(
     let vid = vendor_id.trim().to_ascii_lowercase();
     let pid = product_id.trim().to_ascii_lowercase();
     let before = vm.usb_devices.len();
-    vm.usb_devices
-        .retain(|d| !(d.vendor_id.eq_ignore_ascii_case(&vid) && d.product_id.eq_ignore_ascii_case(&pid)));
+    vm.usb_devices.retain(|d| {
+        !(d.vendor_id.eq_ignore_ascii_case(&vid) && d.product_id.eq_ignore_ascii_case(&pid))
+    });
     if vm.usb_devices.len() == before {
         return Err(ApiError::not_found(format!(
             "USB device {vid}:{pid} is not attached to {}",
@@ -850,34 +854,36 @@ pub fn run_scheduled_snapshot(
     let snap_name = local_snapshot_stamp();
     let create_res = snapshot_vm(cfg, vm, &SnapshotAction::Create(snap_name.clone()), runner);
 
-    // Always try to bring the VM back up if we shut it down cleanly.
-    if was_running {
-        if let Err(start_err) = start_vm(cfg, vm, caps, runner) {
-            return Err(ApiError::internal(format!(
-                "snapshot finished ({snap_name}), but restart of {} failed: {start_err}",
-                vm.id
-            )));
-        }
-    }
-
-    create_res?;
-
-    // Prune oldest `auto-*` snapshots above `keep` when VM is stopped (or best-effort offline).
-    let keep_usize = keep.max(1) as usize;
-    if !was_running && let Ok(entries) = list_vm_snapshots(cfg, vm, runner) {
-        let mut autos: Vec<String> = entries
-            .into_iter()
-            .filter(|e| e.auto)
-            .map(|e| e.name)
-            .collect();
-        autos.sort();
-        if autos.len() > keep_usize {
-            let excess = autos.len() - keep_usize;
-            for old_name in autos.into_iter().take(excess) {
-                let _ = snapshot_vm(cfg, vm, &SnapshotAction::Delete(old_name), runner);
+    // Prune oldest `auto-*` snapshots above `keep` while the VM is still stopped.
+    // Previously only the never-running branch pruned, so a daily quiesced
+    // snapshot accumulated forever; prune here covers both paths.
+    if create_res.is_ok() {
+        let keep_usize = keep.max(1) as usize;
+        if let Ok(entries) = list_vm_snapshots(cfg, vm, runner) {
+            let mut autos: Vec<String> = entries
+                .into_iter()
+                .filter(|e| e.auto)
+                .map(|e| e.name)
+                .collect();
+            autos.sort();
+            if autos.len() > keep_usize {
+                let excess = autos.len() - keep_usize;
+                for old_name in autos.into_iter().take(excess) {
+                    let _ = snapshot_vm(cfg, vm, &SnapshotAction::Delete(old_name), runner);
+                }
             }
         }
     }
+
+    // Always try to bring the VM back up if we shut it down cleanly.
+    if was_running && let Err(start_err) = start_vm(cfg, vm, caps, runner) {
+        return Err(ApiError::internal(format!(
+            "snapshot finished ({snap_name}), but restart of {} failed: {start_err}",
+            vm.id
+        )));
+    }
+
+    create_res?;
 
     Ok(Report::note(format!(
         "created scheduled snapshot {snap_name} for {}",
@@ -1029,7 +1035,10 @@ fn ensure_lxc_traverse_perms(cfg: &Config, ct_id: Option<&str>) {
     use std::os::unix::fs::PermissionsExt;
     // Unprivileged LXC maps container UID 0 -> host UID 100000, which needs execute
     // traverse (`o+x`, mode 0o751) through `guests_dir`, `guests_dir/lxc`, and `lxc/<id>`.
-    let mut dirs = vec![Path::new(&cfg.guests_dir).to_path_buf(), store::lxc_root(cfg)];
+    let mut dirs = vec![
+        Path::new(&cfg.guests_dir).to_path_buf(),
+        store::lxc_root(cfg),
+    ];
     if let Some(id) = ct_id {
         dirs.push(store::ct_dir(cfg, id));
     }
@@ -1037,7 +1046,8 @@ fn ensure_lxc_traverse_perms(cfg: &Config, ct_id: Option<&str>) {
         if let Ok(meta) = fs::metadata(&dir) {
             let mode = meta.permissions().mode();
             if (mode & 0o001) == 0 {
-                let _ = fs::set_permissions(&dir, fs::Permissions::from_mode((mode & 0o777) | 0o751));
+                let _ =
+                    fs::set_permissions(&dir, fs::Permissions::from_mode((mode & 0o777) | 0o751));
             }
         }
     }
@@ -1138,7 +1148,9 @@ pub fn clone_ct(
     require_unix()?;
     crate::virtualization::model::sanitize_id(new_id).map_err(ApiError::bad_request)?;
     if doc.vms.iter().any(|v| v.id == new_id) || doc.cts.iter().any(|c| c.id == new_id) {
-        return Err(ApiError::bad_request(format!("guest {new_id} already exists")));
+        return Err(ApiError::bad_request(format!(
+            "guest {new_id} already exists"
+        )));
     }
     if status::probe_ct(cfg, source, runner).state == "running" {
         return Err(ApiError::bad_request(
@@ -1161,8 +1173,9 @@ pub fn clone_ct(
 
     let cloned = clone_ct_config(source, new_id, new_name);
     let config = lxc::render_config(cfg, &cloned);
-    store::write_private(&store::ct_config_path(cfg, &cloned.id), config.as_bytes())
-        .map_err(|err| ApiError::internal(format!("cannot write cloned container config: {err}")))?;
+    store::write_private(&store::ct_config_path(cfg, &cloned.id), config.as_bytes()).map_err(
+        |err| ApiError::internal(format!("cannot write cloned container config: {err}")),
+    )?;
 
     let mut warnings = Vec::new();
     let rootfs = store::ct_dir(cfg, &cloned.id).join("rootfs");

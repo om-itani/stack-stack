@@ -26,11 +26,11 @@ use crate::virtualization::manager::{self, Report, SnapshotAction, VmControl, Vm
 use crate::virtualization::model::{
     CtConfig, Problem, SnapshotSchedule, UsbPassthroughDevice, VirtualizationConfig, VmConfig,
 };
-use crate::web::auth::AuthUser;
 use crate::virtualization::qemu::{self, VncTarget};
 use crate::virtualization::sources::{self, CachedImage, ImportResult};
 use crate::virtualization::status::{self, GuestStatus};
 use crate::virtualization::{CtPreview, VirtContext, VmPreview, images, store};
+use crate::web::auth::AuthUser;
 
 /// Server-side keepalive, matching the telemetry socket.
 const HEARTBEAT: Duration = Duration::from_secs(30);
@@ -926,8 +926,7 @@ pub async fn vm_screenshot(
     let ppm_path = store::guest_dir(&state.config, &id).join("screen.ppm");
     let _guard = state.virt.lock.lock().await;
     let bmp = tokio::task::spawn_blocking(move || {
-        crate::virtualization::qmp::screendump(&qmp_path, &ppm_path)
-            .map_err(ApiError::internal)?;
+        crate::virtualization::qmp::screendump(&qmp_path, &ppm_path).map_err(ApiError::internal)?;
         let bytes = std::fs::read(&ppm_path)
             .map_err(|err| ApiError::internal(format!("cannot read screendump: {err}")))?;
         let _ = std::fs::remove_file(&ppm_path);
@@ -936,11 +935,7 @@ pub async fn vm_screenshot(
     .await
     .map_err(|err| ApiError::internal(format!("screenshot failed: {err}")))??;
 
-    Ok((
-        [(axum::http::header::CONTENT_TYPE, "image/bmp")],
-        bmp,
-    )
-        .into_response())
+    Ok(([(axum::http::header::CONTENT_TYPE, "image/bmp")], bmp).into_response())
 }
 
 // ---------------------------------------------------------------------------
@@ -1337,7 +1332,11 @@ pub fn ppm_p6_to_bmp(ppm: &[u8]) -> Option<Vec<u8>> {
     }
     i += 1;
 
-    let (w, h, maxval) = (header_vals[0] as usize, header_vals[1] as usize, header_vals[2]);
+    let (w, h, maxval) = (
+        header_vals[0] as usize,
+        header_vals[1] as usize,
+        header_vals[2],
+    );
     if w == 0 || h == 0 || maxval != 255 {
         return None;
     }
@@ -1362,7 +1361,7 @@ pub fn ppm_p6_to_bmp(ppm: &[u8]) -> Option<Vec<u8>> {
     let pad = row_stride - w * 3;
     for y in 0..h {
         let row = &rgb[y * w * 3..(y + 1) * w * 3];
-        for px in row.chunks_exact(3) {
+        for px in row.as_chunks::<3>().0 {
             bmp.push(px[2]);
             bmp.push(px[1]);
             bmp.push(px[0]);
@@ -1376,15 +1375,14 @@ pub fn ppm_p6_to_bmp(ppm: &[u8]) -> Option<Vec<u8>> {
 /// copied on blocking threads, because Tokio's process support is not a
 /// dependency of this binary.
 async fn attach_session(socket: WebSocket, args: Vec<String>) {
-    use std::sync::Arc;
     use crate::services::pty::{HostShell, utf8_split};
+    use std::sync::Arc;
 
-    let spawned = tokio::task::spawn_blocking(move || {
-        HostShell::spawn_command("lxc-attach", &args, 24, 80)
-    })
-    .await
-    .map_err(|err| format!("attach task failed: {err}"))
-    .and_then(|res| res.map_err(|err| format!("cannot start lxc-attach: {err}")));
+    let spawned =
+        tokio::task::spawn_blocking(move || HostShell::spawn_command("lxc-attach", &args, 24, 80))
+            .await
+            .map_err(|err| format!("attach task failed: {err}"))
+            .and_then(|res| res.map_err(|err| format!("cannot start lxc-attach: {err}")));
 
     let shell = match spawned {
         Ok(shell) => Arc::new(shell),
@@ -1496,6 +1494,7 @@ async fn attach_session(socket: WebSocket, args: Vec<String>) {
 }
 
 /// Decode a client frame: `{"type":"data","data":…}` or raw bytes as text.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn decode_client(text: &str) -> Option<Vec<u8>> {
     match serde_json::from_str::<ExecClientMessage>(text) {
         Ok(ExecClientMessage::Data { data }) => Some(data.into_bytes()),
@@ -1772,9 +1771,7 @@ pub async fn community_scripts_deploy(
 
     let caps = probe_host(&state).await?;
     if !caps.can_run_containers() {
-        return Err(ApiError::unavailable(
-            "LXC is not installed on this host",
-        ));
+        return Err(ApiError::unavailable("LXC is not installed on this host"));
     }
 
     let cfg = state.config.clone();
@@ -1791,11 +1788,12 @@ pub async fn community_scripts_deploy(
                 ))
             })?;
         if entry.compat != ScriptCompatibility::LxcReady {
-            return Err(ApiError::bad_request(
-                entry.compat_note.unwrap_or_else(|| {
-                    "this script requires a VM or Proxmox host tools and cannot run in an LXC".to_string()
-                }),
-            ));
+            return Err(ApiError::bad_request(entry.compat_note.unwrap_or_else(
+                || {
+                    "this script requires a VM or Proxmox host tools and cannot run in an LXC"
+                        .to_string()
+                },
+            )));
         }
         let body = community_scripts::load_install_script(&cfg, &entry.slug)?;
         Ok::<_, ApiError>((entry, body))
@@ -1815,13 +1813,17 @@ pub async fn community_scripts_deploy(
             if doc.ct(custom).is_some() || doc.vm(custom).is_none() {
                 sanitize_cs_guest_id(custom, &doc)
             } else {
-                return Err(ApiError::bad_request(format!("guest id '{custom}' is already in use by a VM")));
+                return Err(ApiError::bad_request(format!(
+                    "guest id '{custom}' is already in use by a VM"
+                )));
             }
         }
         None => sanitize_cs_guest_id(&format!("cs-{}", entry.slug), &doc),
     };
     if doc.ct(&ct_id).is_some() || doc.vm(&ct_id).is_some() {
-        return Err(ApiError::bad_request(format!("guest id '{ct_id}' is already in use")));
+        return Err(ApiError::bad_request(format!(
+            "guest id '{ct_id}' is already in use"
+        )));
     }
 
     let bridge = req
@@ -2004,10 +2006,7 @@ pub async fn community_scripts_deploy(
                     .wait()
                     .map_err(|err| format!("failed waiting for lxc-attach: {err}"))?;
                 if !exit.success() {
-                    let snippet = tail_lines
-                        .lock()
-                        .map(|b| b.join(" | "))
-                        .unwrap_or_default();
+                    let snippet = tail_lines.lock().map(|b| b.join(" | ")).unwrap_or_default();
                     return Err(format!(
                         "Community Script '{}' exited with {}: {}",
                         entry.slug,
@@ -2030,7 +2029,10 @@ pub async fn community_scripts_deploy(
                     &format!("slug={} app={}{endpoint}", entry.slug, entry.name),
                 );
                 ctx.step(100, format!("{} ready{endpoint}", entry.name));
-                Ok(format!("{} deployed as LXC {}{endpoint}", entry.name, ct.id))
+                Ok(format!(
+                    "{} deployed as LXC {}{endpoint}",
+                    entry.name, ct.id
+                ))
             }
             #[cfg(not(unix))]
             {

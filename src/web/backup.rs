@@ -161,32 +161,61 @@ pub async fn save_secrets(
         .ok_or_else(|| ApiError::not_found(format!("no backup job with id {id:?}")))?;
     let key = job.secret_key().to_string();
 
-    if request.restic_password.len() < 8 {
-        return Err(ApiError::bad_request(
-            "the repository password must be at least 8 characters",
-        ));
-    }
-
     let path = state.backup.secrets_path.clone();
     let mut secrets = backup::load_secrets(&path);
-    if secrets
-        .repos
-        .get(&key)
-        .is_some_and(|secret| !secret.restic_password.is_empty())
-        && !request.replace
-    {
-        return Err(ApiError::bad_request(
-            "a repository password is already stored; confirm that you want to replace it",
-        ));
-    }
+    let existing = secrets.repos.get(&key).cloned();
+    let stored_password = existing
+        .as_ref()
+        .map(|secret| secret.restic_password.clone())
+        .filter(|password| !password.is_empty());
+
+    // An empty password keeps the stored passphrase (the credentials modal lets
+    // an operator rotate S3 keys without retyping it). A new repository still
+    // needs a real password, and replacing a stored one still requires the
+    // explicit `replace` confirmation because old snapshots become unreadable.
+    let password = if request.restic_password.is_empty() {
+        match stored_password {
+            Some(existing) => existing,
+            None => {
+                return Err(ApiError::bad_request(
+                    "the repository password must be at least 8 characters",
+                ));
+            }
+        }
+    } else {
+        if request.restic_password.len() < 8 {
+            return Err(ApiError::bad_request(
+                "the repository password must be at least 8 characters",
+            ));
+        }
+        if stored_password.is_some() && !request.replace {
+            return Err(ApiError::bad_request(
+                "a repository password is already stored; confirm that you want to replace it",
+            ));
+        }
+        request.restic_password
+    };
+
+    // A blank S3 key field means "keep the stored value" as well.
+    let aws_access_key_id = request
+        .aws_access_key_id
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| existing.as_ref().and_then(|e| e.aws_access_key_id.clone()));
+    let aws_secret_access_key = request
+        .aws_secret_access_key
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            existing
+                .as_ref()
+                .and_then(|e| e.aws_secret_access_key.clone())
+        });
+
     secrets.repos.insert(
         key,
         RepoSecret {
-            restic_password: request.restic_password,
-            aws_access_key_id: request.aws_access_key_id.filter(|v| !v.trim().is_empty()),
-            aws_secret_access_key: request
-                .aws_secret_access_key
-                .filter(|v| !v.trim().is_empty()),
+            restic_password: password,
+            aws_access_key_id,
+            aws_secret_access_key,
         },
     );
     tokio::task::spawn_blocking(move || backup::save_secrets(&path, &secrets))
@@ -290,9 +319,9 @@ pub async fn download(
     let rel_raw = query.path.trim_start_matches('/');
     let rel = std::path::Path::new(rel_raw);
     if rel_raw.is_empty()
-        || rel.components().any(|c| {
-            !matches!(c, std::path::Component::Normal(_))
-        })
+        || rel
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
     {
         return Err(ApiError::bad_request("invalid snapshot file path"));
     }

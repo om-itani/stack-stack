@@ -900,6 +900,7 @@ export function createSharesPage(): PageHandle {
             }).then((confirmed) => {
               if (!confirmed) return;
               nfs?.config.exports.splice(idx, 1);
+              dirty = true;
               render();
             });
           }, "ghost", true),

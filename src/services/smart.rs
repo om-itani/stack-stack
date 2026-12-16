@@ -1013,7 +1013,8 @@ Num  Test_Description    Status                  Remaining  LifeTime(hours)\n\
         assert_eq!(((due / 86_400 + 4) % 7) as u8, 0);
         assert_eq!(due % 86_400, 2 * 3600 + 30 * 60);
 
-        let due_aedt = next_due_with_offset(&weekly, TestKind::Short, from, 11 * 3600).expect("due");
+        let due_aedt =
+            next_due_with_offset(&weekly, TestKind::Short, from, 11 * 3600).expect("due");
         assert_eq!(due - due_aedt, 11 * 3600);
 
         let monthly = DevicePlan {

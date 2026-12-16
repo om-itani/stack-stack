@@ -133,9 +133,7 @@ pub fn parse_head(bytes: &[u8]) -> Option<Head> {
         // survives. Rejecting CR/LF/NUL here stops header-injection into the
         // re-emitted upstream head and into `X-Forwarded-Host`. Tab is legal in
         // a header value, so it is not rejected.
-        if name
-            .chars()
-            .any(|c| matches!(c, '\r' | '\n' | '\0'))
+        if name.chars().any(|c| matches!(c, '\r' | '\n' | '\0'))
             || value.chars().any(|c| matches!(c, '\r' | '\0'))
         {
             return None;

@@ -60,6 +60,7 @@ export function createStoragePage(): PageHandle {
   root.append(head.root, host);
 
   let busy = false;
+  let loading = false;
 
   function setStatus(text: string, tone: "muted" | "error" | "ok" = "muted"): void {
     status.textContent = text;
@@ -72,9 +73,10 @@ export function createStoragePage(): PageHandle {
   }
 
   async function load(): Promise<void> {
-    if (busy) {
+    if (busy || loading) {
       return;
     }
+    loading = true;
     setStatus("loading…");
     try {
       const state = await storageApi.state();
@@ -83,6 +85,8 @@ export function createStoragePage(): PageHandle {
     } catch (err) {
       host.replaceChildren(emptyNote(`could not read the disk list: ${errorText(err)}`));
       setStatus(errorText(err), "error");
+    } finally {
+      loading = false;
     }
   }
 

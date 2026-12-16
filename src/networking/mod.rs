@@ -45,8 +45,8 @@ use crate::networking::conntrack::ClientTrafficTracker;
 use crate::networking::dns_filter::DnsFilter;
 use crate::networking::interfaces::InterfaceInfo;
 use crate::networking::model::NetworkConfig;
-use crate::networking::status::NetworkStatus;
 use crate::networking::runner::{Runner, SystemRunner};
+use crate::networking::status::NetworkStatus;
 use crate::notify::Notifier;
 
 /// Every generated file the UI can show side by side.
@@ -70,6 +70,9 @@ pub fn preview(config: &NetworkConfig) -> PreviewBundle {
     }
 }
 
+type ClientsCache = (Instant, Vec<ConnectedClient>);
+type ProbeCache = (Instant, Vec<InterfaceInfo>, NetworkStatus);
+
 /// Shared runtime handles for the network API.
 #[derive(Clone)]
 pub struct NetworkContext {
@@ -84,9 +87,9 @@ pub struct NetworkContext {
     /// In-memory per-client conntrack traffic delta tracker.
     pub traffic_tracker: ClientTrafficTracker,
     /// Short-TTL cache of discovered LAN/Wi-Fi clients to coalesce adjacent UI/DNS calls.
-    pub clients_cache: Arc<Mutex<Option<(Instant, Vec<ConnectedClient>)>>>,
+    pub clients_cache: Arc<Mutex<Option<ClientsCache>>>,
     /// Short-TTL cache of OS interface/daemon probes to coalesce rapid tab switches.
-    pub probe_cache: Arc<Mutex<Option<(Instant, Vec<InterfaceInfo>, NetworkStatus)>>>,
+    pub probe_cache: Arc<Mutex<Option<ProbeCache>>>,
 }
 
 impl NetworkContext {

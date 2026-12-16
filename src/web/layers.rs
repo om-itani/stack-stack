@@ -27,6 +27,17 @@ const API_TIMEOUT: Duration = Duration::from_secs(30);
 fn request_timeout(path: &str) -> Duration {
     if path.ends_with("/network/apply") || path.ends_with("/network/blocklists/update") {
         Duration::from_secs(180)
+    } else if path.ends_with("/certificates/acme")
+        || path.ends_with("/clone")
+        || path.ends_with("/restore")
+    {
+        // ACME issuance, VM clone and restic restore can legitimately run for
+        // minutes; the generic deadline would 504 a request still doing work.
+        Duration::from_secs(1800)
+    } else if path.starts_with("/api/backup/jobs/")
+        && (path.ends_with("/run") || path.ends_with("/verify"))
+    {
+        Duration::from_secs(3600)
     } else {
         API_TIMEOUT
     }

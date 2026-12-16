@@ -1021,7 +1021,10 @@ impl NetworkConfig {
         }
         if wifi.security != "open"
             && (wifi.passphrase.len() < 8
-                || wifi.passphrase.chars().any(|c| matches!(c, '\r' | '\n' | '\0')))
+                || wifi
+                    .passphrase
+                    .chars()
+                    .any(|c| matches!(c, '\r' | '\n' | '\0')))
         {
             problems.push(Problem::new(
                 "wifi.passphrase",
@@ -1129,7 +1132,10 @@ impl NetworkConfig {
         for (index, policy) in self.firewall.policies.iter().enumerate() {
             let field = format!("firewall.policies[{index}]");
             if policy.id.trim().is_empty() {
-                problems.push(Problem::new(format!("{field}.id"), "policy id must not be empty"));
+                problems.push(Problem::new(
+                    format!("{field}.id"),
+                    "policy id must not be empty",
+                ));
             }
             if policy_ids.contains(&policy.id.as_str()) {
                 problems.push(Problem::new(
@@ -1238,6 +1244,14 @@ impl NetworkConfig {
 
     fn validate_dhcp(&self, problems: &mut Vec<Problem>) {
         let dhcp = &self.dhcp;
+        // `dnsmasq::render` writes `domain=` even when DHCP is disabled, so the
+        // value must be validated regardless of `enabled`.
+        if !dhcp.domain.is_empty() && !is_valid_domain(&dhcp.domain) {
+            problems.push(Problem::new(
+                "dhcp.domain",
+                "domain is not a valid DNS name",
+            ));
+        }
         if !dhcp.enabled {
             return;
         }
@@ -1388,6 +1402,17 @@ impl NetworkConfig {
 
     fn validate_dns(&self, problems: &mut Vec<Problem>) {
         let dns = &self.dns;
+        // `dnsmasq::render` writes `server=<upstream>` even when DNS is
+        // disabled (dnsmasq is still the DHCP DNS server), so validate the
+        // upstream list regardless of `enabled`.
+        for (index, upstream) in dns.upstreams.iter().enumerate() {
+            if crate::networking::ipmath::parse_ipv4(upstream).is_err() {
+                problems.push(Problem::new(
+                    format!("dns.upstreams[{index}]"),
+                    format!("{upstream:?} is not a valid IPv4 address"),
+                ));
+            }
+        }
         if !dns.enabled {
             return;
         }
@@ -1403,15 +1428,6 @@ impl NetworkConfig {
                 problems.push(Problem::new(
                     format!("dns.listen[{index}]"),
                     format!("{address:?} is not a valid IPv4 address"),
-                ));
-            }
-        }
-
-        for (index, upstream) in dns.upstreams.iter().enumerate() {
-            if crate::networking::ipmath::parse_ipv4(upstream).is_err() {
-                problems.push(Problem::new(
-                    format!("dns.upstreams[{index}]"),
-                    format!("{upstream:?} is not a valid IPv4 address"),
                 ));
             }
         }
@@ -2313,7 +2329,9 @@ mod tests {
         cfg.dns.builtin_filter = false;
         assert!(!cfg.dns.filter_active());
         assert!(
-            !cfg.validate().iter().any(|p| p.field == "dns.blocklist_file"),
+            !cfg.validate()
+                .iter()
+                .any(|p| p.field == "dns.blocklist_file"),
             "legacy mode must still accept a text include"
         );
     }
@@ -2322,9 +2340,17 @@ mod tests {
     fn the_internal_resolver_port_cannot_be_the_public_one() {
         let mut cfg = lan_router();
         cfg.dns.internal_port = 53;
-        assert!(cfg.validate().iter().any(|p| p.field == "dns.internal_port"));
+        assert!(
+            cfg.validate()
+                .iter()
+                .any(|p| p.field == "dns.internal_port")
+        );
         cfg.dns.internal_port = 0;
-        assert!(cfg.validate().iter().any(|p| p.field == "dns.internal_port"));
+        assert!(
+            cfg.validate()
+                .iter()
+                .any(|p| p.field == "dns.internal_port")
+        );
     }
 
     #[test]

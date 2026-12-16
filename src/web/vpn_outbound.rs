@@ -14,9 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::containers::host;
 use crate::error::ApiError;
-use crate::services::vpn_outbound::{
-    self, OutboundConfig, Provider, RoutedWorkload,
-};
+use crate::services::vpn_outbound::{self, OutboundConfig, Provider, RoutedWorkload};
 use crate::state::AppState;
 
 #[derive(Debug, Serialize)]
@@ -146,12 +144,7 @@ pub async fn credential_status(State(state): State<AppState>) -> Json<Vec<Secret
     ));
 
     let names: Vec<String> = vpn_outbound::provider(&config.provider)
-        .map(|p| {
-            p.fields
-                .iter()
-                .map(|f| f.secret_hint.to_string())
-                .collect()
-        })
+        .map(|p| p.fields.iter().map(|f| f.secret_hint.to_string()).collect())
         .unwrap_or_default();
 
     Json(
@@ -275,8 +268,9 @@ pub async fn deploy(
         ));
     }
 
-    let secrets =
-        crate::services::secrets::load_secrets(std::path::Path::new(&state.config.app_secrets_path));
+    let secrets = crate::services::secrets::load_secrets(std::path::Path::new(
+        &state.config.app_secrets_path,
+    ));
     if let Some(prov) = vpn_outbound::provider(&config.provider) {
         for field in prov.fields {
             if !secrets.secrets.contains_key(field.secret_hint) {
@@ -290,9 +284,12 @@ pub async fn deploy(
 
     if config.effective_scope() == "server" {
         // Avoid two active WireGuard sessions with the same client key/address.
-        let _ =
-            crate::containers::store::remove_stack(&state.config, vpn_outbound::SIDECAR_NAME, false)
-                .await;
+        let _ = crate::containers::store::remove_stack(
+            &state.config,
+            vpn_outbound::SIDECAR_NAME,
+            false,
+        )
+        .await;
         let priv_key = secrets
             .secrets
             .get("CUSTOM_WG_KEY")
@@ -351,7 +348,8 @@ pub async fn deploy(
             }
         }
     }
-    let dependent_stacks = find_vpn_dependent_stacks(std::path::Path::new(&state.config.stacks_dir));
+    let dependent_stacks =
+        find_vpn_dependent_stacks(std::path::Path::new(&state.config.stacks_dir));
     for (_, _, webui_ports) in &dependent_stacks {
         for p in webui_ports {
             if !ports.contains(&(*p, *p)) {
@@ -368,9 +366,14 @@ pub async fn deploy(
     })
     .await
     .unwrap_or(false);
-    let extra_nets: Vec<&str> = if has_media_net { vec!["media"] } else { Vec::new() };
+    let extra_nets: Vec<&str> = if has_media_net {
+        vec!["media"]
+    } else {
+        Vec::new()
+    };
 
-    let yaml = vpn_outbound::render_sidecar_only_compose_with_networks(&config, &ports, &extra_nets);
+    let yaml =
+        vpn_outbound::render_sidecar_only_compose_with_networks(&config, &ports, &extra_nets);
     let mut output =
         crate::containers::store::deploy_stack(&state.config, vpn_outbound::SIDECAR_NAME, &yaml)
             .await?;
@@ -532,7 +535,10 @@ async fn recreate_dependent_services(
             String::from_utf8_lossy(&out.stderr)
         );
         if !out.status.success() {
-            return Err(ApiError::internal(format!("reattach {name} failed: {}", text.trim())));
+            return Err(ApiError::internal(format!(
+                "reattach {name} failed: {}",
+                text.trim()
+            )));
         }
         Ok(text.trim().to_string())
     })
@@ -543,7 +549,12 @@ async fn recreate_dependent_services(
 fn parse_compose_ports(yaml: &str) -> Vec<(u16, u16)> {
     let mut out = Vec::new();
     for line in yaml.lines() {
-        let trimmed = line.trim().trim_start_matches('-').trim().trim_matches('"').trim_matches('\'');
+        let trimmed = line
+            .trim()
+            .trim_start_matches('-')
+            .trim()
+            .trim_matches('"')
+            .trim_matches('\'');
         if trimmed.starts_with("127.0.0.1:") {
             continue;
         }
@@ -562,8 +573,9 @@ async fn start_host_wg(conf_text: String) -> Result<String, ApiError> {
         std::fs::create_dir_all(dir)
             .map_err(|e| ApiError::internal(format!("cannot create /etc/wireguard: {e}")))?;
         let conf_path = dir.join(format!("{}.conf", vpn_outbound::HOST_WG_IFACE));
-        crate::networking::store::write_atomic(&conf_path, conf_text.as_bytes())
-            .map_err(|e| ApiError::internal(format!("cannot write {}: {e}", conf_path.display())))?;
+        crate::networking::store::write_atomic(&conf_path, conf_text.as_bytes()).map_err(|e| {
+            ApiError::internal(format!("cannot write {}: {e}", conf_path.display()))
+        })?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -578,7 +590,10 @@ async fn start_host_wg(conf_text: String) -> Result<String, ApiError> {
             .map_err(|e| ApiError::internal(format!("failed to run wg-quick up: {e}")))?;
         if !out.status.success() {
             let err_msg = String::from_utf8_lossy(&out.stderr);
-            return Err(ApiError::internal(format!("wg-quick up wg-out failed: {}", err_msg.trim())));
+            return Err(ApiError::internal(format!(
+                "wg-quick up wg-out failed: {}",
+                err_msg.trim()
+            )));
         }
         Ok("Whole-server WireGuard tunnel (wg-out) started".to_string())
     })
@@ -612,9 +627,7 @@ pub struct SidecarStatusResponse {
 pub async fn sidecar_status(State(state): State<AppState>) -> Json<SidecarStatusResponse> {
     let cfg = vpn_outbound::load(&state.vpn_outbound_path);
     if cfg.effective_scope() == "server" {
-        let probe = tokio::task::spawn_blocking(probe_host_wg_status)
-            .await
-            .ok();
+        let probe = tokio::task::spawn_blocking(probe_host_wg_status).await.ok();
         return Json(probe.unwrap_or(SidecarStatusResponse {
             container_running: false,
             tunnel_status: None,
@@ -630,8 +643,7 @@ pub async fn sidecar_status(State(state): State<AppState>) -> Json<SidecarStatus
         .await
         .map(|list| {
             list.into_iter().any(|c| {
-                c.name.trim_start_matches('/') == vpn_outbound::SIDECAR_NAME
-                    && c.state == "running"
+                c.name.trim_start_matches('/') == vpn_outbound::SIDECAR_NAME && c.state == "running"
             })
         })
         .unwrap_or(false);
@@ -658,12 +670,16 @@ pub async fn sidecar_status(State(state): State<AppState>) -> Json<SidecarStatus
     let tunnel_status = vpn_json
         .as_ref()
         .and_then(|v| v.get("status").and_then(|s| s.as_str()).map(str::to_string));
-    let public_ip = ip_json
-        .as_ref()
-        .and_then(|v| v.get("public_ip").and_then(|s| s.as_str()).map(str::to_string));
-    let country = ip_json
-        .as_ref()
-        .and_then(|v| v.get("country").and_then(|s| s.as_str()).map(str::to_string));
+    let public_ip = ip_json.as_ref().and_then(|v| {
+        v.get("public_ip")
+            .and_then(|s| s.as_str())
+            .map(str::to_string)
+    });
+    let country = ip_json.as_ref().and_then(|v| {
+        v.get("country")
+            .and_then(|s| s.as_str())
+            .map(str::to_string)
+    });
     let city = ip_json
         .as_ref()
         .and_then(|v| v.get("city").and_then(|s| s.as_str()).map(str::to_string));
@@ -697,14 +713,12 @@ fn probe_host_wg_status() -> SidecarStatusResponse {
         .ok()
         .filter(|o| o.status.success())
         .is_some_and(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .any(|line| {
-                    line.split_whitespace()
-                        .nth(1)
-                        .and_then(|v| v.parse::<u64>().ok())
-                        .is_some_and(|rx| rx > 0)
-                })
+            String::from_utf8_lossy(&o.stdout).lines().any(|line| {
+                line.split_whitespace()
+                    .nth(1)
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .is_some_and(|rx| rx > 0)
+            })
         });
     let ip_json = std::process::Command::new("curl")
         .args([
@@ -723,9 +737,11 @@ fn probe_host_wg_status() -> SidecarStatusResponse {
     let public_ip = ip_json
         .as_ref()
         .and_then(|v| v.get("ip").and_then(|s| s.as_str()).map(str::to_string));
-    let country = ip_json
-        .as_ref()
-        .and_then(|v| v.get("country").and_then(|s| s.as_str()).map(str::to_string));
+    let country = ip_json.as_ref().and_then(|v| {
+        v.get("country")
+            .and_then(|s| s.as_str())
+            .map(str::to_string)
+    });
     let city = ip_json
         .as_ref()
         .and_then(|v| v.get("city").and_then(|s| s.as_str()).map(str::to_string));
@@ -753,8 +769,9 @@ pub(crate) async fn restore_outbound_on_boot(state: &AppState) {
     if !config.enabled || config.effective_scope() != "server" {
         return;
     }
-    let secrets =
-        crate::services::secrets::load_secrets(std::path::Path::new(&state.config.app_secrets_path));
+    let secrets = crate::services::secrets::load_secrets(std::path::Path::new(
+        &state.config.app_secrets_path,
+    ));
     let priv_key = secrets
         .secrets
         .get("CUSTOM_WG_KEY")

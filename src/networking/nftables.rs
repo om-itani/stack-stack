@@ -30,6 +30,7 @@ pub fn render(config: &NetworkConfig) -> String {
     render_with_policies(config, &[], &[])
 }
 
+#[cfg(test)]
 pub fn render_with_blocked_clients(config: &NetworkConfig, blocked_clients: &[Ipv4Addr]) -> String {
     render_with_policies(config, blocked_clients, &[])
 }
@@ -104,7 +105,8 @@ pub fn qos_dscp_rules(config: &NetworkConfig) -> Vec<String> {
         return Vec::new();
     }
     let mut rules = vec![
-        "udp dport { 3478-3479, 5060-5061, 7777, 15000-15010, 27000-27100, 3074 } ip dscp set ef".to_string(),
+        "udp dport { 3478-3479, 5060-5061, 7777, 15000-15010, 27000-27100, 3074 } ip dscp set ef"
+            .to_string(),
         "tcp dport { 873, 6881-6999, 51413 } ip dscp set cs1".to_string(),
     ];
     for rule in config.sqm.dscp_rules.iter().filter(|r| r.enabled) {
@@ -199,7 +201,12 @@ fn render_input(
         let _ = writeln!(out, "    ip6 nexthdr icmpv6 accept");
     }
 
-    if let Some(lan) = firewall.lan_interface.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(lan) = firewall
+        .lan_interface
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         // When the chosen LAN interface is enslaved to a bridge (for example
         // `enp1s0.20` inside `br0`), L3 packets arriving on the router enter
         // the input hook with `iifname == "br0"`, not the member port.
@@ -468,20 +475,37 @@ fn render_rule(rule: &FirewallRule, lan_set: Option<&str>) -> String {
 
 fn render_policy(policy: &FirewallPolicy) -> String {
     let mut parts: Vec<String> = Vec::new();
-    if let Some(iif) = policy.source_interface.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(iif) = policy
+        .source_interface
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         parts.push(format!("iifname \"{iif}\""));
     }
     if policy.direction == "forward"
-        && let Some(oif) = policy.dest_interface.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        && let Some(oif) = policy
+            .dest_interface
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
     {
         parts.push(format!("oifname \"{oif}\""));
     }
-    if let Some(src) = policy.source.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    if let Some(src) = policy
+        .source
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         && let Ok(net) = Ipv4Net::parse(src)
     {
         parts.push(format!("ip saddr {}", net.network_cidr()));
     }
-    if let Some(dst) = policy.destination.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    if let Some(dst) = policy
+        .destination
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         && let Ok(net) = Ipv4Net::parse(dst)
     {
         parts.push(format!("ip daddr {}", net.network_cidr()));
@@ -878,7 +902,10 @@ mod tests {
         config.firewall.lan_interface = Some("enp1s0.20".to_string());
         let ruleset = render(&config);
         assert!(ruleset.contains("iifname \"br0\" accept"), "{ruleset}");
-        assert!(!ruleset.contains("iifname \"enp1s0.20\" accept"), "{ruleset}");
+        assert!(
+            !ruleset.contains("iifname \"enp1s0.20\" accept"),
+            "{ruleset}"
+        );
     }
 
     #[test]
@@ -905,13 +932,16 @@ mod tests {
         let mut config = router_config();
         config.sqm.enabled = true;
         config.sqm.dscp_mark = true;
-        config.sqm.dscp_rules.push(crate::networking::model::DscpRule {
-            name: "Satisfactory".to_string(),
-            protocol: "udp".to_string(),
-            port: "7777".to_string(),
-            class: "voice".to_string(),
-            enabled: true,
-        });
+        config
+            .sqm
+            .dscp_rules
+            .push(crate::networking::model::DscpRule {
+                name: "Satisfactory".to_string(),
+                protocol: "udp".to_string(),
+                port: "7777".to_string(),
+                class: "voice".to_string(),
+                enabled: true,
+            });
         let cap = DeviceCap {
             ip: "10.0.0.88".parse().expect("ip"),
             download_kbps: Some(25_000),

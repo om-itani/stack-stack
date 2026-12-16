@@ -342,10 +342,7 @@ fn plan_network(args: &mut Vec<String>, vm: &VmConfig) {
 
     push(
         args,
-        &[
-            "-netdev",
-            &format!("bridge,id=net0,br={}", vm.bridge),
-        ],
+        &["-netdev", &format!("bridge,id=net0,br={}", vm.bridge)],
     );
 
     // `-netdev bridge` attaches a single tap fd from qemu-bridge-helper, so
@@ -683,14 +680,17 @@ mod tests {
     #[test]
     fn default_vnc_uses_unix_socket_and_usb_passthrough_emits_host_devices() {
         let mut config = vm();
-        config.usb_devices.push(crate::virtualization::model::UsbPassthroughDevice {
-            vendor_id: "10C4".to_string(),
-            product_id: "EA60".to_string(),
-            description: "CP210x UART".to_string(),
-        });
+        config
+            .usb_devices
+            .push(crate::virtualization::model::UsbPassthroughDevice {
+                vendor_id: "10C4".to_string(),
+                product_id: "EA60".to_string(),
+                description: "CP210x UART".to_string(),
+            });
         let plan = plan(&temp_cfg("vnc_unix"), &config, true, None);
         assert!(
-            arg_value(&plan, "-vnc").is_some_and(|v| v.starts_with("unix:") && v.ends_with("vnc.sock")),
+            arg_value(&plan, "-vnc")
+                .is_some_and(|v| v.starts_with("unix:") && v.ends_with("vnc.sock")),
             "{:?}",
             plan.args
         );

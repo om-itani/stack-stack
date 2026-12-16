@@ -370,9 +370,11 @@ export function openVmScreen(opts: VncOptions): void {
         .then((r) => (r.ok ? r.blob() : Promise.reject(new Error("screenshot failed"))))
         .then((blob) => {
           const a = document.createElement("a");
-          a.href = URL.createObjectURL(blob);
+          const objectUrl = URL.createObjectURL(blob);
+          a.href = objectUrl;
           a.download = `${opts.vmId}-screen-${Date.now()}.bmp`;
           a.click();
+          window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
         })
         .catch(() => showToast({ title: "Screenshot unavailable", tone: "error" }));
     }
@@ -971,6 +973,7 @@ export function openVmScreen(opts: VncOptions): void {
     socket = ws;
 
     ws.onmessage = (ev) => {
+      if (socket !== ws || disposed) return;
       if (typeof ev.data === "string") {
         // Text error frames come from fail_socket helper
         setStatus("unavailable", "bad");
@@ -984,11 +987,11 @@ export function openVmScreen(opts: VncOptions): void {
     };
 
     ws.onerror = () => {
-      if (!disposed) setStatus("error", "bad");
+      if (!disposed && socket === ws) setStatus("error", "bad");
     };
 
     ws.onclose = () => {
-      if (!disposed) {
+      if (!disposed && socket === ws) {
         releaseAllSticky();
         setStatus("closed", "muted");
       }

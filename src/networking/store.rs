@@ -39,9 +39,11 @@ pub fn load(path: &Path) -> (NetworkConfig, Option<String>) {
 /// Upgrade upstream blocklist URLs that moved/retired (`404`/`410`) to their live mirrors.
 fn migrate_deprecated_blocklists(config: &mut NetworkConfig) {
     const HAGEZI_OLD: &str = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/hosts/";
-    const HAGEZI_NEW: &str = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/";
+    const HAGEZI_NEW: &str =
+        "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/";
     const URLHAUS_OLD: &str = "https://urlhaus.abuse.ch/downloads/hostfile/";
-    const URLHAUS_NEW: &str = "https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-hosts.txt";
+    const URLHAUS_NEW: &str =
+        "https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-hosts.txt";
     for source in &mut config.dns.blocklists {
         if let Some(rest) = source.url.strip_prefix(HAGEZI_OLD) {
             source.url = format!("{HAGEZI_NEW}{rest}");

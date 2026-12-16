@@ -12,7 +12,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::error::ApiError;
-use crate::networking::store::write_atomic;
+use crate::networking::store::write_atomic_mode;
 
 /// The persisted secrets document (0600 permissions).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,7 +34,7 @@ pub fn save_secrets(path: &Path, secrets: &AppSecrets) -> Result<(), ApiError> {
     let body = serde_json::to_vec_pretty(secrets)
         .map_err(|err| ApiError::internal(format!("cannot serialize secrets: {err}")))?;
 
-    write_atomic(path, &body)
+    write_atomic_mode(path, &body, Some(0o600))
         .map_err(|err| ApiError::internal(format!("cannot write secrets: {err}")))?;
 
     #[cfg(unix)]

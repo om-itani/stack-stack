@@ -9,12 +9,12 @@
 //! The middleware [`gate`] is the single choke point: every `/api/*` route
 //! except health and the auth bootstrap endpoints requires a live session.
 
+use axum::Json;
 use axum::extract::{ConnectInfo, Extension, Path, Request, State};
 use axum::http::header::{COOKIE, HOST, ORIGIN, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use serde::{Deserialize, Serialize};
 
 const X_FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host");
@@ -150,12 +150,13 @@ pub async fn gate(State(state): State<AppState>, mut request: Request, next: Nex
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
         .is_some_and(|info| info.0.ip().is_loopback());
 
-    let uri_authority = request
-        .uri()
-        .authority()
-        .map(|a| a.as_str().to_string());
+    let uri_authority = request.uri().authority().map(|a| a.as_str().to_string());
     if (is_upgrade || is_mutating)
-        && !origin_matches_request(request.headers(), uri_authority.as_deref(), trusted_loopback)
+        && !origin_matches_request(
+            request.headers(),
+            uri_authority.as_deref(),
+            trusted_loopback,
+        )
     {
         return (
             StatusCode::FORBIDDEN,
@@ -167,22 +168,23 @@ pub async fn gate(State(state): State<AppState>, mut request: Request, next: Nex
             .into_response();
     }
 
-    let token = cookie_value(request.headers(), COOKIE_NAME).or_else(|| {
-        request
-            .headers()
-            .get("authorization")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|h| h.strip_prefix("Bearer "))
-            .map(str::trim)
-            .map(str::to_string)
-    });
-
-    if let Some(token) = token
-        && let Some((username, role)) = state
+    // A stale cookie must not shadow a valid Bearer credential: try each
+    // candidate in turn and take the first that authenticates.
+    let mut candidates = Vec::with_capacity(2);
+    if let Some(cookie) = cookie_value(request.headers(), COOKIE_NAME) {
+        candidates.push(cookie);
+    }
+    if let Some(bearer) = bearer_token(request.headers()) {
+        candidates.push(bearer);
+    }
+    let validated = candidates.into_iter().find_map(|token| {
+        state
             .auth
             .validate_token_rbac(&token)
             .or_else(|| state.auth.validate_api_key(&token))
-    {
+    });
+
+    if let Some((username, role)) = validated {
         // Enforce RBAC
         if is_mutating && role == crate::auth::Role::Viewer {
             return (
@@ -273,9 +275,7 @@ pub async fn gate(State(state): State<AppState>, mut request: Request, next: Nex
         });
         // Scope the actor task-local to the rest of this request so
         // `AppState::audit` records who did it.
-        return ACTOR
-            .scope(username, next.run(request))
-            .await;
+        return ACTOR.scope(username, next.run(request)).await;
     }
 
     if is_upgrade {
@@ -486,7 +486,10 @@ pub async fn verify_totp_login(
     Ok(logged_in_user(&state.auth, token, u, role))
 }
 
-fn rp_and_origins(headers: &HeaderMap, trusted_loopback: bool) -> Result<(String, Vec<String>), ApiError> {
+fn rp_and_origins(
+    headers: &HeaderMap,
+    trusted_loopback: bool,
+) -> Result<(String, Vec<String>), ApiError> {
     let raw_host = if trusted_loopback {
         headers
             .get(&X_FORWARDED_HOST)
@@ -559,10 +562,9 @@ pub async fn totp_confirm(
 ) -> Result<Json<TotpConfirmResponse>, ApiError> {
     let auth = state.auth.clone();
     let uname = user.username;
-    let recovery_codes =
-        tokio::task::spawn_blocking(move || auth.totp_confirm(&uname, &req.code))
-            .await
-            .map_err(|err| ApiError::internal(format!("totp confirm failed: {err}")))??;
+    let recovery_codes = tokio::task::spawn_blocking(move || auth.totp_confirm(&uname, &req.code))
+        .await
+        .map_err(|err| ApiError::internal(format!("totp confirm failed: {err}")))??;
     Ok(Json(TotpConfirmResponse {
         ok: true,
         recovery_codes,
@@ -589,7 +591,7 @@ pub async fn passkey_register_begin(
     headers: HeaderMap,
     Json(req): Json<PasskeyBeginRequest>,
 ) -> Result<Json<PasskeyRegisterBeginResponse>, ApiError> {
-    let trusted = peer.is_some_and(|p| p.0 .0.ip().is_loopback());
+    let trusted = peer.is_some_and(|p| p.0.0.ip().is_loopback());
     let (rp_id, origins) = rp_and_origins(&headers, trusted)?;
     let auth = state.auth.clone();
     let uname = user.username.clone();
@@ -653,7 +655,7 @@ pub async fn passkey_login_begin(
     headers: HeaderMap,
     Json(req): Json<PasskeyBeginRequest>,
 ) -> Result<Json<PasskeyLoginBeginResponse>, ApiError> {
-    let trusted = peer.is_some_and(|p| p.0 .0.ip().is_loopback());
+    let trusted = peer.is_some_and(|p| p.0.0.ip().is_loopback());
     let (rp_id, origins) = rp_and_origins(&headers, trusted)?;
     let auth = state.auth.clone();
     let rp_clone = rp_id.clone();
@@ -732,12 +734,28 @@ pub async fn revoke_api_key(
 }
 
 pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    // Drop whichever credential was presented: the cookie, or a Bearer session
+    // token (API keys are revoked through the keys endpoint, not here).
     if let Some(token) = cookie_value(&headers, COOKIE_NAME) {
+        state.auth.logout(&token);
+    }
+    if let Some(token) = bearer_token(&headers) {
         state.auth.logout(&token);
     }
     let mut response = Json(state.auth.status(false)).into_response();
     response.headers_mut().insert(SET_COOKIE, clear_cookie());
     response
+}
+
+/// Extract an `Authorization: Bearer <token>` credential, if present.
+fn bearer_token(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|h| h.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
 }
 
 /// Boot check for the SPA. Exempt from the gate, but reports the real session
@@ -758,20 +776,35 @@ pub async fn session(
     }
 }
 
-/// Change the admin password. Drops every session, then re-issues one for the
-/// caller so the current tab stays logged in.
+/// Change the authenticated user's password. Drops every session, then
+/// re-issues one for the caller so the current tab stays logged in.
 pub async fn change_password(
     State(state): State<AppState>,
+    Extension(user): Extension<AuthUser>,
     Json(request): Json<ChangeRequest>,
 ) -> Result<Response, ApiError> {
     let auth = state.auth.clone();
+    let username = user.username.clone();
     let current = request.current;
     let new_password = request.new_password;
-    tokio::task::spawn_blocking(move || auth.change_password(&current, &new_password))
-        .await
-        .map_err(|err| ApiError::internal(format!("auth task failed: {err}")))??;
+    tokio::task::spawn_blocking(move || {
+        auth.change_password_for(&username, &current, &new_password)
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("auth task failed: {err}")))??;
 
-    Ok(logged_in(&state.auth, state.auth.issue_session()))
+    // The role can only come from the current record; re-read via login status
+    // so a demotion applied mid-request is honoured.
+    let role = state
+        .auth
+        .list_users()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|u| u.username.eq_ignore_ascii_case(&user.username))
+        .map(|u| u.role)
+        .unwrap_or(user.role);
+    let token = state.auth.issue_session_for(&user.username, role);
+    Ok(logged_in_user(&state.auth, token, user.username, role))
 }
 
 // ---------------------------------------------------------------------------
@@ -869,7 +902,8 @@ mod tests {
         assert!(is_exempt("/api/auth/session"));
         assert!(!is_exempt("/api/mcp"));
         assert!(!is_exempt("/api/auth/logout"));
-        assert!(!is_exempt("/api/auth/password"));        assert!(!is_exempt("/api/containers"));
+        assert!(!is_exempt("/api/auth/password"));
+        assert!(!is_exempt("/api/containers"));
     }
 
     #[test]
@@ -915,10 +949,16 @@ mod tests {
     fn origin_check_blocks_sibling_subdomains_and_allows_same_host() {
         let mut h = HeaderMap::new();
         h.insert(HOST, HeaderValue::from_static("stack.omaritani.dev"));
-        h.insert(ORIGIN, HeaderValue::from_static("https://stack.omaritani.dev"));
+        h.insert(
+            ORIGIN,
+            HeaderValue::from_static("https://stack.omaritani.dev"),
+        );
         assert!(origin_matches_host(&h, false));
 
-        h.insert(ORIGIN, HeaderValue::from_static("https://seerr.omaritani.dev"));
+        h.insert(
+            ORIGIN,
+            HeaderValue::from_static("https://seerr.omaritani.dev"),
+        );
         assert!(!origin_matches_host(&h, false));
 
         h.insert(ORIGIN, HeaderValue::from_static("null"));
@@ -935,7 +975,10 @@ mod tests {
             X_FORWARDED_HOST,
             HeaderValue::from_static("stack.omaritani.dev"),
         );
-        proxied.insert(ORIGIN, HeaderValue::from_static("https://stack.omaritani.dev"));
+        proxied.insert(
+            ORIGIN,
+            HeaderValue::from_static("https://stack.omaritani.dev"),
+        );
         assert!(origin_matches_host(&proxied, true));
         assert!(!origin_matches_host(&proxied, false));
     }
@@ -958,7 +1001,10 @@ mod tests {
         );
 
         let mut h2_headers = HeaderMap::new();
-        h2_headers.insert(ORIGIN, HeaderValue::from_static("https://stack.omaritani.dev"));
+        h2_headers.insert(
+            ORIGIN,
+            HeaderValue::from_static("https://stack.omaritani.dev"),
+        );
         assert!(origin_matches_request(
             &h2_headers,
             Some("stack.omaritani.dev"),
@@ -976,7 +1022,9 @@ mod tests {
         // Outside any request, there is no actor.
         assert!(current_actor().is_none());
         // Inside a scoped future, the gate's username is visible.
-        let seen = ACTOR.scope("omar".to_string(), async { current_actor() }).await;
+        let seen = ACTOR
+            .scope("omar".to_string(), async { current_actor() })
+            .await;
         assert_eq!(seen.as_deref(), Some("omar"));
         // And it does not leak back out.
         assert!(current_actor().is_none());

@@ -6,10 +6,12 @@
 //! dedicated table `inet stackstack_guard` (priority `-5`), so firewall applies
 //! to `inet stackstack` never flush active SSH bans.
 
+#![cfg_attr(not(unix), allow(dead_code))]
+
 use std::collections::{HashMap, VecDeque};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 #[cfg(unix)]
 use std::io::{BufRead, BufReader, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 #[cfg(unix)]
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};

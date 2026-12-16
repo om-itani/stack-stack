@@ -38,7 +38,13 @@ impl HostShell {
             .next()
             .unwrap_or(&shell_path)
             .to_string();
-        Self::spawn_exec(&shell_path, &[shell_name, "-l".to_string()], rows, cols, true)
+        Self::spawn_exec(
+            &shell_path,
+            &[shell_name, "-l".to_string()],
+            rows,
+            cols,
+            true,
+        )
     }
 
     /// Fork an interactive command (`program` + `args`) attached to a real PTY.
@@ -50,13 +56,7 @@ impl HostShell {
     ) -> std::io::Result<Self> {
         let resolved = resolve_program(program);
         let mut argv_full = Vec::with_capacity(args.len() + 1);
-        argv_full.push(
-            resolved
-                .rsplit('/')
-                .next()
-                .unwrap_or(program)
-                .to_string(),
-        );
+        argv_full.push(resolved.rsplit('/').next().unwrap_or(program).to_string());
         argv_full.extend(args.iter().cloned());
         Self::spawn_exec(&resolved, &argv_full, rows, cols, false)
     }
@@ -93,8 +93,7 @@ impl HostShell {
             .iter()
             .filter_map(|s| std::ffi::CString::new(s.as_str()).ok())
             .collect();
-        let mut argv: Vec<*const libc::c_char> =
-            argv_cstrings.iter().map(|s| s.as_ptr()).collect();
+        let mut argv: Vec<*const libc::c_char> = argv_cstrings.iter().map(|s| s.as_ptr()).collect();
         argv.push(std::ptr::null());
 
         unsafe {
@@ -284,7 +283,14 @@ fn resolve_program(program: &str) -> String {
     if program.contains('/') {
         return program.to_string();
     }
-    for dir in ["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"] {
+    for dir in [
+        "/usr/local/sbin",
+        "/usr/local/bin",
+        "/usr/sbin",
+        "/usr/bin",
+        "/sbin",
+        "/bin",
+    ] {
         let candidate = format!("{dir}/{program}");
         if std::path::Path::new(&candidate).is_file() {
             return candidate;

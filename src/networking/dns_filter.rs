@@ -342,6 +342,7 @@ fn question(msg: &[u8]) -> Option<(String, u16, usize)> {
 }
 
 /// The lowercased question name of a wire-format query.
+#[cfg(test)]
 pub fn extract_qname(msg: &[u8]) -> Option<String> {
     question(msg).map(|(name, _, _)| name)
 }
@@ -436,6 +437,7 @@ impl DomainSet {
         Self { arena, offsets }
     }
 
+    #[cfg(test)]
     pub fn from_owned(domains: Vec<String>) -> Self {
         Self::build(domains.iter().map(String::as_str))
     }
@@ -713,12 +715,7 @@ pub const APP_PRESETS: &[AppPresetInfo] = &[
     AppPresetInfo {
         id: "netflix",
         label: "Netflix",
-        domains: &[
-            "netflix.com",
-            "nflxvideo.net",
-            "nflximg.net",
-            "nflxext.com",
-        ],
+        domains: &["netflix.com", "nflxvideo.net", "nflximg.net", "nflxext.com"],
     },
 ];
 
@@ -827,11 +824,7 @@ impl Rules {
         Self {
             blocked,
             allowed: DomainSet::build(dns.allowlist.iter().map(String::as_str)),
-            rewrites: dns
-                .rewrites
-                .iter()
-                .filter_map(digest_rewrite)
-                .collect(),
+            rewrites: dns.rewrites.iter().filter_map(digest_rewrite).collect(),
         }
     }
 
@@ -924,7 +917,6 @@ impl Rules {
     pub fn blocked_bytes(&self) -> usize {
         self.blocked.memory_bytes()
     }
-
 }
 
 fn digest_rewrite(rewrite: &DnsRewrite) -> Option<RewriteRule> {
@@ -994,6 +986,7 @@ impl DnsFilter {
         }
     }
 
+    #[cfg(test)]
     pub fn with_upstream(upstream: SocketAddr) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -1018,7 +1011,11 @@ impl DnsFilter {
     }
 
     fn upstream_addr(&self) -> SocketAddr {
-        *self.inner.upstream.read().expect("dns filter upstream lock")
+        *self
+            .inner
+            .upstream
+            .read()
+            .expect("dns filter upstream lock")
     }
 
     /// Swap in a fresh snapshot. Returning the old `Arc` lets the caller hold
@@ -1032,7 +1029,11 @@ impl DnsFilter {
     /// from `dns`, then install it. Never fails: a missing file is `Rules::empty`.
     pub fn reload(&self, config_path: &Path, dns: &DnsConfig) {
         if !self.inner.pin_upstream && dns.internal_port != 0 && dns.internal_port != DNS_PORT {
-            *self.inner.upstream.write().expect("dns filter upstream lock") =
+            *self
+                .inner
+                .upstream
+                .write()
+                .expect("dns filter upstream lock") =
                 SocketAddr::from((Ipv4Addr::LOCALHOST, dns.internal_port));
         }
         let blocked = blocklists::load_filter_set(config_path).unwrap_or_default();
@@ -1042,9 +1043,7 @@ impl DnsFilter {
     /// Live lookup for the UI/MCP. `None` means the filter is not serving, so
     /// the caller should fall back to the compiled file on disk.
     pub fn is_blocked(&self, qname: &str) -> Option<bool> {
-        if self.bound_addrs().is_none() {
-            return None;
-        }
+        self.bound_addrs()?;
         let rules = Arc::clone(&self.inner.rules.read().expect("dns filter rules lock"));
         Some(matches!(rules.decide(qname), Decision::NxDomain))
     }
@@ -1052,9 +1051,7 @@ impl DnsFilter {
     /// Live exact membership check against the in-memory rule set, avoiding
     /// re-reading `dns-filter.bin` off disk on every UI lookup.
     pub fn contains_exact(&self, qname: &str) -> Option<bool> {
-        if self.bound_addrs().is_none() {
-            return None;
-        }
+        self.bound_addrs()?;
         let rules = Arc::clone(&self.inner.rules.read().expect("dns filter rules lock"));
         Some(rules.blocked.contains(qname))
     }
@@ -1085,11 +1082,7 @@ impl DnsFilter {
     /// A one-line snapshot summary for the apply report.
     pub fn summary(&self) -> String {
         let rules = Arc::clone(&self.inner.rules.read().expect("dns filter rules lock"));
-        format!(
-            "{} ({} KiB)",
-            rules.summary(),
-            rules.blocked_bytes() / 1024
-        )
+        format!("{} ({} KiB)", rules.summary(), rules.blocked_bytes() / 1024)
     }
 
     fn bound_addrs(&self) -> Option<Vec<SocketAddr>> {
@@ -1103,19 +1096,17 @@ impl DnsFilter {
 
     /// Bind `:port` on every address unless the listener set already matches.
     /// Bound addresses are returned so tests can use port 0.
-    pub async fn ensure_listening(
-        &self,
-        addrs: &[SocketAddr],
-    ) -> Result<Vec<SocketAddr>, String> {
+    pub async fn ensure_listening(&self, addrs: &[SocketAddr]) -> Result<Vec<SocketAddr>, String> {
         let existing = self.bound_addrs();
         // A port-0 request resolves to a concrete port on first bind; a later
         // call with the resolved addresses is the same set, so compare by
         // address *and* port, not by spelling.
         if let Some(bound) = &existing
             && bound.len() == addrs.len()
-            && bound.iter().zip(addrs).all(|(have, want)| {
-                have.port() == want.port() && have.ip() == want.ip()
-            })
+            && bound
+                .iter()
+                .zip(addrs)
+                .all(|(have, want)| have.port() == want.port() && have.ip() == want.ip())
         {
             return Ok(existing.unwrap_or_default());
         }
@@ -1221,7 +1212,10 @@ impl DnsFilter {
         } else {
             now_unix_secs().saturating_add(seconds)
         };
-        self.inner.telemetry.pause_until.store(until, Ordering::Relaxed);
+        self.inner
+            .telemetry
+            .pause_until
+            .store(until, Ordering::Relaxed);
         until
     }
 
@@ -1233,7 +1227,12 @@ impl DnsFilter {
     /// Return recent DNS queries (newest first) and cumulative counters.
     pub fn query_snapshot(&self, limit: usize) -> DnsQuerySnapshot {
         let until = self.paused_until();
-        let guard = self.inner.telemetry.log.lock().expect("dns filter query log lock");
+        let guard = self
+            .inner
+            .telemetry
+            .log
+            .lock()
+            .expect("dns filter query log lock");
         let entries = guard
             .iter()
             .rev()
@@ -1535,7 +1534,7 @@ pub fn read_packed(path: &Path) -> std::io::Result<DomainSet> {
     let mut reader = std::io::BufReader::with_capacity(64 * 1024, std::fs::File::open(path)?);
     let mut header = [0u8; 9];
     std::io::Read::read_exact(&mut reader, &mut header)?;
-    if &header[..4] != &FILE_MAGIC[..] || header[4] != FILE_VERSION {
+    if header[..4] != FILE_MAGIC[..] || header[4] != FILE_VERSION {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "not a stack-stack DNS filter file",
@@ -1673,9 +1672,7 @@ mod tests {
         answer
     }
 
-    async fn mock_upstream_udp(
-        queried: Arc<AtomicUsize>,
-    ) -> (SocketAddr, JoinHandle<()>) {
+    async fn mock_upstream_udp(queried: Arc<AtomicUsize>) -> (SocketAddr, JoinHandle<()>) {
         let socket = UdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
             .await
             .expect("bind mock udp");
@@ -1856,7 +1853,11 @@ mod tests {
             per_domain < 40,
             "packed set should be a few dozen bytes per domain, got {per_domain}"
         );
-        assert!(set.memory_bytes() < 3_600_000, "{} bytes", set.memory_bytes());
+        assert!(
+            set.memory_bytes() < 3_600_000,
+            "{} bytes",
+            set.memory_bytes()
+        );
     }
 
     #[test]
@@ -1864,7 +1865,10 @@ mod tests {
         let rules = rules(
             &["ads.example.com"],
             &["allowed.example.com"],
-            &[("router.example.com", "192.168.1.1"), ("*.home.arpa", "192.168.1.1")],
+            &[
+                ("router.example.com", "192.168.1.1"),
+                ("*.home.arpa", "192.168.1.1"),
+            ],
         );
         assert_eq!(rules.decide("ads.example.com"), Decision::NxDomain);
         assert_eq!(rules.decide("sub.ads.example.com"), Decision::NxDomain);
@@ -1930,10 +1934,8 @@ mod tests {
     async fn end_to_end_packed_file_sinkholes_from_disk() {
         let queried = Arc::new(AtomicUsize::new(0));
         let (upstream, mock) = mock_upstream_udp(Arc::clone(&queried)).await;
-        let dir = std::env::temp_dir().join(format!(
-            "stack-stack-dns-filter-{}-e2e",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("stack-stack-dns-filter-{}-e2e", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("mkdir");
         let config_path = dir.join("network.json");
@@ -1970,7 +1972,11 @@ mod tests {
                 .expect("reply");
             let flags = u16::from_be_bytes([buffer[2], buffer[3]]);
             assert_eq!(flags & 0x000F, rcode, "{name}");
-            assert_eq!(u16::from_be_bytes([buffer[6], buffer[7]]), answers, "{name}");
+            assert_eq!(
+                u16::from_be_bytes([buffer[6], buffer[7]]),
+                answers,
+                "{name}"
+            );
             assert_eq!(&buffer[..2], &id.to_be_bytes(), "{name}");
             let _ = length;
         }
@@ -1986,7 +1992,10 @@ mod tests {
         filter.install(rules(
             &["example.com"],
             &["allowed.example.com"],
-            &[("*.home.arpa", "192.168.1.1"), ("router.example.com", "192.168.1.1")],
+            &[
+                ("*.home.arpa", "192.168.1.1"),
+                ("router.example.com", "192.168.1.1"),
+            ],
         ));
         let bound = filter
             .ensure_listening(&[SocketAddr::from((Ipv4Addr::LOCALHOST, 0))])
@@ -2005,7 +2014,11 @@ mod tests {
                 .await
                 .expect("blocked reply timed out")
                 .expect("blocked reply");
-            assert_eq!(u16::from_be_bytes([buffer[2], buffer[3]]) & 0x000F, 3, "{name}");
+            assert_eq!(
+                u16::from_be_bytes([buffer[2], buffer[3]]) & 0x000F,
+                3,
+                "{name}"
+            );
         }
         assert_eq!(queried.load(Ordering::Relaxed), 0);
 
@@ -2152,7 +2165,10 @@ mod tests {
         let first = filter.ensure_listening(&addrs).await.expect("first listen");
         filter.install(rules(&["ads.example.com"], &[], &[]));
         // Same *concrete* addresses (port 0 resolved): no rebind, still listening.
-        let second = filter.ensure_listening(&first).await.expect("second listen");
+        let second = filter
+            .ensure_listening(&first)
+            .await
+            .expect("second listen");
         assert_eq!(first, second);
         assert!(filter.is_listening());
         assert_eq!(filter.is_blocked("ads.example.com"), Some(true));

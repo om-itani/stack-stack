@@ -480,7 +480,9 @@ pub fn save_file(guard: &Guard, raw: &str, content: &str) -> Result<u64, ApiErro
 }
 
 pub fn rename(guard: &Guard, from: &str, to: &str) -> Result<String, ApiError> {
-    let source = guard.read(from)?;
+    // Resolve the source's parent without following a final symlink so renaming
+    // a link moves the link, not its target.
+    let source = guard.write(from)?;
     let target = guard.create(to)?;
     std::fs::rename(&source, &target)
         .map_err(|err| ApiError::internal(format!("cannot rename: {err}")))?;
@@ -488,13 +490,25 @@ pub fn rename(guard: &Guard, from: &str, to: &str) -> Result<String, ApiError> {
 }
 
 pub fn delete(guard: &Guard, raw: &str, recursive: bool) -> Result<(), ApiError> {
-    let target = guard.read(raw)?;
+    // Resolve the parent canonically but keep the final component unresolved, so
+    // deleting a symlink removes the link itself rather than the file it points
+    // at (which `guard.read`'s canonicalisation would follow).
+    let target = guard.write(raw)?;
+    if std::fs::symlink_metadata(&target).is_err() {
+        // Preserve the not-found error from the canonicalising path.
+        guard.read(raw)?;
+    }
     // Refuse to delete the root itself: that is never what the operator meant.
     if guard.is_root(&target) {
         return Err(ApiError::bad_request("refusing to delete a file root"));
     }
     let meta = std::fs::symlink_metadata(&target)
         .map_err(|err| ApiError::internal(format!("{}: {err}", target.display())))?;
+    if meta.file_type().is_symlink() {
+        std::fs::remove_file(&target)
+            .map_err(|err| ApiError::internal(format!("cannot remove: {err}")))?;
+        return Ok(());
+    }
     if meta.is_dir() {
         if !recursive {
             let empty = std::fs::read_dir(&target)

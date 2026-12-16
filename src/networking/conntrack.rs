@@ -124,7 +124,11 @@ pub fn parse_proc_conntrack(text: &str) -> Vec<ConntrackFlow> {
         });
     }
 
-    out.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| b.packets.cmp(&a.packets)));
+    out.sort_by(|a, b| {
+        b.bytes
+            .cmp(&a.bytes)
+            .then_with(|| b.packets.cmp(&a.packets))
+    });
     out
 }
 
@@ -179,7 +183,11 @@ pub fn parse_firewall_drops(text: &str) -> Vec<FirewallDropEvent> {
         // Extract HH:MM:SS if journalctl short format starts with "Dec 15 00:29:05 ..."
         let time = tokens
             .iter()
-            .find(|t| t.len() == 8 && t.as_bytes().get(2) == Some(&b':') && t.as_bytes().get(5) == Some(&b':'))
+            .find(|t| {
+                t.len() == 8
+                    && t.as_bytes().get(2) == Some(&b':')
+                    && t.as_bytes().get(5) == Some(&b':')
+            })
             .copied()
             .unwrap_or("")
             .to_string();

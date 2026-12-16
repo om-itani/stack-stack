@@ -98,6 +98,7 @@ export function createContainersPage(): PageHandle {
   root.append(head.root, stacksHost, grid);
 
   let busy = false;
+  let loading = false;
   let stacks: StackInfo[] = [];
   let updates: UpdateEntry[] = [];
   /** Last rendered container list, so a stack-row action can re-render in place. */
@@ -121,9 +122,10 @@ export function createContainersPage(): PageHandle {
   }
 
   async function load(): Promise<void> {
-    if (busy) {
+    if (busy || loading) {
       return;
     }
+    loading = true;
     setStatus("loading…", "muted");
     try {
       const [containers, stackList, updateState] = await Promise.all([
@@ -141,6 +143,8 @@ export function createContainersPage(): PageHandle {
       setStatus("", "muted");
     } catch (err) {
       setStatus(errorText(err), "error");
+    } finally {
+      loading = false;
     }
   }
 

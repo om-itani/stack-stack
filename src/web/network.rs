@@ -4,8 +4,8 @@
 //! certificates in one call so the page renders in a single round trip.
 //! Everything that forks a process happens on the blocking pool.
 
-use axum::Json;
 use crate::web::auth::AuthUser;
+use axum::Json;
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -18,12 +18,12 @@ use crate::networking::certs::{self, CertInfo, CertUpload};
 use crate::networking::clients::{self, ConnectedClient};
 use crate::networking::conntrack::{self, FirewallConnectionsReport};
 use crate::networking::dns_filter::{self, AppPresetInfo, DnsQueryEntry};
-use crate::networking::interfaces::{self, InterfaceInfo};
+use crate::networking::interfaces::InterfaceInfo;
 use crate::networking::ipmath::MacAddr;
 use crate::networking::model::{
     BlocklistSource, ClientAdblockMode, CurfewWindow, DevicePolicy, NetworkConfig, Problem,
 };
-use crate::networking::status::{self, NetworkStatus};
+use crate::networking::status::NetworkStatus;
 use crate::networking::{self, NetworkContext, PreviewBundle, store};
 use crate::state::AppState;
 
@@ -496,7 +496,11 @@ pub async fn blocklists_update(
     } else {
         format!("{total} domains compiled, {failed} list(s) failed")
     };
-    let blocklist = blocklist_state(&config, &state.network.config_path, &state.network.dns_filter);
+    let blocklist = blocklist_state(
+        &config,
+        &state.network.config_path,
+        &state.network.dns_filter,
+    );
 
     // In legacy mode the list lives in Unbound's own config, so it still needs
     // a re-render and restart. In filter mode the swap inside the helper was
@@ -545,9 +549,9 @@ pub async fn blocklists_lookup(
         };
         let blocked = !normalized.is_empty()
             && !allowed
-            && filter.is_blocked(&normalized).unwrap_or_else(|| {
-                blocklists::is_blocked(&path, &config.dns.allowlist, &domain)
-            });
+            && filter
+                .is_blocked(&normalized)
+                .unwrap_or_else(|| blocklists::is_blocked(&path, &config.dns.allowlist, &domain));
         LookupResult {
             domain: normalized,
             blocked,
@@ -564,7 +568,9 @@ pub async fn blocklists_lookup(
 /// stats and pack the result, without touching Unbound. The caller hot-swaps the
 /// filter separately, so this is the same work `blocklists_update` does minus
 /// the HTTP response.
-pub async fn refresh_blocklists_now(state: &AppState) -> Result<(usize, usize, NetworkConfig), ApiError> {
+pub async fn refresh_blocklists_now(
+    state: &AppState,
+) -> Result<(usize, usize, NetworkConfig), ApiError> {
     let ctx = state.network.clone();
     let path = ctx.config_path.clone();
     let filter = ctx.dns_filter.clone();
@@ -589,6 +595,83 @@ pub async fn refresh_blocklists_now(state: &AppState) -> Result<(usize, usize, N
 /// Daily refresh of the blocklists. Mirrors the SMART scheduler: one ticker for
 /// the life of the process, waking often enough to hit the configured hour
 /// without a cron dependency.
+/// Periodically check that the declared VLANs, bridge members and addresses
+/// still exist in the kernel, and heal drift (detached bridge members, a bridge
+/// left down, a lost address). This survives unattended package upgrades that
+/// restart hostapd/dnsmasq and transient driver resets without the operator
+/// having to re-apply the network document.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub fn spawn_interface_watchdog(state: AppState) {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Boot restore already runs at startup; skip the immediate first tick.
+        ticker.tick().await;
+        let mut last_alert: Option<std::time::Instant> = None;
+        loop {
+            ticker.tick().await;
+            let ctx = state.network.clone();
+            let path = ctx.config_path.clone();
+            let result = tokio::task::spawn_blocking(
+                move || -> Option<(Vec<String>, Result<String, String>)> {
+                    let (config, err) = store::load(&path);
+                    // Only heal a valid, non-default document: an operator
+                    // mid-edit must not see an unvalidated config enforced.
+                    if err.is_some()
+                        || config == NetworkConfig::default()
+                        || !config.validate().is_empty()
+                    {
+                        return None;
+                    }
+                    let drift = networking::apply::interface_drift(&config, ctx.runner.as_ref());
+                    if drift.is_empty() {
+                        return None;
+                    }
+                    let healed = networking::apply::heal_interfaces(&config, ctx.runner.as_ref());
+                    Some((drift, healed))
+                },
+            )
+            .await;
+
+            let Ok(Some((drift, healed))) = result else {
+                continue;
+            };
+            match healed {
+                Ok(detail) => {
+                    tracing::warn!(
+                        drift = ?drift,
+                        detail = %detail,
+                        "network interface drift detected and self-healed"
+                    );
+                    let now = std::time::Instant::now();
+                    let recent =
+                        last_alert.is_some_and(|at| now.duration_since(at).as_secs() < 600);
+                    if !recent {
+                        last_alert = Some(now);
+                        state
+                            .notify
+                            .emit(crate::notify::NotificationRequest::warning(
+                                "interface_drift",
+                                "Network interfaces self-healed",
+                                format!(
+                                    "Detected drift ({}) and repaired it automatically: {detail}",
+                                    drift.join("; ")
+                                ),
+                            ));
+                    }
+                }
+                Err(err) => {
+                    tracing::error!(
+                        drift = ?drift,
+                        %err,
+                        "network interface drift could not be healed"
+                    );
+                }
+            }
+        }
+    });
+}
+
 pub fn spawn_blocklist_scheduler(state: AppState) {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30 * 60));
@@ -692,7 +775,9 @@ pub struct DnsPauseResponse {
     pub paused_until: u64,
 }
 
-pub async fn clients(State(state): State<AppState>) -> Result<Json<Vec<ConnectedClient>>, ApiError> {
+pub async fn clients(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<ConnectedClient>>, ApiError> {
     let ctx = state.network.clone();
     let list = tokio::task::spawn_blocking(move || {
         let (cfg, _) = store::load(&ctx.config_path);
@@ -809,13 +894,14 @@ pub async fn update_client_policy(
         #[cfg_attr(not(unix), allow(unused_variables))]
         let device_caps = clients::device_bandwidth_caps(&config, &discovered);
         #[cfg(unix)]
-        let (nft_synced, nft_detail) = match clients::sync_blocked_clients(&blocked_ips, ctx.runner.as_ref()) {
-            Ok(()) => match clients::sync_device_caps(&device_caps, ctx.runner.as_ref()) {
-                Ok(()) => (true, None),
+        let (nft_synced, nft_detail) =
+            match clients::sync_blocked_clients(&blocked_ips, ctx.runner.as_ref()) {
+                Ok(()) => match clients::sync_device_caps(&device_caps, ctx.runner.as_ref()) {
+                    Ok(()) => (true, None),
+                    Err(err) => (false, Some(err)),
+                },
                 Err(err) => (false, Some(err)),
-            },
-            Err(err) => (false, Some(err)),
-        };
+            };
         #[cfg(not(unix))]
         let (nft_synced, nft_detail): (bool, Option<String>) = (true, None);
 
@@ -883,7 +969,13 @@ pub async fn sqm_apply(
         store::save(&ctx.config_path, &config)?;
         let detail = crate::networking::apply::apply_sqm_live(&config, ctx.runner.as_ref())?;
         ctx.invalidate_caches();
-        crate::audit::record(&audit_path, &user, "network.sqm_apply", &config.sqm.interface, &detail);
+        crate::audit::record(
+            &audit_path,
+            &user,
+            "network.sqm_apply",
+            &config.sqm.interface,
+            &detail,
+        );
         let stats = crate::networking::sqm::probe_stats(&config, ctx.runner.as_ref());
         Ok(Json(SqmApplyResponse {
             ok: true,
@@ -920,7 +1012,9 @@ pub fn spawn_curfew_scheduler(state: AppState) {
                 let blocked_ips = clients::blocked_client_ips(&config, &discovered);
                 if prev.as_ref() != Some(&blocked_ips) {
                     #[cfg(unix)]
-                    if let Err(err) = clients::sync_blocked_clients(&blocked_ips, ctx.runner.as_ref()) {
+                    if let Err(err) =
+                        clients::sync_blocked_clients(&blocked_ips, ctx.runner.as_ref())
+                    {
                         tracing::warn!(%err, "failed to sync @blocked_clients curfew set");
                     }
                 }
@@ -1003,10 +1097,7 @@ pub async fn dns_pause(
     Json(body): Json<DnsPauseRequest>,
 ) -> Json<DnsPauseResponse> {
     let mins = body.minutes.min(24 * 60);
-    let paused_until = state
-        .network
-        .dns_filter
-        .pause_for(mins.saturating_mul(60));
+    let paused_until = state.network.dns_filter.pause_for(mins.saturating_mul(60));
     crate::audit::record(
         &state.config.audit_path,
         &caller.username,
@@ -1059,7 +1150,10 @@ fn annotate_cert_usage(certificates: &mut [CertInfo], proxy_path: &std::path::Pa
     }
 }
 
-async fn collect(ctx: NetworkContext, proxy_path: std::path::PathBuf) -> Result<NetworkState, ApiError> {
+async fn collect(
+    ctx: NetworkContext,
+    proxy_path: std::path::PathBuf,
+) -> Result<NetworkState, ApiError> {
     // Take the pending firewall window before moving the context into the task.
     let pending = ctx.apply.pending().await;
 

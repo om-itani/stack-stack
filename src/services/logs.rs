@@ -534,7 +534,10 @@ impl LogsContext {
     pub fn available(&self) -> bool {
         let now = std::time::Instant::now();
         {
-            let guard = self.available_cache.lock().unwrap_or_else(|e| e.into_inner());
+            let guard = self
+                .available_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if let Some((at, value)) = *guard
                 && now.duration_since(at) < Duration::from_secs(60)
             {
@@ -542,7 +545,10 @@ impl LogsContext {
             }
         }
         let value = self.runner.available("journalctl", &["--version"]);
-        *self.available_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((now, value));
+        *self
+            .available_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some((now, value));
         value
     }
 

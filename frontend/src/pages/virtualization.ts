@@ -132,6 +132,7 @@ export function createVirtualizationPage(): PageHandle {
   };
   applyUrlSegments(getSegments());
   let busy = false;
+  let loading = false;
 
   const head = pageHead("Virtualization", "");
   const statusLine = head.sub;
@@ -786,15 +787,18 @@ export function createVirtualizationPage(): PageHandle {
   let lastRenderSig = "";
 
   async function load(): Promise<void> {
-    if (busy) {
+    if (busy || loading) {
       return;
     }
+    loading = true;
     try {
       state = await virtApi.state();
       renderChrome();
       renderTabs(false);
     } catch (err) {
       setStatus(errorText(err), "error");
+    } finally {
+      loading = false;
     }
   }
 

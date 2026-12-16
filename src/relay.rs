@@ -27,6 +27,8 @@ const KIND_UDP: u8 = 1;
 const KIND_TCP: u8 = 2;
 const KIND_CLOSE: u8 = 3;
 
+type TcpConnMap = HashMap<(u8, u8), (u64, mpsc::Sender<Vec<u8>>)>;
+
 pub async fn run_cli(target: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     match target {
         Some("satisfactory") => run_satisfactory().await,
@@ -244,7 +246,8 @@ async fn handle_satisfactory_conn(
     limiter: Arc<IpLimiter>,
 ) {
     let _ = stream.set_nodelay(true);
-    let Ok(req_bytes) = tokio::time::timeout(Duration::from_secs(15), read_http_request(&mut stream)).await
+    let Ok(req_bytes) =
+        tokio::time::timeout(Duration::from_secs(15), read_http_request(&mut stream)).await
     else {
         return;
     };
@@ -256,10 +259,20 @@ async fn handle_satisfactory_conn(
         return;
     };
 
-    let client_ip = req
-        .x_forwarded_for
-        .clone()
-        .unwrap_or_else(|| peer.ip().to_string());
+    // Only trust `X-Forwarded-For` when the connection comes from a local
+    // reverse proxy (cloudflared/tunnel on loopback) or when the operator has
+    // explicitly opted in. Any other direct client could otherwise forge the
+    // header to evade the per-IP cap and failure ban.
+    let trusted_proxy = peer.ip().is_loopback()
+        || std::env::var("SAT_TRUST_XFF").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    let client_ip = if trusted_proxy {
+        req.x_forwarded_for
+            .clone()
+            .filter(|ip| ip.parse::<std::net::IpAddr>().is_ok())
+            .unwrap_or_else(|| peer.ip().to_string())
+    } else {
+        peer.ip().to_string()
+    };
 
     if limiter.blocked(&client_ip, Instant::now()) {
         tracing::warn!(ip = %client_ip, "too many failed handshakes, dropping");
@@ -323,18 +336,16 @@ async fn handle_satisfactory_conn(
 
     // Dedicated upstream UDP socket per (stream, conn_id) so Satisfactory's
     // Game NetDriver and Server Manager Lightweight Query never overwrite one another.
-    let udp_conns: Arc<Mutex<HashMap<u8, Arc<UdpSocket>>>> =
-        Arc::new(Mutex::new(HashMap::new()));
-    let udp_tasks: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>> =
-        Arc::new(Mutex::new(Vec::new()));
+    let udp_conns: Arc<Mutex<HashMap<u8, Arc<UdpSocket>>>> = Arc::new(Mutex::new(HashMap::new()));
+    let udp_tasks: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
 
-    let tcp_conns: Arc<Mutex<HashMap<(u8, u8), (u64, mpsc::Sender<Vec<u8>>)>>> =
-        Arc::new(Mutex::new(HashMap::new()));
+    let tcp_conns: Arc<Mutex<TcpConnMap>> = Arc::new(Mutex::new(HashMap::new()));
     let conn_seq = AtomicU64::new(1);
     let mut read_buf = Vec::with_capacity(4096);
 
     loop {
-        let frame_res = tokio::time::timeout(cfg.idle_timeout, read_ws_frame(&mut reader, &mut read_buf)).await;
+        let frame_res =
+            tokio::time::timeout(cfg.idle_timeout, read_ws_frame(&mut reader, &mut read_buf)).await;
         let Ok(Ok(Some((opcode, payload)))) = frame_res else {
             break;
         };
@@ -358,18 +369,14 @@ async fn handle_satisfactory_conn(
                 };
 
                 if kind == KIND_UDP && allow_udp {
-                    if let Some(udp_sock) = get_or_spawn_udp(&udp_conns, &udp_tasks, stream_id, conn_id, &ws_tx).await {
+                    if let Some(udp_sock) =
+                        get_or_spawn_udp(&udp_conns, &udp_tasks, stream_id, conn_id, &ws_tx).await
+                    {
                         let _ = udp_sock.send_to(body, dest).await;
                     }
                 } else if kind == KIND_TCP && allow_tcp {
-                    let tx = get_or_spawn_tcp(
-                        &tcp_conns,
-                        &conn_seq,
-                        stream_id,
-                        conn_id,
-                        dest,
-                        &ws_tx,
-                    );
+                    let tx =
+                        get_or_spawn_tcp(&tcp_conns, &conn_seq, stream_id, conn_id, dest, &ws_tx);
                     if let Some(tx) = tx
                         && tx.send(body.to_vec()).await.is_err()
                     {
@@ -389,15 +396,13 @@ async fn handle_satisfactory_conn(
         }
     }
 
-    tcp_conns
+    tcp_conns.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    udp_conns.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    for handle in udp_tasks
         .lock()
         .unwrap_or_else(|p| p.into_inner())
-        .clear();
-    udp_conns
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .clear();
-    for handle in udp_tasks.lock().unwrap_or_else(|p| p.into_inner()).drain(..) {
+        .drain(..)
+    {
         handle.abort();
     }
     drop(ws_tx);
@@ -457,14 +462,17 @@ async fn get_or_spawn_udp(
                 }
             }
         });
-        udp_tasks.lock().unwrap_or_else(|p| p.into_inner()).push(handle);
+        udp_tasks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(handle);
     }
 
     Some(sock)
 }
 
 fn get_or_spawn_tcp(
-    tcp_conns: &Arc<Mutex<HashMap<(u8, u8), (u64, mpsc::Sender<Vec<u8>>)>>>,
+    tcp_conns: &Arc<Mutex<TcpConnMap>>,
     conn_seq: &AtomicU64,
     stream_id: u8,
     conn_id: u8,
@@ -483,11 +491,15 @@ fn get_or_spawn_tcp(
     let tcp_conns = tcp_conns.clone();
     let ws_tx = ws_tx.clone();
     tokio::spawn(async move {
-        let Ok(Ok(sock)) = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(dest)).await
+        let Ok(Ok(sock)) =
+            tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(dest)).await
         else {
             remove_owned_tcp(&tcp_conns, stream_id, conn_id, tag);
             let _ = ws_tx
-                .send(build_ws_frame(0x02, &pack_relay_packet(KIND_CLOSE, stream_id, conn_id, &[])))
+                .send(build_ws_frame(
+                    0x02,
+                    &pack_relay_packet(KIND_CLOSE, stream_id, conn_id, &[]),
+                ))
                 .await;
             return;
         };
@@ -528,7 +540,10 @@ fn get_or_spawn_tcp(
         let was_owned = remove_owned_tcp(&tcp_conns, stream_id, conn_id, tag);
         if was_owned {
             let _ = ws_tx
-                .send(build_ws_frame(0x02, &pack_relay_packet(KIND_CLOSE, stream_id, conn_id, &[])))
+                .send(build_ws_frame(
+                    0x02,
+                    &pack_relay_packet(KIND_CLOSE, stream_id, conn_id, &[]),
+                ))
                 .await;
         }
     });
@@ -537,7 +552,7 @@ fn get_or_spawn_tcp(
 }
 
 fn remove_owned_tcp(
-    tcp_conns: &Arc<Mutex<HashMap<(u8, u8), (u64, mpsc::Sender<Vec<u8>>)>>>,
+    tcp_conns: &Arc<Mutex<TcpConnMap>>,
     stream_id: u8,
     conn_id: u8,
     expected_tag: u64,
@@ -699,7 +714,9 @@ struct HttpUpgradeReq {
     x_forwarded_for: Option<String>,
 }
 
-async fn read_http_request<R: AsyncRead + Unpin>(reader: &mut R) -> std::io::Result<Option<Vec<u8>>> {
+async fn read_http_request<R: AsyncRead + Unpin>(
+    reader: &mut R,
+) -> std::io::Result<Option<Vec<u8>>> {
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
     loop {
@@ -915,7 +932,7 @@ fn sha1(data: &[u8]) -> [u8; 20] {
     let mut h4: u32 = 0xC3D2E1F0;
 
     let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut msg = Vec::with_capacity(((data.len() + 9 + 63) / 64) * 64);
+    let mut msg = Vec::with_capacity((data.len() + 9).div_ceil(64) * 64);
     msg.extend_from_slice(data);
     msg.push(0x80);
     while msg.len() % 64 != 56 {
@@ -924,9 +941,9 @@ fn sha1(data: &[u8]) -> [u8; 20] {
     msg.extend_from_slice(&bit_len.to_be_bytes());
 
     let mut w = [0u32; 80];
-    for chunk in msg.chunks_exact(64) {
-        for (i, word) in chunk.chunks_exact(4).enumerate() {
-            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+    for chunk in msg.as_chunks::<64>().0 {
+        for (i, word) in chunk.as_chunks::<4>().0.iter().enumerate() {
+            w[i] = u32::from_be_bytes(*word);
         }
         for i in 16..80 {
             w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
@@ -969,7 +986,7 @@ fn sha1(data: &[u8]) -> [u8; 20] {
 
 fn base64_encode(bytes: &[u8]) -> String {
     const ALPHA: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(((bytes.len() + 2) / 3) * 4);
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let b0 = chunk[0] as u32;
         let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
@@ -997,7 +1014,9 @@ async fn wait_shutdown_signal() {
     };
     #[cfg(unix)]
     let terminate = async {
-        if let Ok(mut sig) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
             sig.recv().await;
         } else {
             std::future::pending::<()>().await;
@@ -1100,7 +1119,11 @@ mod tests {
         client.write_all(upgrade.as_bytes()).await.unwrap();
         let mut hdr = vec![0u8; 512];
         let n = client.read(&mut hdr).await.unwrap();
-        assert!(std::str::from_utf8(&hdr[..n]).unwrap().contains("101 Switching Protocols"));
+        assert!(
+            std::str::from_utf8(&hdr[..n])
+                .unwrap()
+                .contains("101 Switching Protocols")
+        );
 
         // Send masked client WS binary frames for UDP stream 1 and TCP stream 2.
         let mask = [0x11u8, 0x22, 0x33, 0x44];
@@ -1117,8 +1140,14 @@ mod tests {
         }
 
         let mut scratch = Vec::new();
-        let (_, f1) = read_ws_frame(&mut client, &mut scratch).await.unwrap().unwrap();
-        let (_, f2) = read_ws_frame(&mut client, &mut scratch).await.unwrap().unwrap();
+        let (_, f1) = read_ws_frame(&mut client, &mut scratch)
+            .await
+            .unwrap()
+            .unwrap();
+        let (_, f2) = read_ws_frame(&mut client, &mut scratch)
+            .await
+            .unwrap()
+            .unwrap();
         let got1 = unpack_relay_packet(&f1).unwrap().3.to_vec();
         let got2 = unpack_relay_packet(&f2).unwrap().3.to_vec();
         let mut bodies = vec![got1, got2];
@@ -1165,7 +1194,10 @@ mod tests {
         let _ = client.read(&mut hdr).await.unwrap();
 
         let mask = [0xAAu8, 0xBB, 0xCC, 0xDD];
-        for (conn_id, msg) in [(1u8, b"game-tick".as_slice()), (2u8, b"query-poll".as_slice())] {
+        for (conn_id, msg) in [
+            (1u8, b"game-tick".as_slice()),
+            (2u8, b"query-poll".as_slice()),
+        ] {
             let pkt = pack_relay_packet(KIND_UDP, 1, conn_id, msg);
             let mut frame = vec![0x82, 0x80 | (pkt.len() as u8)];
             frame.extend_from_slice(&mask);
@@ -1176,8 +1208,14 @@ mod tests {
         }
 
         let mut scratch = Vec::new();
-        let (_, f1) = read_ws_frame(&mut client, &mut scratch).await.unwrap().unwrap();
-        let (_, f2) = read_ws_frame(&mut client, &mut scratch).await.unwrap().unwrap();
+        let (_, f1) = read_ws_frame(&mut client, &mut scratch)
+            .await
+            .unwrap()
+            .unwrap();
+        let (_, f2) = read_ws_frame(&mut client, &mut scratch)
+            .await
+            .unwrap()
+            .unwrap();
         let p1 = unpack_relay_packet(&f1).unwrap();
         let p2 = unpack_relay_packet(&f2).unwrap();
         let mut got = vec![(p1.2, p1.3.to_vec()), (p2.2, p2.3.to_vec())];

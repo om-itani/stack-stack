@@ -960,7 +960,9 @@ export function createFilesPage(): PageHandle {
           }
           selected.clear();
           status = "deleted";
+          busy = false;
           await load(current, false);
+          busy = true;
         } catch (err) {
           status = errorText(err);
           renderChrome();
@@ -1528,7 +1530,9 @@ export function createFilesPage(): PageHandle {
         try {
           await filesApi.extract(entry.path);
           status = "extracted";
+          busy = false;
           await load(current, false);
+          busy = true;
         } catch (err) {
           status = errorText(err);
           renderChrome();
@@ -1963,7 +1967,6 @@ export function createFilesPage(): PageHandle {
       }
     }
 
-    submitBtn.addEventListener("click", () => void execute());
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter") void execute();
     });
@@ -2075,7 +2078,9 @@ export function createFilesPage(): PageHandle {
     try {
       await filesApi.remove(entry.path, isDir);
       status = "deleted";
+      busy = false;
       await load(current, false);
+      busy = true;
     } catch (err) {
       status = errorText(err);
       renderChrome();

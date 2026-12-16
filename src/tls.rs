@@ -333,12 +333,15 @@ pub struct TlsRuntime {
     pub resolver: CertResolver,
     pub supervisor: TlsSupervisor,
     pub proxy_metrics: Arc<ProxyMetrics>,
-    proxy_cache: Arc<RwLock<Option<(Option<SystemTime>, ProxyConfig)>>>,
+    proxy_cache: Arc<RwLock<Option<ProxyDocCache>>>,
     /// Short-TTL cache of container upstream addresses. A container-backed
     /// route otherwise re-scans every container and re-detects the host IP on
     /// each proxied connection.
-    upstream_cache: Arc<RwLock<HashMap<String, (std::time::Instant, SocketAddr)>>>,
+    upstream_cache: Arc<RwLock<HashMap<String, UpstreamEntry>>>,
 }
+
+type ProxyDocCache = (Option<SystemTime>, ProxyConfig);
+type UpstreamEntry = (std::time::Instant, SocketAddr);
 
 impl TlsRuntime {
     pub fn new(config: &crate::config::Config, ca: CaContext) -> Self {
@@ -777,7 +780,10 @@ impl TlsSupervisor {
             vec![b"http/1.1".to_vec()],
         )?);
         let mut quic_tls = Self::build_server_config(resolver, vec![b"h3".to_vec()])?;
-        quic_tls.max_early_data_size = u32::MAX;
+        // 0-RTT lets an on-path attacker replay recorded early data (including
+        // state-mutating POSTs) without fresh handshake verification, and the
+        // admin API has no request-level replay defence. Keep early data off.
+        quic_tls.max_early_data_size = 0;
 
         // Bind both TCP listeners before spawning so a failure leaves no half-open front door.
         let https = TcpListener::bind(("0.0.0.0", state.tls.https_port))
@@ -814,7 +820,10 @@ impl TlsSupervisor {
                 let bind_addr = SocketAddr::from(([0, 0, 0, 0], state.tls.https_port));
                 match quinn::Endpoint::server(server_cfg, bind_addr) {
                     Ok(endpoint) => {
-                        tracing::info!(udp_port = state.tls.https_port, "HTTP/3 QUIC front door listening");
+                        tracing::info!(
+                            udp_port = state.tls.https_port,
+                            "HTTP/3 QUIC front door listening"
+                        );
                         Some(tokio::spawn(accept_http3(state.clone(), endpoint, router)))
                     }
                     Err(err) => {
@@ -960,8 +969,10 @@ async fn handle_h3_request<C>(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
 where
     C: h3::quic::Connection<bytes::Bytes>,
+    C::BidiStream: h3::quic::BidiStream<bytes::Bytes> + Send + 'static,
+    <C::BidiStream as h3::quic::BidiStream<bytes::Bytes>>::RecvStream: Send + 'static,
+    <C::BidiStream as h3::quic::BidiStream<bytes::Bytes>>::SendStream: Send + 'static,
 {
-    use bytes::Buf;
     use tower::ServiceExt;
 
     let (req, mut stream) = resolver.resolve_request().await?;
@@ -974,11 +985,13 @@ where
         .to_string();
 
     if !is_admin_or_self_proxy(&state, &host).await {
-        let resp = axum::http::Response::builder()
-            .status(421)
-            .body(())?;
+        let resp = axum::http::Response::builder().status(421).body(())?;
         stream.send_response(resp).await?;
-        stream.send_data(bytes::Bytes::from(format!("HTTP/3 direct admin endpoint only; connect via HTTP/1.1 for {host:?}"))).await?;
+        stream
+            .send_data(bytes::Bytes::from(format!(
+                "HTTP/3 direct admin endpoint only; connect via HTTP/1.1 for {host:?}"
+            )))
+            .await?;
         stream.finish().await?;
         return Ok(());
     }
@@ -995,33 +1008,46 @@ where
         axum::http::header::HeaderValue::from_static("https"),
     );
 
-    let mut body_bytes = bytes::BytesMut::new();
-    while let Some(mut chunk) = stream.recv_data().await? {
-        while chunk.has_remaining() {
-            let s = chunk.chunk();
-            body_bytes.extend_from_slice(s);
-            let adv = s.len();
-            chunk.advance(adv);
-        }
-    }
-
-    let axum_req = axum::http::Request::from_parts(parts, axum::body::Body::from(body_bytes.freeze()));
+    // Stream the HTTP/3 request body into the Axum body without buffering it
+    // here: the router's body limit and per-route extractors enforce the cap as
+    // the handler reads. Buffering the whole body first let an unauthenticated
+    // client grow process memory before any limit applied.
+    let (mut send_stream, recv_stream) = stream.split();
+    let body = axum::body::Body::from_stream(futures_util::stream::unfold(
+        recv_stream,
+        |mut recv| async move {
+            use bytes::Buf;
+            match recv.recv_data().await {
+                Ok(Some(mut buf)) => {
+                    let chunk = buf.copy_to_bytes(buf.remaining());
+                    Some((Ok::<bytes::Bytes, std::io::Error>(chunk), recv))
+                }
+                Ok(None) => None,
+                Err(err) => Some((Err(std::io::Error::other(err.to_string())), recv)),
+            }
+        },
+    ));
+    let axum_req = axum::http::Request::from_parts(parts, body);
     let response = router
         .oneshot(axum_req)
         .await
         .unwrap_or_else(|err| match err {});
 
     let (mut resp_parts, resp_body) = response.into_parts();
-    if let Ok(alt) = axum::http::HeaderValue::from_str(&format!("h3=\":{}\"; ma=86400", state.tls.https_port)) {
-        resp_parts.headers.insert(axum::http::header::HeaderName::from_static("alt-svc"), alt);
+    if let Ok(alt) =
+        axum::http::HeaderValue::from_str(&format!("h3=\":{}\"; ma=86400", state.tls.https_port))
+    {
+        resp_parts
+            .headers
+            .insert(axum::http::header::HeaderName::from_static("alt-svc"), alt);
     }
     let out_bytes = axum::body::to_bytes(resp_body, 64 * 1024 * 1024).await?;
     let head_resp = axum::http::Response::from_parts(resp_parts, ());
-    stream.send_response(head_resp).await?;
+    send_stream.send_response(head_resp).await?;
     if !out_bytes.is_empty() {
-        stream.send_data(out_bytes).await?;
+        send_stream.send_data(out_bytes).await?;
     }
-    stream.finish().await?;
+    send_stream.finish().await?;
     Ok(())
 }
 
@@ -1230,8 +1256,10 @@ where
         }
     });
 
-    let builder = hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
-    let connection = builder.serve_connection_with_upgrades(hyper_util::rt::TokioIo::new(io), service);
+    let builder =
+        hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+    let connection =
+        builder.serve_connection_with_upgrades(hyper_util::rt::TokioIo::new(io), service);
     if let Err(err) = connection.await {
         tracing::debug!(%err, "admin TLS connection ended");
     }

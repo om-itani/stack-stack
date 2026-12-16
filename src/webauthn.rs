@@ -132,23 +132,41 @@ pub fn totp_code(secret: &[u8], counter: u64) -> String {
     format!("{otp:06}")
 }
 
+#[cfg(test)]
 pub fn verify_totp(secret_b32: &str, code: &str, now_unix: i64) -> bool {
+    verify_totp_step(secret_b32, code, now_unix, None).is_some()
+}
+
+/// Verify a TOTP code and return the matched time step. `last_step`, when
+/// present, rejects any step at or before the last accepted one so a code
+/// cannot be replayed within the ±1-step window.
+pub fn verify_totp_step(
+    secret_b32: &str,
+    code: &str,
+    now_unix: i64,
+    last_step: Option<u64>,
+) -> Option<u64> {
     let trimmed: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
     if trimmed.len() != 6 || now_unix < 0 {
-        return false;
+        return None;
     }
     let Ok(secret) = base32_decode(secret_b32) else {
-        return false;
+        return None;
     };
     let step = (now_unix as u64) / 30;
+    let mut matched = None;
+    // Evaluate every candidate so the loop does not leak which step hit.
     for delta in [-1i64, 0, 1] {
         let candidate_step = step.saturating_add_signed(delta);
         let expected = totp_code(&secret, candidate_step);
         if constant_time_eq(trimmed.as_bytes(), expected.as_bytes()) {
-            return true;
+            matched = Some(candidate_step);
         }
     }
-    false
+    match matched {
+        Some(candidate) if last_step.is_none_or(|last| candidate > last) => Some(candidate),
+        _ => None,
+    }
 }
 
 pub fn totp_uri(issuer: &str, username: &str, secret_b32: &str) -> String {
@@ -225,7 +243,19 @@ impl Cbor {
     }
 }
 
+/// Maximum CBOR nesting depth. Well-formed WebAuthn structures nest only a
+/// handful of levels; anything deeper is rejected before recursion can grow
+/// the stack and abort the process.
+const MAX_CBOR_DEPTH: usize = 32;
+
 fn parse_cbor(data: &[u8]) -> Result<(Cbor, usize), String> {
+    parse_cbor_at(data, 0)
+}
+
+fn parse_cbor_at(data: &[u8], depth: usize) -> Result<(Cbor, usize), String> {
+    if depth > MAX_CBOR_DEPTH {
+        return Err("CBOR nesting too deep".to_string());
+    }
     if data.is_empty() {
         return Err("unexpected end of CBOR".to_string());
     }
@@ -289,7 +319,7 @@ fn parse_cbor(data: &[u8]) -> Result<(Cbor, usize), String> {
             let count = usize::try_from(arg).map_err(|_| "CBOR array len".to_string())?;
             let mut items = Vec::with_capacity(count.min(256));
             for _ in 0..count {
-                let (item, used) = parse_cbor(&data[off..])?;
+                let (item, used) = parse_cbor_at(&data[off..], depth + 1)?;
                 off += used;
                 items.push(item);
             }
@@ -299,15 +329,15 @@ fn parse_cbor(data: &[u8]) -> Result<(Cbor, usize), String> {
             let count = usize::try_from(arg).map_err(|_| "CBOR map len".to_string())?;
             let mut pairs = Vec::with_capacity(count.min(256));
             for _ in 0..count {
-                let (k, kused) = parse_cbor(&data[off..])?;
+                let (k, kused) = parse_cbor_at(&data[off..], depth + 1)?;
                 off += kused;
-                let (v, vused) = parse_cbor(&data[off..])?;
+                let (v, vused) = parse_cbor_at(&data[off..], depth + 1)?;
                 off += vused;
                 pairs.push((k, v));
             }
             Ok((Cbor::Map(pairs), off))
         }
-        6 => parse_cbor(&data[off..]).map(|(inner, used)| (inner, off + used)),
+        6 => parse_cbor_at(&data[off..], depth + 1).map(|(inner, used)| (inner, off + used)),
         7 => match info {
             20 => Ok((Cbor::Bool(false), off)),
             21 => Ok((Cbor::Bool(true), off)),
@@ -350,7 +380,10 @@ pub fn verify_passkey_registration(
     if cd.challenge != expected_challenge_b64 {
         return Err("WebAuthn registration challenge mismatch".to_string());
     }
-    if !allowed_origins.iter().any(|o| o.eq_ignore_ascii_case(&cd.origin)) {
+    if !allowed_origins
+        .iter()
+        .any(|o| o.eq_ignore_ascii_case(&cd.origin))
+    {
         return Err(format!("WebAuthn origin '{}' not allowed", cd.origin));
     }
 
@@ -372,7 +405,8 @@ pub fn verify_passkey_registration(
     if (flags & 0x01) == 0 || (flags & 0x40) == 0 {
         return Err("authenticator missing UP or AT flag".to_string());
     }
-    let sign_count = u32::from_be_bytes([auth_data[33], auth_data[34], auth_data[35], auth_data[36]]);
+    let sign_count =
+        u32::from_be_bytes([auth_data[33], auth_data[34], auth_data[35], auth_data[36]]);
     let cred_len = usize::from(u16::from_be_bytes([auth_data[53], auth_data[54]]));
     if cred_len == 0 || auth_data.len() < 55 + cred_len {
         return Err("truncated WebAuthn credentialId".to_string());
@@ -387,8 +421,14 @@ pub fn verify_passkey_registration(
         (2, -7) => {
             // EC2 P-256 -> SEC1 uncompressed point `0x04 || x || y`
             let crv = cose.map_get_int(-1).and_then(|v| v.as_int()).unwrap_or(0);
-            let x = cose.map_get_int(-2).and_then(|v| v.as_bytes()).unwrap_or(&[]);
-            let y = cose.map_get_int(-3).and_then(|v| v.as_bytes()).unwrap_or(&[]);
+            let x = cose
+                .map_get_int(-2)
+                .and_then(|v| v.as_bytes())
+                .unwrap_or(&[]);
+            let y = cose
+                .map_get_int(-3)
+                .and_then(|v| v.as_bytes())
+                .unwrap_or(&[]);
             if crv != 1 || x.len() != 32 || y.len() != 32 {
                 return Err("unsupported EC2 curve or key size (expected P-256)".to_string());
             }
@@ -400,8 +440,14 @@ pub fn verify_passkey_registration(
         }
         (3, -257) => {
             // RSA RS256 -> ASN.1 DER RSAPublicKey `SEQUENCE { INTEGER n, INTEGER e }`
-            let n = cose.map_get_int(-1).and_then(|v| v.as_bytes()).unwrap_or(&[]);
-            let e = cose.map_get_int(-2).and_then(|v| v.as_bytes()).unwrap_or(&[]);
+            let n = cose
+                .map_get_int(-1)
+                .and_then(|v| v.as_bytes())
+                .unwrap_or(&[]);
+            let e = cose
+                .map_get_int(-2)
+                .and_then(|v| v.as_bytes())
+                .unwrap_or(&[]);
             if n.is_empty() || e.is_empty() {
                 return Err("invalid RSA COSE key".to_string());
             }
@@ -422,6 +468,7 @@ pub fn verify_passkey_registration(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn verify_passkey_assertion(
     client_data_b64: &str,
     auth_data_b64: &str,
@@ -442,7 +489,10 @@ pub fn verify_passkey_assertion(
     if cd.challenge != expected_challenge_b64 {
         return Err("WebAuthn assertion challenge mismatch".to_string());
     }
-    if !allowed_origins.iter().any(|o| o.eq_ignore_ascii_case(&cd.origin)) {
+    if !allowed_origins
+        .iter()
+        .any(|o| o.eq_ignore_ascii_case(&cd.origin))
+    {
         return Err(format!("WebAuthn origin '{}' not allowed", cd.origin));
     }
 
@@ -457,8 +507,9 @@ pub fn verify_passkey_assertion(
     if (auth_data[32] & 0x01) == 0 {
         return Err("user presence check failed".to_string());
     }
-    let new_count = u32::from_be_bytes([auth_data[33], auth_data[34], auth_data[35], auth_data[36]]);
-    if stored_sign_count > 0 && new_count > 0 && new_count <= stored_sign_count {
+    let new_count =
+        u32::from_be_bytes([auth_data[33], auth_data[34], auth_data[35], auth_data[36]]);
+    if stored_sign_count > 0 && new_count <= stored_sign_count {
         return Err("authenticator sign counter did not advance".to_string());
     }
 
@@ -472,10 +523,8 @@ pub fn verify_passkey_assertion(
 
     match cose_alg {
         -7 => {
-            let key = signature::UnparsedPublicKey::new(
-                &signature::ECDSA_P256_SHA256_ASN1,
-                &pub_bytes,
-            );
+            let key =
+                signature::UnparsedPublicKey::new(&signature::ECDSA_P256_SHA256_ASN1, &pub_bytes);
             key.verify(&signed, &sig_bytes)
                 .map_err(|_| "passkey ES256 signature verification failed".to_string())?;
         }
@@ -557,12 +606,12 @@ pub fn qr_svg(text: &str) -> Option<String> {
     }
     let rem = (108usize * 8).saturating_sub(bits.len()).min(4);
     push_bits(0, rem as u8, &mut bits);
-    while bits.len() % 8 != 0 {
+    while !bits.len().is_multiple_of(8) {
         bits.push(0);
     }
 
     let mut codewords = Vec::<u8>::with_capacity(134);
-    for chunk in bits.chunks_exact(8) {
+    for chunk in bits.as_chunks::<8>().0 {
         let mut byte = 0u8;
         for &bit in chunk {
             byte = (byte << 1) | bit;
@@ -583,10 +632,11 @@ pub fn qr_svg(text: &str) -> Option<String> {
     let mut grid = [[false; N]; N];
     let mut fixed = [[false; N]; N];
 
-    let set_fixed = |r: usize, c: usize, dark: bool, g: &mut [[bool; N]; N], f: &mut [[bool; N]; N]| {
-        g[r][c] = dark;
-        f[r][c] = true;
-    };
+    let set_fixed =
+        |r: usize, c: usize, dark: bool, g: &mut [[bool; N]; N], f: &mut [[bool; N]; N]| {
+            g[r][c] = dark;
+            f[r][c] = true;
+        };
 
     // Finder patterns + white separators
     for &(fr, fc) in &[(0usize, 0usize), (0, N - 7), (N - 7, 0)] {
@@ -659,7 +709,7 @@ pub fn qr_svg(text: &str) -> Option<String> {
                     false
                 };
                 bit_idx += 1;
-                let mask = (r + c) % 2 == 0;
+                let mask = (r + c).is_multiple_of(2);
                 grid[r][c] = raw_bit ^ mask;
             }
         }
@@ -671,12 +721,38 @@ pub fn qr_svg(text: &str) -> Option<String> {
     const FMT: u16 = 0x77C4;
     let fmt_bit = |idx: usize| -> bool { ((FMT >> (14 - idx)) & 1) == 1 };
     let strip1: [(usize, usize); 15] = [
-        (8, 0), (8, 1), (8, 2), (8, 3), (8, 4), (8, 5), (8, 7), (8, 8),
-        (7, 8), (5, 8), (4, 8), (3, 8), (2, 8), (1, 8), (0, 8),
+        (8, 0),
+        (8, 1),
+        (8, 2),
+        (8, 3),
+        (8, 4),
+        (8, 5),
+        (8, 7),
+        (8, 8),
+        (7, 8),
+        (5, 8),
+        (4, 8),
+        (3, 8),
+        (2, 8),
+        (1, 8),
+        (0, 8),
     ];
     let strip2: [(usize, usize); 15] = [
-        (N - 1, 8), (N - 2, 8), (N - 3, 8), (N - 4, 8), (N - 5, 8), (N - 6, 8), (N - 7, 8),
-        (8, N - 8), (8, N - 7), (8, N - 6), (8, N - 5), (8, N - 4), (8, N - 3), (8, N - 2), (8, N - 1),
+        (N - 1, 8),
+        (N - 2, 8),
+        (N - 3, 8),
+        (N - 4, 8),
+        (N - 5, 8),
+        (N - 6, 8),
+        (N - 7, 8),
+        (8, N - 8),
+        (8, N - 7),
+        (8, N - 6),
+        (8, N - 5),
+        (8, N - 4),
+        (8, N - 3),
+        (8, N - 2),
+        (8, N - 1),
     ];
     for i in 0..15 {
         let d = fmt_bit(i);
@@ -705,8 +781,8 @@ fn rs_ec_26(data: &[u8]) -> [u8; 26] {
     let mut exp = [0u8; 512];
     let mut log = [0u8; 256];
     let mut x = 1u16;
-    for i in 0..255usize {
-        exp[i] = x as u8;
+    for (i, slot) in exp.iter_mut().enumerate().take(255) {
+        *slot = x as u8;
         log[x as usize] = i as u8;
         x <<= 1;
         if x & 0x100 != 0 {
@@ -788,9 +864,8 @@ mod tests {
 
         let rng = SystemRandom::new();
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).expect("k");
-        let pair =
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng)
-                .expect("pair");
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng)
+            .expect("pair");
         let pub_bytes = pair.public_key().as_ref(); // 0x04 || x(32) || y(32)
         assert_eq!(pub_bytes.len(), 65);
         let pub_b64 = base64url_encode(pub_bytes);

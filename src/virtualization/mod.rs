@@ -200,7 +200,8 @@ impl VirtContext {
             return caps.clone();
         }
         let fresh = host::probe(self.runner.as_ref());
-        *self.host_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), fresh.clone()));
+        *self.host_cache.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((Instant::now(), fresh.clone()));
         fresh
     }
 }

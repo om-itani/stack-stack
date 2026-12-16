@@ -56,8 +56,14 @@ pub fn read_entries(
         raw.as_str()
     };
 
-    let q_norm = query.map(str::trim).filter(|s| !s.is_empty()).map(str::to_ascii_lowercase);
-    let actor_norm = actor.map(str::trim).filter(|s| !s.is_empty()).map(str::to_ascii_lowercase);
+    let q_norm = query
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+    let actor_norm = actor
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
     let cap = limit.clamp(1, 1000);
 
     let mut out = Vec::new();

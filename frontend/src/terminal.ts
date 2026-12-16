@@ -109,14 +109,14 @@ export function mountTerminalSession(
     socket = ws;
 
     ws.onopen = () => {
-      if (disposed) return;
+      if (disposed || socket !== ws) return;
       opts.onStatus?.("connected");
       doFit();
       if (opts.mode === "exec") term.focus();
     };
 
     ws.onmessage = (event: MessageEvent<string>) => {
-      if (disposed || typeof event.data !== "string") return;
+      if (disposed || socket !== ws || typeof event.data !== "string") return;
       if (opts.mode === "logs") {
         term.write(event.data);
         return;
@@ -135,13 +135,13 @@ export function mountTerminalSession(
     };
 
     ws.onclose = () => {
-      if (disposed) return;
+      if (disposed || socket !== ws) return;
       term.write("\r\n\x1b[2m[disconnected]\x1b[0m\r\n");
       opts.onStatus?.("closed");
     };
 
     ws.onerror = () => {
-      if (disposed) return;
+      if (disposed || socket !== ws) return;
       term.write("\r\n\x1b[31m[connection error]\x1b[0m\r\n");
       opts.onStatus?.("error");
     };

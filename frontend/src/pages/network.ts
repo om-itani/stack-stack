@@ -545,6 +545,7 @@ export function createNetworkPage(): PageHandle {
       showToast({ tone: "ok", title: "Firewall confirmed", message: "Ruleset locked in." });
     } catch (err) {
       setStatus(errorText(err), "error");
+      busy = false;
       await load();
     } finally {
       busy = false;
@@ -721,6 +722,14 @@ export function createNetworkPage(): PageHandle {
     const wrap = el("div", { class: "flex flex-col gap-2.5 pt-1" });
     wrap.append(uiSkeleton("h-14"), uiSkeleton("h-12"), uiSkeleton("h-12"));
     return wrap;
+  }
+
+  /** True when the user is typing in a field inside the active tab body. */
+  function tabHasFocusedField(): boolean {
+    const active = document.activeElement as HTMLElement | null;
+    if (!active || !tabBody.contains(active)) return false;
+    const tag = active.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || active.isContentEditable;
   }
 
   function renderAll(): void {
@@ -2939,7 +2948,7 @@ export function createNetworkPage(): PageHandle {
         .sqmStats()
         .then((stats) => {
           sqmStatsCache = stats;
-          if (activeTab === "sqm") renderAll();
+          if (activeTab === "sqm" && !tabHasFocusedField()) renderAll();
         })
         .catch(() => {});
     }, 4000);
@@ -2963,7 +2972,7 @@ export function createNetworkPage(): PageHandle {
         .clients()
         .then((list) => {
           clientsCache = list;
-          if (activeTab === "clients") renderAll();
+          if (activeTab === "clients" && !tabHasFocusedField()) renderAll();
         })
         .catch(() => {});
     }, 4000);
@@ -3047,14 +3056,12 @@ export function createNetworkPage(): PageHandle {
     const dlCapInput = numberInput(dlMbps, (v) => {
       dlMbps = v > 0 ? v : 0;
       draft.download_kbps = dlMbps > 0 ? Math.max(8, Math.round(dlMbps * 1000)) : null;
-    }, { min: 0 });
-    dlCapInput.step = "0.5";
+    }, { min: 0, decimal: true, step: 0.5 });
     dlCapInput.placeholder = "0 = unlimited";
     const ulCapInput = numberInput(ulMbps, (v) => {
       ulMbps = v > 0 ? v : 0;
       draft.upload_kbps = ulMbps > 0 ? Math.max(8, Math.round(ulMbps * 1000)) : null;
-    }, { min: 0 });
-    ulCapInput.step = "0.5";
+    }, { min: 0, decimal: true, step: 0.5 });
     ulCapInput.placeholder = "0 = unlimited";
 
     const curfewBox = el("div", { class: "flex flex-col gap-2 rounded border border-neutral-800 bg-neutral-950/60 p-2.5" });
@@ -3324,6 +3331,15 @@ export function createNetworkPage(): PageHandle {
           (b.rx_bytes + b.tx_bytes) - (a.rx_bytes + a.tx_bytes) ||
           b.active_flows - a.active_flows,
         );
+      } else if (clientsSort === "status") {
+        filtered = [...filtered].sort((a, b) => {
+          const rank = (c: ConnectedClient) => (c.state === "online" ? 0 : 1);
+          return (
+            rank(a) - rank(b) ||
+            Number(b.blocked) - Number(a.blocked) ||
+            (a.pinned_name || a.hostname || a.mac).localeCompare(b.pinned_name || b.hostname || b.mac)
+          );
+        });
       } else if (clientsSort === "name") {
         filtered = [...filtered].sort((a, b) => {
           const an = (a.pinned_name || a.hostname || a.mac).toLowerCase();

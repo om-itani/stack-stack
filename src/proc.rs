@@ -199,7 +199,9 @@ fn drain(pipe: Option<impl Read>) -> String {
     let mut buffer = Vec::new();
     // A read error here means the child died mid-write; whatever was read so
     // far is still the most useful thing to report. Cap reads to bound memory.
-    let _ = pipe.take((MAX_CAPTURE_BYTES + 1) as u64).read_to_end(&mut buffer);
+    let _ = pipe
+        .take((MAX_CAPTURE_BYTES + 1) as u64)
+        .read_to_end(&mut buffer);
     let truncated = buffer.len() > MAX_CAPTURE_BYTES;
     if truncated {
         buffer.truncate(MAX_CAPTURE_BYTES);

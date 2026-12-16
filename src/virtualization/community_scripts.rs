@@ -23,8 +23,7 @@ pub const UPSTREAM_TARBALL_URL: &str =
     "https://github.com/community-scripts/ProxmoxVE/archive/refs/heads/main.tar.gz";
 pub const UPSTREAM_RAW_BASE: &str =
     "https://raw.githubusercontent.com/community-scripts/ProxmoxVE/main";
-pub const UPSTREAM_CORE_URL: &str =
-    "https://raw.githubusercontent.com/community-scripts/core/main";
+pub const UPSTREAM_CORE_URL: &str = "https://raw.githubusercontent.com/community-scripts/core/main";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -122,8 +121,9 @@ pub fn save_catalog(cfg: &Config, catalog: &CommunityScriptsCatalog) -> Result<(
         })?;
     }
     let tmp = path.with_extension("json.tmp");
-    let body = serde_json::to_vec_pretty(catalog)
-        .map_err(|err| ApiError::internal(format!("cannot encode community-scripts catalog: {err}")))?;
+    let body = serde_json::to_vec_pretty(catalog).map_err(|err| {
+        ApiError::internal(format!("cannot encode community-scripts catalog: {err}"))
+    })?;
     fs::write(&tmp, body)
         .map_err(|err| ApiError::internal(format!("cannot write {}: {err}", tmp.display())))?;
     fs::rename(&tmp, &path)
@@ -180,16 +180,20 @@ fn extract_shell_var(raw: &str, key: &str) -> Option<String> {
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix(&format!("{key}=")) {
-            let unquoted = rest
-                .trim()
-                .trim_matches('"')
-                .trim_matches('\'')
-                .trim();
+            let unquoted = rest.trim().trim_matches('"').trim_matches('\'').trim();
             // Handle `${var_cpu:-2}` syntax.
-            if let Some(inner) = unquoted.strip_prefix("${").and_then(|s| s.strip_suffix('}'))
+            if let Some(inner) = unquoted
+                .strip_prefix("${")
+                .and_then(|s| s.strip_suffix('}'))
                 && let Some((_, default_val)) = inner.split_once(":-")
             {
-                return Some(default_val.trim().trim_matches('"').trim_matches('\'').to_string());
+                return Some(
+                    default_val
+                        .trim()
+                        .trim_matches('"')
+                        .trim_matches('\'')
+                        .to_string(),
+                );
             }
             return Some(unquoted.to_string());
         }
@@ -327,13 +331,17 @@ pub fn parse_script(
             } else if template_id.is_none() {
                 (
                     ScriptCompatibility::ProxmoxHost,
-                    Some(format!("OS '{os}' has no mapped LXC base template in stack-stack")),
+                    Some(format!(
+                        "OS '{os}' has no mapped LXC base template in stack-stack"
+                    )),
                 )
             } else {
                 let note = if !unprivileged {
                     Some("Requires privileged LXC container".to_string())
                 } else if os == "alpine" && !version.is_empty() && version != "3.21" {
-                    Some(format!("Runs on Alpine 3.21 LXC base (recipe targets {version})"))
+                    Some(format!(
+                        "Runs on Alpine 3.21 LXC base (recipe targets {version})"
+                    ))
                 } else {
                     None
                 };
@@ -373,11 +381,8 @@ pub fn sync_catalog(cfg: &Config) -> Result<CommunityScriptsCatalog, ApiError> {
         .map(|d| d.as_secs())
         .unwrap_or(0);
 
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "stack-stack-cs-{}-{}",
-        std::process::id(),
-        ts
-    ));
+    let tmp_dir =
+        std::env::temp_dir().join(format!("stack-stack-cs-{}-{}", std::process::id(), ts));
     let _ = fs::remove_dir_all(&tmp_dir);
     fs::create_dir_all(&tmp_dir)
         .map_err(|err| ApiError::internal(format!("cannot create temp dir: {err}")))?;
@@ -458,7 +463,10 @@ pub fn sync_catalog(cfg: &Config) -> Result<CommunityScriptsCatalog, ApiError> {
         let mut scripts = Vec::new();
         let mut seen = HashSet::new();
 
-        for (dir_name, kind) in [("ct", CommunityScriptKind::Ct), ("vm", CommunityScriptKind::Vm)] {
+        for (dir_name, kind) in [
+            ("ct", CommunityScriptKind::Ct),
+            ("vm", CommunityScriptKind::Vm),
+        ] {
             let dir = repo_root.join(dir_name);
             let Ok(entries) = fs::read_dir(&dir) else {
                 continue;
@@ -563,7 +571,10 @@ pub fn render_lxc_runner_script(
     let _ = writeln!(out, "#!/bin/sh");
     let _ = writeln!(out, "set -eu");
     let _ = writeln!(out, "export DEBIAN_FRONTEND=noninteractive");
-    let _ = writeln!(out, "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+    let _ = writeln!(
+        out,
+        "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    );
     let _ = writeln!(
         out,
         r#"
@@ -623,7 +634,10 @@ fi
     let _ = writeln!(out, "export DISABLEIPV6='no'");
     let _ = writeln!(out, "export SSH_ROOT='no'");
     let _ = writeln!(out, "export COMMUNITY_SCRIPTS_URL='{UPSTREAM_RAW_BASE}'");
-    let _ = writeln!(out, "export COMMUNITY_SCRIPTS_CORE_URL='{UPSTREAM_CORE_URL}'");
+    let _ = writeln!(
+        out,
+        "export COMMUNITY_SCRIPTS_CORE_URL='{UPSTREAM_CORE_URL}'"
+    );
     let _ = writeln!(
         out,
         r#"
@@ -668,7 +682,12 @@ server {
 }
 EOF
 "#;
-        let entry = parse_script("alpine-it-tools", CommunityScriptKind::Ct, ct, Some(install));
+        let entry = parse_script(
+            "alpine-it-tools",
+            CommunityScriptKind::Ct,
+            ct,
+            Some(install),
+        );
         assert_eq!(entry.name, "Alpine-IT-Tools");
         assert_eq!(entry.os, "alpine");
         assert_eq!(entry.template_id.as_deref(), Some("alpine"));
@@ -695,7 +714,8 @@ var_os="homeassistant"
 APP="Tailscale LXC Addon"
 var_os="debian"
 "#;
-        let addon_entry = parse_script("add-tailscale-lxc", CommunityScriptKind::Ct, addon_sh, None);
+        let addon_entry =
+            parse_script("add-tailscale-lxc", CommunityScriptKind::Ct, addon_sh, None);
         assert_eq!(addon_entry.compat, ScriptCompatibility::ProxmoxHost);
     }
 

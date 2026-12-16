@@ -8,6 +8,7 @@
  */
 
 import { servicesApi } from "../api";
+import { navigateAndShow } from "../router";
 import type { ServiceUnit } from "../api";
 import { showToast } from "../toast";
 import {
@@ -158,12 +159,7 @@ export function createServicesPage(): PageHandle {
     }
     group.append(
       btn("Logs", () => {
-        window.dispatchEvent(
-          new CustomEvent("stack-stack:logs-unit", {
-            detail: { unit: unit.name },
-          }),
-        );
-        location.hash = "#/logs";
+        navigateAndShow(["logs", "system", "unit", unit.name]);
       }, "ghost", true),
     );
   }

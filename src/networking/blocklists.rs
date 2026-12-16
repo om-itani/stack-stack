@@ -243,9 +243,8 @@ pub fn update(
         write_legacy_include(&set, &legacy).map_err(|err| {
             ApiError::internal(format!("cannot write {}: {err}", legacy.display()))
         })?;
-        config.dns.blocklist_file = (compiled_len > 0).then(|| {
-            legacy.to_string_lossy().into_owned()
-        });
+        config.dns.blocklist_file =
+            (compiled_len > 0).then(|| legacy.to_string_lossy().into_owned());
     }
 
     let stats = BlocklistStats {
@@ -288,6 +287,7 @@ fn fetch(runner: &dyn Runner, url: &str) -> Result<String, String> {
 
 /// Domains that should end up in the compiled set: everything fetched, plus the
 /// hand-managed entries, minus the allowlist.
+#[cfg(test)]
 pub fn compile(allowlist: &[String], manual: &[String], fetched: &BTreeSet<String>) -> Vec<String> {
     compile_owned(allowlist, manual, fetched.clone())
 }
@@ -430,7 +430,11 @@ pub fn parse_domains(text: &str, out: &mut BTreeSet<String>) {
             }
         } else {
             let token = first.split('$').next().unwrap_or(first);
-            let candidate = token.split('^').next().unwrap_or(token).trim_end_matches('/');
+            let candidate = token
+                .split('^')
+                .next()
+                .unwrap_or(token)
+                .trim_end_matches('/');
             if let Some(domain) = normalize_domain(candidate) {
                 out.insert(domain);
             }
@@ -633,11 +637,15 @@ plain-blocked.com^
         assert_eq!(parse_custom_rule_line("# note").unwrap(), None);
         assert_eq!(parse_custom_rule_line("! comment").unwrap(), None);
         assert_eq!(
-            parse_custom_rule_line("0.0.0.0 pi.reddit.com").unwrap().as_deref(),
+            parse_custom_rule_line("0.0.0.0 pi.reddit.com")
+                .unwrap()
+                .as_deref(),
             Some("pi.reddit.com")
         );
         assert_eq!(
-            parse_custom_rule_line("||alb.reddit.com^").unwrap().as_deref(),
+            parse_custom_rule_line("||alb.reddit.com^")
+                .unwrap()
+                .as_deref(),
             Some("alb.reddit.com")
         );
         assert!(parse_custom_rule_line("not a valid entry!!").is_err());
@@ -723,7 +731,11 @@ plain-blocked.com^
             write_legacy_include(&DomainSet::default(), &empty).expect("write"),
             0
         );
-        assert!(!std::fs::read_to_string(&empty).expect("read").contains("local-zone"));
+        assert!(
+            !std::fs::read_to_string(&empty)
+                .expect("read")
+                .contains("local-zone")
+        );
     }
 
     #[test]

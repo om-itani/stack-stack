@@ -91,6 +91,15 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+function nextId(prefix: string, existing: string[]): string {
+  let max = 0;
+  for (const id of existing) {
+    if (!id.startsWith(prefix)) continue;
+    const n = Number.parseInt(id.slice(prefix.length), 10);
+    if (Number.isFinite(n) && n > max) max = n;
+  }
+  return `${prefix}${max + 1}`;
+}
 export function createAlertsPage(): PageHandle {
   const root = el("div", { class: "flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4" });
 
@@ -235,7 +244,7 @@ export function createAlertsPage(): PageHandle {
   function openProviderWizard(existing: ProviderConfig | null): void {
     const isNew = existing === null;
     const draftProvider: ProviderConfig = isNew
-      ? { id: `provider-${draft.providers.length + 1}`, name: "", kind: "discord", url: "", to: null, enabled: true }
+      ? { id: nextId("provider-", draft.providers.map((p) => p.id)), name: "", kind: "discord", url: "", to: null, enabled: true }
       : { ...existing };
 
     wizard(
@@ -375,7 +384,7 @@ export function createAlertsPage(): PageHandle {
     }
     const draftRule: AlertRule = isNew
       ? {
-          id: `rule-${draft.rules.length + 1}`,
+          id: nextId("rule-", draft.rules.map((r) => r.id)),
           name: "",
           metric: "cpu_usage",
           condition: ">",

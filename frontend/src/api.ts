@@ -167,9 +167,12 @@ export function invalidateApiCache(prefix?: string): void {
   }
 }
 
+let mutationGeneration = 0;
+
 async function request<T>(path: string, init?: RequestInit & { timeoutMs?: number }): Promise<T> {
   const method = (init?.method ?? "GET").toUpperCase();
   const isCacheableGet = shouldCacheGet(path, method, init);
+  const startGeneration = mutationGeneration;
 
   if (isCacheableGet) {
     const hit = swrCache.get(path);
@@ -181,6 +184,7 @@ async function request<T>(path: string, init?: RequestInit & { timeoutMs?: numbe
       return existing as Promise<T>;
     }
   } else if (method !== "GET") {
+    mutationGeneration += 1;
     swrCache.clear();
   }
 
@@ -274,7 +278,7 @@ async function request<T>(path: string, init?: RequestInit & { timeoutMs?: numbe
       throw failure;
     }
 
-    if (isCacheableGet) {
+    if (isCacheableGet && startGeneration === mutationGeneration) {
       if (swrCache.size >= SWR_MAX_ENTRIES) {
         const oldest = swrCache.keys().next().value;
         if (oldest !== undefined) swrCache.delete(oldest);
@@ -298,6 +302,11 @@ async function request<T>(path: string, init?: RequestInit & { timeoutMs?: numbe
 
 function post<T = ActionResult>(path: string): Promise<T> {
   return request<T>(path, { method: "POST" });
+}
+
+/** POST for operations that can legitimately run for minutes (restic, certbot, clones). */
+function postLong<T = ActionResult>(path: string, timeoutMs: number): Promise<T> {
+  return request<T>(path, { method: "POST", timeoutMs });
 }
 
 // ---------------------------------------------------------------------------
@@ -771,7 +780,7 @@ export const networkApi = {
     email: string;
     provider: string;
     cloudflare_token?: string;
-  }) => jsonRequest<CertInfo>("/api/network/certificates/acme", "POST", params),
+  }) => jsonRequest<CertInfo>("/api/network/certificates/acme", "POST", params, { timeoutMs: 120_000 }),
   removeCertificate: (name: string) =>
     request<{ ok: boolean }>(`/api/network/certificates/${encodeURIComponent(name)}`, {
       method: "DELETE",
@@ -1353,6 +1362,11 @@ export interface BackupState {
   server_tz_name?: string;
 }
 
+export interface BackupRunReport {
+  run: BackupRun;
+  history: BackupRun[];
+}
+
 export interface Snapshot {
   id: string;
   short_id: string;
@@ -1374,9 +1388,10 @@ export const backupApi = {
   state: () => request<BackupState>("/api/backup"),
   saveConfig: (config: { jobs: BackupJob[] }) =>
     jsonRequest<BackupState>("/api/backup/config", "PUT", config),
-  run: (id: string) => post<BackupState>(`/api/backup/jobs/${encodeURIComponent(id)}/run`),
+  run: (id: string) =>
+    postLong<BackupRunReport>(`/api/backup/jobs/${encodeURIComponent(id)}/run`, 60 * 60_000),
   verify: (id: string) =>
-    post<OkDetail>(`/api/backup/jobs/${encodeURIComponent(id)}/verify`),
+    postLong<OkDetail>(`/api/backup/jobs/${encodeURIComponent(id)}/verify`, 60 * 60_000),
   saveSecrets: (
     id: string,
     resticPassword: string,
@@ -1397,11 +1412,12 @@ export const backupApi = {
       `/api/backup/jobs/${encodeURIComponent(id)}/snapshots/${encodeURIComponent(snapshot)}/ls?path=${encodePathSegment(path)}`,
     ),
   restore: (id: string, snapshot: string, target: string, include: string | null) =>
-    jsonRequest<OkDetail>(`/api/backup/jobs/${encodeURIComponent(id)}/restore`, "POST", {
-      snapshot,
-      target,
-      include,
-    }),
+    jsonRequest<OkDetail>(
+      `/api/backup/jobs/${encodeURIComponent(id)}/restore`,
+      "POST",
+      { snapshot, target, include },
+      { timeoutMs: 60 * 60_000 },
+    ),
   downloadUrl: (id: string, snapshot: string, path: string) =>
     `/api/backup/jobs/${encodeURIComponent(id)}/download?snapshot=${encodeURIComponent(snapshot)}&path=${encodePathSegment(path)}`,
 };
@@ -2215,10 +2231,12 @@ export const virtApi = {
       disk_gb: diskGb,
     }),
   vmClone: (id: string, targetId?: string, targetName?: string) =>
-    jsonRequest<ActionReport>(`/api/virt/vms/${encodeURIComponent(id)}/clone`, "POST", {
-      id: targetId?.trim() || null,
-      name: targetName?.trim() || null,
-    }),
+    jsonRequest<ActionReport>(
+      `/api/virt/vms/${encodeURIComponent(id)}/clone`,
+      "POST",
+      { id: targetId?.trim() || null, name: targetName?.trim() || null },
+      { timeoutMs: 30 * 60_000 },
+    ),
   hostUsb: () => request<HostUsbEntry[]>("/api/virt/host/usb"),
   vmUsbAttach: (id: string, device: { vendor_id: string; product_id: string; description?: string }) =>
     jsonRequest<ActionReport>(`/api/virt/vms/${encodeURIComponent(id)}/usb`, "POST", device),

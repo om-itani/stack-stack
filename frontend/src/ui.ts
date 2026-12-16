@@ -1047,12 +1047,20 @@ export function textInput(
 export function numberInput(
   value: number,
   onInput: (value: number) => void,
-  options: { class?: string; min?: number; max?: number; autocomplete?: string } = {},
+  options: {
+    class?: string;
+    min?: number;
+    max?: number;
+    autocomplete?: string;
+    step?: number;
+    /** Allow fractional values (parseFloat instead of parseInt). */
+    decimal?: boolean;
+  } = {},
 ): HTMLInputElement {
   const input = textInput(String(value), (raw) => {
     // An empty or partial field is normal while typing; treat it as 0 rather
     // than propagating NaN into the config.
-    const parsed = Number.parseInt(raw, 10);
+    const parsed = options.decimal ? Number.parseFloat(raw) : Number.parseInt(raw, 10);
     onInput(Number.isFinite(parsed) ? parsed : 0);
   }, { autocomplete: options.autocomplete ?? "off", ...options, type: "number" });
   if (options.min !== undefined) {
@@ -1060,6 +1068,9 @@ export function numberInput(
   }
   if (options.max !== undefined) {
     input.max = String(options.max);
+  }
+  if (options.step !== undefined) {
+    input.step = String(options.step);
   }
   return input;
 }

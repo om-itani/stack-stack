@@ -96,6 +96,9 @@ fn apply_sync(config: &NetworkConfig, paths: &ApplyPaths, runner: &dyn Runner) -
     apply_unbound(config, paths, runner, &mut steps);
     apply_cloudflared(config, paths, runner, &mut steps);
     apply_hostapd(config, paths, runner, &mut steps);
+    // A hostapd restart can drop the bridge's other ports; re-assert
+    // membership and addresses right after it without repeating creation.
+    reconcile_bridge_members(config, runner);
     apply_sqm(config, runner, &mut steps);
     Applied { steps, rollback }
 }
@@ -242,9 +245,12 @@ fn apply_interfaces(config: &NetworkConfig, runner: &dyn Runner, steps: &mut Vec
 }
 
 /// Add `address` to `name` unless an interface already carries that exact CIDR.
+///
+/// The presence check parses `ip -j addr`, so `10.0.0.10/24` is not mistaken for
+/// `10.0.0.1/24` (a substring match would say the address was already assigned
+/// when only a longer address on the same subnet is).
 fn ensure_address(runner: &dyn Runner, name: &str, address: &str) -> Result<(), String> {
-    let current = runner.call("ip", &["-j", "addr", "show", "dev", name])?;
-    if current.success() && current.stdout.contains(address) {
+    if has_address(runner, name, address)? {
         return Ok(());
     }
     let added = runner.call("ip", &["addr", "replace", address, "dev", name])?;
@@ -255,6 +261,181 @@ fn ensure_address(runner: &dyn Runner, name: &str, address: &str) -> Result<(), 
         ));
     }
     Ok(())
+}
+
+/// True when `name` already carries the exact `address` CIDR, per `ip -j addr`.
+fn has_address(runner: &dyn Runner, name: &str, address: &str) -> Result<bool, String> {
+    let current = runner.call("ip", &["-j", "addr", "show", "dev", name])?;
+    if !current.success() {
+        return Ok(false);
+    }
+    let (wanted_ip, wanted_prefix) = match address.split_once('/') {
+        Some((ip, prefix)) => (ip.trim(), prefix.trim().parse::<u32>().ok()),
+        None => (address.trim(), None),
+    };
+    let Ok(entries) = serde_json::from_str::<serde_json::Value>(&current.stdout) else {
+        // Non-JSON output (or an older iproute2): fall back to a token-aware
+        // line check rather than substring matching.
+        return Ok(current
+            .stdout
+            .split_whitespace()
+            .any(|token| token.trim_end_matches(',') == address));
+    };
+    let Some(iface) = entries.as_array().and_then(|array| array.first()) else {
+        return Ok(false);
+    };
+    let Some(addrs) = iface.get("addr_info").and_then(serde_json::Value::as_array) else {
+        return Ok(false);
+    };
+    Ok(addrs.iter().any(|info| {
+        let local = info.get("local").and_then(serde_json::Value::as_str);
+        let prefix = info.get("prefixlen").and_then(serde_json::Value::as_u64);
+        local == Some(wanted_ip)
+            && (wanted_prefix.is_none() || prefix == wanted_prefix.map(u64::from))
+    }))
+}
+
+/// Parse `ip -j link show` into the interface list, or `None` when the command
+/// failed or produced non-JSON output (for example a scripted test runner).
+fn link_entries(runner: &dyn Runner) -> Option<Vec<serde_json::Value>> {
+    let out = runner.call("ip", &["-j", "link", "show"]).ok()?;
+    if !out.success() {
+        return None;
+    }
+    serde_json::from_str::<Vec<serde_json::Value>>(&out.stdout).ok()
+}
+
+fn link_entry<'a>(entries: &'a [serde_json::Value], name: &str) -> Option<&'a serde_json::Value> {
+    entries
+        .iter()
+        .find(|entry| entry.get("ifname").and_then(serde_json::Value::as_str) == Some(name))
+}
+
+fn link_master_is(entry: &serde_json::Value, bridge: &str) -> bool {
+    entry.get("master").and_then(serde_json::Value::as_str) == Some(bridge)
+}
+
+fn link_is_up(entry: &serde_json::Value) -> bool {
+    entry
+        .get("flags")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|flags| flags.iter().any(|flag| flag.as_str() == Some("UP")))
+}
+
+/// Re-attach configured bridge members and re-apply bridge addresses without
+/// creating anything. Used after hostapd restarts, which can leave other
+/// bridge ports detached or the bridge itself down.
+pub fn reconcile_bridge_members(config: &NetworkConfig, runner: &dyn Runner) {
+    let Some(entries) = link_entries(runner) else {
+        return;
+    };
+    for bridge in &config.bridges {
+        let Some(bridge_entry) = link_entry(&entries, &bridge.name) else {
+            continue;
+        };
+        let mut changed = false;
+        if !link_is_up(bridge_entry) {
+            let _ = runner.call("ip", &["link", "set", "up", "dev", &bridge.name]);
+            changed = true;
+        }
+        for member in &bridge.members {
+            // A disabled AP must not be re-enslaved: hostapd is stopped and
+            // owns the radio's bridge membership only while it runs.
+            if !config.wifi.enabled && member == &config.wifi.interface {
+                continue;
+            }
+            let Some(entry) = link_entry(&entries, member) else {
+                continue;
+            };
+            if !link_master_is(entry, &bridge.name) || !link_is_up(entry) {
+                let _ = runner.call("ip", &["link", "set", member, "master", &bridge.name]);
+                let _ = runner.call("ip", &["link", "set", "up", "dev", member]);
+                changed = true;
+            }
+        }
+        if changed && let Some(address) = &bridge.address {
+            let _ = ensure_address(runner, &bridge.name, address);
+        }
+    }
+}
+
+/// Describe every declared interface/bridge/address that is currently missing
+/// or down. Empty means the live network matches the document.
+pub fn interface_drift(config: &NetworkConfig, runner: &dyn Runner) -> Vec<String> {
+    let mut drift = Vec::new();
+    let Some(entries) = link_entries(runner) else {
+        return drift;
+    };
+    for vlan in &config.vlans {
+        match link_entry(&entries, &vlan.name) {
+            None => drift.push(format!("vlan {} is missing", vlan.name)),
+            Some(entry) if !link_is_up(entry) => {
+                drift.push(format!("vlan {} is down", vlan.name));
+            }
+            _ => {}
+        }
+    }
+    for bridge in &config.bridges {
+        match link_entry(&entries, &bridge.name) {
+            None => {
+                drift.push(format!("bridge {} is missing", bridge.name));
+                continue;
+            }
+            Some(entry) if !link_is_up(entry) => {
+                drift.push(format!("bridge {} is down", bridge.name));
+            }
+            _ => {}
+        }
+        for member in &bridge.members {
+            if !config.wifi.enabled && member == &config.wifi.interface {
+                continue;
+            }
+            match link_entry(&entries, member) {
+                None => drift.push(format!("member {member} of {} is missing", bridge.name)),
+                Some(entry) => {
+                    if !link_master_is(entry, &bridge.name) {
+                        drift.push(format!(
+                            "member {member} is not attached to {}",
+                            bridge.name
+                        ));
+                    }
+                    if !link_is_up(entry) {
+                        drift.push(format!("member {member} is down"));
+                    }
+                }
+            }
+        }
+        if let Some(address) = &bridge.address
+            && !has_address(runner, &bridge.name, address).unwrap_or(false)
+        {
+            drift.push(format!("{} is missing address {address}", bridge.name));
+        }
+    }
+    for iface in &config.interfaces {
+        if let Some(address) = &iface.address
+            && !has_address(runner, &iface.name, address).unwrap_or(false)
+        {
+            drift.push(format!("{} is missing address {address}", iface.name));
+        }
+    }
+    drift
+}
+
+/// Idempotently bring every declared interface back to the document's state.
+pub fn heal_interfaces(config: &NetworkConfig, runner: &dyn Runner) -> Result<String, String> {
+    let mut steps = Vec::new();
+    apply_interfaces(config, runner, &mut steps);
+    reconcile_bridge_members(config, runner);
+    let failed: Vec<String> = steps
+        .into_iter()
+        .filter(|step| !step.ok)
+        .map(|step| step.detail)
+        .collect();
+    if failed.is_empty() {
+        Ok("interfaces healed".to_string())
+    } else {
+        Err(failed.join("; "))
+    }
 }
 
 /// Let the LAN be routed to the WAN.
@@ -615,9 +796,7 @@ fn apply_unbound(
                     }
                     None => {
                         crate::networking::store::copy_atomic_mode(src_path, mirror, Some(0o644))
-                            .map_err(|err| {
-                                format!("cannot write {}: {err}", mirror.display())
-                            })?;
+                            .map_err(|err| format!("cannot write {}: {err}", mirror.display()))?;
                     }
                 }
                 effective.dns.blocklist_file = Some(mirror.to_string_lossy().into_owned());
@@ -942,19 +1121,31 @@ fn sync_qos_dscp_live(config: &NetworkConfig, runner: &dyn Runner) -> Result<(),
     }
     let rules = nftables::qos_dscp_rules(config);
     if rules.is_empty() {
-        let chain_check = runner.call("nft", &["list", "chain", "inet", "stackstack", "qos_dscp"])?;
+        let chain_check =
+            runner.call("nft", &["list", "chain", "inet", "stackstack", "qos_dscp"])?;
         if chain_check.success() {
-            let flush = runner.call("nft", &["flush", "chain", "inet", "stackstack", "qos_dscp"])?;
+            let flush =
+                runner.call("nft", &["flush", "chain", "inet", "stackstack", "qos_dscp"])?;
             if !flush.success() {
-                return Err(format!("nft flush qos_dscp failed: {}", trimmed(&flush.combined())));
+                return Err(format!(
+                    "nft flush qos_dscp failed: {}",
+                    trimmed(&flush.combined())
+                ));
             }
         }
         return Ok(());
     }
-    let mut script = String::from(
-        "add chain inet stackstack qos_dscp { type filter hook forward priority mangle; policy accept; }\n\
-         flush chain inet stackstack qos_dscp\n",
-    );
+    let chain_exists = runner.call("nft", &["list", "chain", "inet", "stackstack", "qos_dscp"])?;
+    // `add chain` fails with "File exists" when the chain already exists, which
+    // would abort the whole `nft -f` transaction before the flush + rules are
+    // applied. Only create the chain when it is absent; otherwise flush it.
+    let mut script = if chain_exists.success() {
+        String::from("flush chain inet stackstack qos_dscp\n")
+    } else {
+        String::from(
+            "add chain inet stackstack qos_dscp { type filter hook forward priority mangle; policy accept; }\n",
+        )
+    };
     for rule in rules {
         script.push_str("add rule inet stackstack qos_dscp ");
         script.push_str(&rule);
@@ -965,7 +1156,10 @@ fn sync_qos_dscp_live(config: &NetworkConfig, runner: &dyn Runner) -> Result<(),
         .map_err(|err| format!("cannot write {}: {err}", script_path.display()))?;
     let out = runner.call("nft", &["-f", &script_path.to_string_lossy()])?;
     if !out.success() {
-        return Err(format!("nft apply qos_dscp failed: {}", trimmed(&out.combined())));
+        return Err(format!(
+            "nft apply qos_dscp failed: {}",
+            trimmed(&out.combined())
+        ));
     }
     Ok(())
 }
@@ -1092,6 +1286,7 @@ impl ApplyManager {
 
     /// Apply every subsystem. The returned report always covers all of them,
     /// even when some failed.
+    #[cfg(test)]
     pub async fn apply(
         &self,
         config: &NetworkConfig,
@@ -1136,6 +1331,7 @@ impl ApplyManager {
 
     /// Re-apply an already-committed network document on service startup
     /// without arming the 30-second UI rollback timer.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub async fn apply_boot(
         &self,
         config: &NetworkConfig,
@@ -1164,9 +1360,7 @@ impl ApplyManager {
             apply_sync(&blocking_config, &paths, runner.as_ref())
         })
         .await
-        .map_err(|err| {
-            crate::error::ApiError::internal(format!("apply task failed: {err}"))
-        })?;
+        .map_err(|err| crate::error::ApiError::internal(format!("apply task failed: {err}")))?;
 
         // Bind the DNS filter on this runtime: its listeners are tasks, and a
         // task must not be spawned onto a throwaway one. This happens after
@@ -1402,8 +1596,10 @@ mod tests {
 
     /// A throwaway document path in the same temp tree as `temp_paths`.
     fn config_path() -> PathBuf {
-        std::env::temp_dir()
-            .join(format!("stack-stack-apply-{}-network.json", std::process::id()))
+        std::env::temp_dir().join(format!(
+            "stack-stack-apply-{}-network.json",
+            std::process::id()
+        ))
     }
 
     fn temp_paths(name: &str) -> ApplyPaths {
@@ -1619,7 +1815,10 @@ mod tests {
             config_path(),
         );
 
-        let report = manager.apply_boot(&example_config()).await.expect("apply_boot");
+        let report = manager
+            .apply_boot(&example_config())
+            .await
+            .expect("apply_boot");
         assert!(report.pending.is_none());
         assert!(manager.pending().await.is_none());
         assert!(
@@ -1707,7 +1906,10 @@ mod tests {
         assert!(
             runner.calls().iter().any(|(prog, args)| {
                 prog == "iptables"
-                    && args.as_slice() == ["-I", "FORWARD", "1", "-i", "br0", "-o", "br0", "-j", "ACCEPT"]
+                    && args.as_slice()
+                        == [
+                            "-I", "FORWARD", "1", "-i", "br0", "-o", "br0", "-j", "ACCEPT",
+                        ]
             }),
             "expected intra-LAN bridge FORWARD rule: {:?}",
             runner.calls()
@@ -2110,8 +2312,7 @@ mod tests {
             .calls()
             .iter()
             .filter(|(p, a)| {
-                p == "systemctl"
-                    && (a == &["start", "hostapd"] || a == &["restart", "dnsmasq"])
+                p == "systemctl" && (a == &["start", "hostapd"] || a == &["restart", "dnsmasq"])
             })
             .count();
 
@@ -2121,12 +2322,89 @@ mod tests {
             .calls()
             .iter()
             .filter(|(p, a)| {
-                p == "systemctl"
-                    && (a == &["start", "hostapd"] || a == &["restart", "dnsmasq"])
+                p == "systemctl" && (a == &["start", "hostapd"] || a == &["restart", "dnsmasq"])
             })
             .count();
-        assert_eq!(starts_before, starts_after, "unchanged wifi/dhcp must not restart");
-        let wifi_step = second.steps.iter().find(|s| s.subsystem == "wifi").expect("wifi");
+        assert_eq!(
+            starts_before, starts_after,
+            "unchanged wifi/dhcp must not restart"
+        );
+        let wifi_step = second
+            .steps
+            .iter()
+            .find(|s| s.subsystem == "wifi")
+            .expect("wifi");
         assert!(wifi_step.detail.contains("unchanged"), "{wifi_step:?}");
+    }
+    #[test]
+    fn has_address_matches_the_exact_cidr_not_a_substring() {
+        // Regression: the old substring check treated 10.0.0.10/24 as the
+        // configured 10.0.0.1/24 and skipped assigning the bridge address.
+        let addr_json = r#"[{"ifname":"br0","addr_info":[
+            {"family":"inet","local":"10.0.0.10","prefixlen":24}
+        ]}]"#;
+        let runner = FakeRunner::new().respond_when("ip", "-j addr show", Some(0), addr_json, "");
+        assert!(
+            !has_address(&runner, "br0", "10.0.0.1/24").expect("query"),
+            "10.0.0.10/24 must not satisfy 10.0.0.1/24"
+        );
+        assert!(
+            has_address(&runner, "br0", "10.0.0.10/24").expect("query"),
+            "the exact address is recognised"
+        );
+    }
+
+    #[test]
+    fn interface_drift_flags_a_detached_member_and_missing_address() {
+        let links = r#"[
+            {"ifname":"eth1","flags":["UP","LOWER_UP"]},
+            {"ifname":"br0","flags":["UP","LOWER_UP"]}
+        ]"#;
+        let addrs = r#"[{"ifname":"br0","addr_info":[]}]"#;
+        let runner = FakeRunner::new()
+            .respond_when("ip", "-j link show", Some(0), links, "")
+            .respond_when("ip", "-j addr show", Some(0), addrs, "");
+        let drift = interface_drift(&example_config(), &runner);
+        assert!(
+            drift
+                .iter()
+                .any(|d| d.contains("eth1") && d.contains("not attached")),
+            "{drift:?}"
+        );
+        assert!(
+            drift
+                .iter()
+                .any(|d| d.contains("missing address 192.168.1.1/24")),
+            "{drift:?}"
+        );
+    }
+
+    #[test]
+    fn reconcile_reattaches_a_detached_bridge_member() {
+        let links = r#"[
+            {"ifname":"enp1s0","flags":["UP","LOWER_UP"]},
+            {"ifname":"enp1s0.20","flags":["UP","LOWER_UP"]},
+            {"ifname":"br0","flags":["UP","LOWER_UP"]}
+        ]"#;
+        let runner = FakeRunner::new()
+            .respond_when("ip", "-j link show", Some(0), links, "")
+            .respond_when(
+                "ip",
+                "-j addr show",
+                Some(0),
+                r#"[{"ifname":"br0","addr_info":[{"local":"192.168.1.1","prefixlen":24}]}]"#,
+                "",
+            )
+            .respond("ip", Some(0), "", "");
+        let mut config = example_config();
+        config.bridges[0].members = vec!["enp1s0.20".to_string()];
+        reconcile_bridge_members(&config, &runner);
+        assert!(
+            runner.calls().iter().any(|(p, a)| {
+                p == "ip" && a.windows(3).any(|w| w == ["link", "set", "enp1s0.20"])
+            }),
+            "{:?}",
+            runner.calls()
+        );
     }
 }

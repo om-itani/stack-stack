@@ -102,7 +102,10 @@ pub async fn tailscale_up(Json(payload): Json<TailscaleUpRequest>) -> impl IntoR
     match tokio::task::spawn_blocking(move || remote_access::tailscale_up(&payload)).await {
         Ok(Ok(msg)) => (StatusCode::OK, Json(ActionResult::ok(msg))),
         Ok(Err(err)) => (StatusCode::BAD_REQUEST, Json(ActionResult::err(err))),
-        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, Json(ActionResult::err(err.to_string()))),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ActionResult::err(err.to_string())),
+        ),
     }
 }
 
@@ -110,7 +113,10 @@ pub async fn tailscale_down() -> impl IntoResponse {
     match tokio::task::spawn_blocking(remote_access::tailscale_down).await {
         Ok(Ok(msg)) => (StatusCode::OK, Json(ActionResult::ok(msg))),
         Ok(Err(err)) => (StatusCode::BAD_REQUEST, Json(ActionResult::err(err))),
-        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, Json(ActionResult::err(err.to_string()))),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ActionResult::err(err.to_string())),
+        ),
     }
 }
 
@@ -118,7 +124,10 @@ pub async fn netbird_up(Json(payload): Json<NetBirdUpRequest>) -> impl IntoRespo
     match tokio::task::spawn_blocking(move || remote_access::netbird_up(&payload)).await {
         Ok(Ok(msg)) => (StatusCode::OK, Json(ActionResult::ok(msg))),
         Ok(Err(err)) => (StatusCode::BAD_REQUEST, Json(ActionResult::err(err))),
-        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, Json(ActionResult::err(err.to_string()))),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ActionResult::err(err.to_string())),
+        ),
     }
 }
 
@@ -126,6 +135,9 @@ pub async fn netbird_down() -> impl IntoResponse {
     match tokio::task::spawn_blocking(remote_access::netbird_down).await {
         Ok(Ok(msg)) => (StatusCode::OK, Json(ActionResult::ok(msg))),
         Ok(Err(err)) => (StatusCode::BAD_REQUEST, Json(ActionResult::err(err))),
-        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, Json(ActionResult::err(err.to_string()))),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ActionResult::err(err.to_string())),
+        ),
     }
 }

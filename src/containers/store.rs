@@ -193,7 +193,10 @@ pub async fn install(cfg: &Config, raw_id: &str) -> Result<String, ApiError> {
         let secrets =
             crate::services::secrets::load_secrets(std::path::Path::new(&cfg.app_secrets_path));
         let rendered = crate::services::secrets::interpolate_secrets(&compose, &secrets)?;
-        let temp_path = dir.join(format!(".docker-compose.{}.rendered.tmp", std::process::id()));
+        let temp_path = dir.join(format!(
+            ".docker-compose.{}.rendered.tmp",
+            std::process::id()
+        ));
         std::fs::write(&temp_path, rendered.as_bytes())
             .map_err(|err| ApiError::internal(format!("cannot write temporary compose: {err}")))?;
         #[cfg(unix)]

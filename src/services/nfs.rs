@@ -108,7 +108,9 @@ impl NfsConfig {
             let trimmed_path = export.path.trim();
             if trimmed_path.is_empty()
                 || !trimmed_path.starts_with('/')
-                || trimmed_path.chars().any(|c| c.is_control() || c.is_whitespace())
+                || trimmed_path
+                    .chars()
+                    .any(|c| c.is_control() || c.is_whitespace())
             {
                 problems.push(Problem {
                     field: format!("{field}.path"),

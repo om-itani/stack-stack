@@ -82,7 +82,12 @@ export function createLogsPage(): PageHandle {
 
   let state: LogsState | null = null;
   let entries: LogEntry[] = [];
-  let unit = "";
+
+  type LogsTab = "system" | "audit";
+  const segs = getSegments();
+  let activeTab: LogsTab = segs[0] === "logs" && segs[1] === "audit" ? "audit" : "system";
+  const initialUnit = activeTab === "system" && segs[2] === "unit" && segs[3] ? segs[3] : "";
+  let unit = initialUnit;
   let priority = "";
   let lines = 200;
   let filter = "";
@@ -92,10 +97,6 @@ export function createLogsPage(): PageHandle {
   let status = "";
   let loaded = false;
   let socket: WebSocket | null = null;
-
-  type LogsTab = "system" | "audit";
-  const segs = getSegments();
-  let activeTab: LogsTab = segs[0] === "logs" && segs[1] === "audit" ? "audit" : "system";
   let auditEntries: AuditEntry[] = [];
   let auditQuery = "";
   let auditActor = "";
@@ -371,6 +372,9 @@ export function createLogsPage(): PageHandle {
     if (next !== activeTab) {
       setTab(next, false);
     }
+    if (next === "system" && segments[2] === "unit" && segments[3]) {
+      switchUnit(segments[3]);
+    }
   });
 
   const auditRowCache = new WeakMap<AuditEntry, HTMLElement>();
@@ -631,8 +635,9 @@ export function createLogsPage(): PageHandle {
       return;
     }
 
-    socket.onmessage = (event) => {
-      if (typeof event.data !== "string") return;
+    const thisSocket = socket;
+    thisSocket.onmessage = (event) => {
+      if (socket !== thisSocket || typeof event.data !== "string") return;
       try {
         const parsed = JSON.parse(event.data) as { type?: string; line?: string; data?: string };
         if (parsed.type === "line" && typeof parsed.line === "string") {
@@ -646,7 +651,10 @@ export function createLogsPage(): PageHandle {
       }
     };
 
-    socket.onclose = () => {
+    thisSocket.onclose = () => {
+      // Ignore a superseded socket's close: replacing the stream must not
+      // flip the new follow state to "ended".
+      if (socket !== thisSocket) return;
       follow = false;
       status = "live follow ended";
       renderChrome();

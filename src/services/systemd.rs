@@ -221,6 +221,7 @@ fn active_memory_for_cgroup(memory_current: u64, control_group: Option<&str>) ->
     memory_current
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn subtract_file_cache(memory_current: u64, memory_stat: &str) -> u64 {
     for line in memory_stat.lines() {
         if let Some(rest) = line.strip_prefix("file ")

@@ -564,7 +564,7 @@ export function createUsersPage(): PageHandle {
                 challenge: b64uToBytes(opts.challenge),
                 rp: { id: opts.rp_id, name: opts.rp_name },
                 user: {
-                  id: new TextEncoder().encode(opts.user_id),
+                  id: b64uToBytes(opts.user_id),
                   name: opts.user_name,
                   displayName: opts.user_name,
                 },
