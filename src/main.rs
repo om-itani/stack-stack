@@ -127,18 +127,55 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
-    // Adopt the compiled blocklist and, when the built-in filter is configured,
-    // bring it up on `:53`. This is the steady-state resume path: the data file
-    // already exists, so the filter is serving within one boot with no fetch.
+    // Reconcile committed network configuration (VLANs, bridges, firewall,
+    // DHCP, Unbound + `:53` filter, Wi-Fi AP, tunnel, SQM) on service boot
+    // so power-cycling the host never drops LAN/Wi-Fi DHCP or firewall rules.
     {
         let boot_state = app_state.clone();
         tokio::spawn(async move {
             let path = boot_state.network.config_path.clone();
+            let has_file = path.is_file();
             let (net_cfg, err) =
                 tokio::task::spawn_blocking(move || networking::store::load(&path))
                     .await
                     .unwrap_or_default();
-            if err.is_some() || !net_cfg.dns.enabled {
+            if err.is_some() {
+                return;
+            }
+
+            #[cfg(unix)]
+            if has_file
+                && net_cfg != networking::model::NetworkConfig::default()
+                && net_cfg.validate().is_empty()
+            {
+                match boot_state.network.apply.apply_boot(&net_cfg).await {
+                    Ok(report) => {
+                        let failed: Vec<&str> = report
+                            .steps
+                            .iter()
+                            .filter(|s| !s.ok)
+                            .map(|s| s.subsystem.as_str())
+                            .collect();
+                        if failed.is_empty() {
+                            tracing::info!(
+                                steps = report.steps.len(),
+                                "restored network stack on boot"
+                            );
+                        } else {
+                            for step in report.steps.iter().filter(|s| !s.ok) {
+                                tracing::warn!(
+                                    subsystem = %step.subsystem,
+                                    detail = %step.detail,
+                                    "network boot restore step failed"
+                                );
+                            }
+                        }
+                    }
+                    Err(err) => tracing::warn!(%err, "failed to restore network stack on boot"),
+                }
+            }
+
+            if !net_cfg.dns.enabled {
                 return;
             }
             boot_state
@@ -158,35 +195,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .await;
             }
 
-            #[cfg(unix)]
+            #[cfg(not(unix))]
             if net_cfg.dns.filter_active() {
-                let runner = boot_state.network.runner.clone();
                 let addrs = networking::dns_filter::listen_addrs(&net_cfg.dns);
-                // Unbound may still be on `:53` from a previous legacy run, so
-                // repair it first; that moves it to the internal port and then
-                // the filter can bind `:53`.
-                let internal = net_cfg.dns.internal_port;
-                let stale = tokio::task::spawn_blocking(move || {
-                    let conf =
-                        std::fs::read_to_string("/etc/unbound/unbound.conf.d/stack-stack.conf")
-                            .unwrap_or_default();
-                    // Unbound is only in the right shape when it is on the
-                    // internal port and carries no blocklist include.
-                    let wrong_port = !conf.contains(&format!("port: {internal}"));
-                    let stale_include = conf.contains("unbound-blocklist");
-                    let active = runner
-                        .call("systemctl", &["is-active", "unbound"])
-                        .map(|o| o.success())
-                        .unwrap_or(false);
-                    wrong_port || stale_include || !active
-                })
-                .await
-                .unwrap_or(true);
-                if stale {
-                    if let Ok(step) = boot_state.network.apply.apply_dns(&net_cfg).await {
-                        tracing::info!(ok = step.ok, detail = %step.detail, "repaired unbound DNS on boot");
-                    }
-                }
                 match boot_state
                     .network
                     .dns_filter
@@ -199,26 +210,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                         "built-in DNS filter resumed on boot"
                     ),
                     Err(err) => tracing::warn!(%err, "could not resume the built-in DNS filter on boot"),
-                }
-            } else {
-                // Legacy mode: keep Unbound honest about the include and
-                // self-heal a stopped daemon.
-                #[cfg(unix)]
-                {
-                    let runner = boot_state.network.runner.clone();
-                    let active = tokio::task::spawn_blocking(move || {
-                        runner
-                            .call("systemctl", &["is-active", "unbound"])
-                            .map(|o| o.success())
-                            .unwrap_or(false)
-                    })
-                    .await
-                    .unwrap_or(false);
-                    if !active
-                        && let Ok(step) = boot_state.network.apply.apply_dns(&net_cfg).await
-                    {
-                        tracing::info!(ok = step.ok, detail = %step.detail, "repaired unbound DNS on boot");
-                    }
                 }
             }
         });

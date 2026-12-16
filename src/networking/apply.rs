@@ -187,19 +187,23 @@ fn apply_interfaces(config: &NetworkConfig, runner: &dyn Runner, steps: &mut Vec
                 created.push(bridge.name.clone());
             }
 
+            let mut member_err: Option<String> = None;
             for member in &bridge.members {
                 // Move any address off the member. `ip link set master` refuses
                 // otherwise, and leaving it would put two interfaces on one
                 // subnet.
                 let _ = runner.call("ip", &["addr", "flush", "dev", member]);
-                let enslave =
-                    runner.call("ip", &["link", "set", member, "master", &bridge.name])?;
-                if !enslave.success() {
-                    return Err(format!(
-                        "cannot attach {member} to {}: {}",
-                        bridge.name,
-                        trimmed(&enslave.combined())
-                    ));
+                match runner.call("ip", &["link", "set", member, "master", &bridge.name]) {
+                    Ok(enslave) if enslave.success() => {}
+                    Ok(enslave) if member_err.is_none() => {
+                        member_err = Some(format!(
+                            "cannot attach {member} to {}: {}",
+                            bridge.name,
+                            trimmed(&enslave.combined())
+                        ));
+                    }
+                    Err(err) if member_err.is_none() => member_err = Some(err),
+                    _ => {}
                 }
             }
 
@@ -214,6 +218,10 @@ fn apply_interfaces(config: &NetworkConfig, runner: &dyn Runner, steps: &mut Vec
 
             if let Some(address) = &bridge.address {
                 ensure_address(runner, &bridge.name, address)?;
+            }
+
+            if let Some(err) = member_err {
+                return Err(err);
             }
         }
 
@@ -1042,6 +1050,47 @@ impl ApplyManager {
         previous_config: Option<(PathBuf, Option<Vec<u8>>)>,
     ) -> Result<ApplyReport, crate::error::ApiError> {
         let generation = self.generation.fetch_add(1, Ordering::Relaxed);
+        let applied = self.run_apply(config).await?;
+
+        let mut pending_info = None;
+        if let Some(previous) = applied.rollback {
+            let expires_at = Instant::now() + self.window;
+            {
+                let mut guard = self.state.lock().await;
+                *guard = Some(Pending {
+                    generation,
+                    expires_at,
+                    previous_ruleset: previous,
+                    previous_config,
+                });
+            }
+            self.spawn_expiry(generation);
+            pending_info = Some(PendingInfo {
+                generation,
+                expires_in_s: self.window.as_secs(),
+            });
+        }
+
+        Ok(ApplyReport {
+            steps: applied.steps,
+            pending: pending_info,
+        })
+    }
+
+    /// Re-apply an already-committed network document on service startup
+    /// without arming the 30-second UI rollback timer.
+    pub async fn apply_boot(
+        &self,
+        config: &NetworkConfig,
+    ) -> Result<ApplyReport, crate::error::ApiError> {
+        let applied = self.run_apply(config).await?;
+        Ok(ApplyReport {
+            steps: applied.steps,
+            pending: None,
+        })
+    }
+
+    async fn run_apply(&self, config: &NetworkConfig) -> Result<Applied, crate::error::ApiError> {
         let config = config.clone();
         let paths = Arc::clone(&self.paths);
         let runner = Arc::clone(&self.runner);
@@ -1069,29 +1118,7 @@ impl ApplyManager {
             .steps
             .push(self.apply_filter_step(&config, &config_path).await);
 
-        let mut pending_info = None;
-        if let Some(previous) = applied.rollback {
-            let expires_at = Instant::now() + self.window;
-            {
-                let mut guard = self.state.lock().await;
-                *guard = Some(Pending {
-                    generation,
-                    expires_at,
-                    previous_ruleset: previous,
-                    previous_config,
-                });
-            }
-            self.spawn_expiry(generation);
-            pending_info = Some(PendingInfo {
-                generation,
-                expires_in_s: self.window.as_secs(),
-            });
-        }
-
-        Ok(ApplyReport {
-            steps: applied.steps,
-            pending: pending_info,
-        })
+        Ok(applied)
     }
 
     /// Apply only the DNS subsystem.
@@ -1520,6 +1547,30 @@ mod tests {
         assert!(
             !runner.ran_with("nft", &["flush", "ruleset"]),
             "must never flush unrelated tables"
+        );
+    }
+
+    #[tokio::test]
+    async fn boot_apply_does_not_arm_firewall_rollback() {
+        let paths = temp_paths("boot");
+        let runner = Arc::new(FakeRunner::new().respond("nft", Some(0), "old ruleset\n", ""));
+        let manager = ApplyManager::new(
+            paths,
+            Arc::clone(&runner) as Arc<dyn Runner>,
+            Duration::from_secs(60),
+            DnsFilter::new(),
+            config_path(),
+        );
+
+        let report = manager.apply_boot(&example_config()).await.expect("apply_boot");
+        assert!(report.pending.is_none());
+        assert!(manager.pending().await.is_none());
+        assert!(
+            report
+                .steps
+                .iter()
+                .find(|s| s.subsystem == "firewall")
+                .is_some_and(|s| s.ok)
         );
     }
 
