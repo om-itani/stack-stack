@@ -300,27 +300,58 @@ fn apply_forwarding(config: &NetworkConfig, runner: &dyn Runner, steps: &mut Vec
         let mut added = Vec::new();
         for net in networks {
             let source = net.to_string();
-            // Already present? `iptables -C` exits 0 only for an exact match.
-            let exists = runner.call(
-                "iptables",
-                &["-C", "FORWARD", "-s", &source, "-o", &wan, "-j", "ACCEPT"],
-            )?;
-            if exists.success() {
-                continue;
+            if ensure_iptables_rule(
+                runner,
+                "FORWARD",
+                &["-s", &source, "-o", &wan, "-j", "ACCEPT"],
+                &format!("forwarding for {source}"),
+            )? {
+                added.push(source);
             }
-            let insert = runner.call(
-                "iptables",
+        }
+
+        // UFW + Docker (`br_netfilter`) install `iptables` `INPUT`/`FORWARD`
+        // DROP policies alongside our `nftables` table. Mirror the `nftables`
+        // trust of LAN bridge interfaces so intra-bridge discovery/multicast
+        // (e.g. `br0 -> br0` UDP broadcast/mDNS/SSDP) and LAN->host services
+        // (e.g. HTTP/3 QUIC UDP/443) are not dropped by UFW while WAN remains
+        // locked down.
+        for lan in config.lan_interfaces() {
+            if ensure_iptables_rule(
+                runner,
+                "FORWARD",
+                &["-i", &lan, "-o", &lan, "-j", "ACCEPT"],
+                &format!("intra-LAN bridge forwarding on {lan}"),
+            )? {
+                added.push(format!("{lan}<->{lan}"));
+            }
+            if ensure_iptables_rule(
+                runner,
+                "FORWARD",
                 &[
-                    "-I", "FORWARD", "1", "-s", &source, "-o", &wan, "-j", "ACCEPT",
+                    "-i",
+                    &wan,
+                    "-o",
+                    &lan,
+                    "-m",
+                    "conntrack",
+                    "--ctstate",
+                    "RELATED,ESTABLISHED",
+                    "-j",
+                    "ACCEPT",
                 ],
-            )?;
-            if !insert.success() {
-                return Err(format!(
-                    "cannot permit forwarding for {source}: {}",
-                    trimmed(&insert.combined())
-                ));
+                &format!("return forwarding to {lan}"),
+            )? {
+                added.push(format!("{wan}->{lan}"));
             }
-            added.push(source);
+            if ensure_iptables_rule(
+                runner,
+                "INPUT",
+                &["-i", &lan, "-j", "ACCEPT"],
+                &format!("LAN input on {lan}"),
+            )? {
+                added.push(format!("in:{lan}"));
+            }
         }
 
         Ok(if added.is_empty() {
@@ -330,6 +361,32 @@ fn apply_forwarding(config: &NetworkConfig, runner: &dyn Runner, steps: &mut Vec
         })
     })();
     step(steps, "forwarding", outcome);
+}
+
+fn ensure_iptables_rule(
+    runner: &dyn Runner,
+    chain: &str,
+    spec: &[&str],
+    label: &str,
+) -> Result<bool, String> {
+    let mut check = Vec::with_capacity(spec.len() + 2);
+    check.extend(["-C", chain]);
+    check.extend_from_slice(spec);
+    if runner.call("iptables", &check)?.success() {
+        return Ok(false);
+    }
+
+    let mut insert = Vec::with_capacity(spec.len() + 3);
+    insert.extend(["-I", chain, "1"]);
+    insert.extend_from_slice(spec);
+    let res = runner.call("iptables", &insert)?;
+    if !res.success() {
+        return Err(format!(
+            "cannot permit {label}: {}",
+            trimmed(&res.combined())
+        ));
+    }
+    Ok(true)
 }
 
 fn step(steps: &mut Vec<StepResult>, subsystem: &str, result: Result<String, String>) {
@@ -1645,6 +1702,22 @@ mod tests {
                     && args.iter().any(|a| a == "eth0")
             }),
             "expected an iptables insert for the LAN out the WAN: {:?}",
+            runner.calls()
+        );
+        assert!(
+            runner.calls().iter().any(|(prog, args)| {
+                prog == "iptables"
+                    && args.as_slice() == ["-I", "FORWARD", "1", "-i", "br0", "-o", "br0", "-j", "ACCEPT"]
+            }),
+            "expected intra-LAN bridge FORWARD rule: {:?}",
+            runner.calls()
+        );
+        assert!(
+            runner.calls().iter().any(|(prog, args)| {
+                prog == "iptables"
+                    && args.as_slice() == ["-I", "INPUT", "1", "-i", "br0", "-j", "ACCEPT"]
+            }),
+            "expected LAN INPUT accept rule: {:?}",
             runner.calls()
         );
     }
