@@ -5,6 +5,8 @@
 //! gets a compose document and deploys it through the existing stack path, so a
 //! tunnel failure can never leave stack-stack itself unreachable.
 
+use std::path::Path;
+
 use axum::Json;
 use axum::extract::State;
 use axum::response::IntoResponse;
@@ -321,27 +323,39 @@ pub async fn deploy(
             }
         }
     }
-    // Preserve ports already published on `stack-stack-vpn` (e.g. 8080:8080 for
-    // `network_mode: "container:stack-stack-vpn"` workloads whose own ports are empty).
+    // Preserve ONLY actually published ports (`p.public`) already on
+    // `stack-stack-vpn`, ignoring Gluetun's unmapped EXPOSE proxy ports
+    // (8888, 8388) and loopback control server (8000).
     if let Some(sc) = containers
         .iter()
         .find(|c| c.name.trim_start_matches('/') == vpn_outbound::SIDECAR_NAME)
     {
         for p in &sc.ports {
-            let host_p = p.public.unwrap_or(p.private);
-            if host_p != 8000 && !ports.contains(&(host_p, p.private)) {
+            if let Some(host_p) = p.public
+                && host_p != 8000
+                && host_p != 8888
+                && host_p != 8388
+                && !ports.contains(&(host_p, p.private))
+            {
                 ports.push((host_p, p.private));
             }
         }
     }
-    // Also retain ports from any prior stack-stack-vpn compose on disk when re-enabling after stop.
     let existing_compose = std::path::Path::new(&state.config.stacks_dir)
         .join(vpn_outbound::SIDECAR_NAME)
         .join("docker-compose.yml");
     if let Ok(raw) = std::fs::read_to_string(&existing_compose) {
         for (hp, cp) in parse_compose_ports(&raw) {
-            if hp != 8000 && !ports.contains(&(hp, cp)) {
+            if hp != 8000 && hp != 8888 && hp != 8388 && !ports.contains(&(hp, cp)) {
                 ports.push((hp, cp));
+            }
+        }
+    }
+    let dependent_stacks = find_vpn_dependent_stacks(std::path::Path::new(&state.config.stacks_dir));
+    for (_, _, webui_ports) in &dependent_stacks {
+        for p in webui_ports {
+            if !ports.contains(&(*p, *p)) {
+                ports.push((*p, *p));
             }
         }
     }
@@ -357,11 +371,173 @@ pub async fn deploy(
     let extra_nets: Vec<&str> = if has_media_net { vec!["media"] } else { Vec::new() };
 
     let yaml = vpn_outbound::render_sidecar_only_compose_with_networks(&config, &ports, &extra_nets);
-    let output =
+    let mut output =
         crate::containers::store::deploy_stack(&state.config, vpn_outbound::SIDECAR_NAME, &yaml)
             .await?;
+
+    // Any container using `network_mode: "container:stack-stack-vpn"` binds to
+    // the old container UUID; recreate those services onto the fresh container.
+    for (stack_name, services, _) in dependent_stacks {
+        if let Ok(msg) = recreate_dependent_services(
+            std::path::Path::new(&state.config.stacks_dir),
+            &stack_name,
+            &services,
+        )
+        .await
+            && !msg.is_empty()
+        {
+            output.push('\n');
+            output.push_str(&msg);
+        }
+    }
+
     vpn_outbound::save(&state.vpn_outbound_path, &config)?;
     Ok(Json(DeploySidecarResponse { ok: true, output }))
+}
+
+/// Find compose stacks with services using `network_mode: "container:stack-stack-vpn"`,
+/// returning `(stack_name, service_names, discovered_webui_ports)`.
+fn find_vpn_dependent_stacks(stacks_dir: &Path) -> Vec<(String, Vec<String>, Vec<u16>)> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(stacks_dir) else {
+        return out;
+    };
+    let needle = format!("container:{}", vpn_outbound::SIDECAR_NAME);
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !path.is_dir() || name == vpn_outbound::SIDECAR_NAME {
+            continue;
+        }
+        let compose = path.join("docker-compose.yml");
+        let Ok(raw) = std::fs::read_to_string(&compose) else {
+            continue;
+        };
+        if !raw.contains(&needle) {
+            continue;
+        }
+        let mut services = Vec::new();
+        let mut webui_ports = Vec::new();
+        let mut in_services = false;
+        let mut current_svc: Option<String> = None;
+        let mut current_uses_vpn = false;
+        let mut current_ports: Vec<u16> = Vec::new();
+
+        let flush = |svc: Option<String>,
+                     uses_vpn: bool,
+                     svc_ports: &mut Vec<u16>,
+                     out_svcs: &mut Vec<String>,
+                     out_ports: &mut Vec<u16>| {
+            if uses_vpn {
+                if let Some(s) = svc {
+                    out_svcs.push(s);
+                }
+                for p in svc_ports.drain(..) {
+                    if !out_ports.contains(&p) {
+                        out_ports.push(p);
+                    }
+                }
+            } else {
+                svc_ports.clear();
+            }
+        };
+
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let indent = line.len() - line.trim_start().len();
+            if indent == 0 {
+                in_services = trimmed == "services:";
+                if !in_services {
+                    flush(
+                        current_svc.take(),
+                        current_uses_vpn,
+                        &mut current_ports,
+                        &mut services,
+                        &mut webui_ports,
+                    );
+                    current_uses_vpn = false;
+                }
+                continue;
+            }
+            if !in_services {
+                continue;
+            }
+            if indent == 2 && trimmed.ends_with(':') {
+                flush(
+                    current_svc.take(),
+                    current_uses_vpn,
+                    &mut current_ports,
+                    &mut services,
+                    &mut webui_ports,
+                );
+                current_svc = Some(trimmed.trim_end_matches(':').trim().to_string());
+                current_uses_vpn = false;
+                continue;
+            }
+            if trimmed.contains(&needle) {
+                current_uses_vpn = true;
+            }
+            if let Some((k, v)) = trimmed.split_once(':')
+                && k.trim() == "WEBUI_PORT"
+                && let Ok(port) = v.trim().trim_matches('"').trim_matches('\'').parse::<u16>()
+            {
+                current_ports.push(port);
+            }
+        }
+        flush(
+            current_svc.take(),
+            current_uses_vpn,
+            &mut current_ports,
+            &mut services,
+            &mut webui_ports,
+        );
+        if !services.is_empty() {
+            out.push((name, services, webui_ports));
+        }
+    }
+    out
+}
+
+async fn recreate_dependent_services(
+    stacks_dir: &Path,
+    stack_name: &str,
+    services: &[String],
+) -> Result<String, ApiError> {
+    let dir = stacks_dir.join(stack_name);
+    let svcs = services.to_vec();
+    let name = stack_name.to_string();
+    tokio::task::spawn_blocking(move || {
+        let mut args = vec![
+            "compose".to_string(),
+            "-p".to_string(),
+            name.clone(),
+            "-f".to_string(),
+            "docker-compose.yml".to_string(),
+            "up".to_string(),
+            "-d".to_string(),
+            "--force-recreate".to_string(),
+        ];
+        args.extend(svcs);
+        let out = std::process::Command::new("docker")
+            .args(&args)
+            .current_dir(&dir)
+            .output()
+            .map_err(|e| ApiError::internal(format!("failed to reattach {name}: {e}")))?;
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if !out.status.success() {
+            return Err(ApiError::internal(format!("reattach {name} failed: {}", text.trim())));
+        }
+        Ok(text.trim().to_string())
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("reattach task failed: {e}")))?
 }
 
 fn parse_compose_ports(yaml: &str) -> Vec<(u16, u16)> {

@@ -81,6 +81,7 @@ export function createContainersPage(): PageHandle {
     grouped = !grouped;
     localStorage.setItem("stack-stack:container-grouping", grouped ? "on" : "off");
     groupToggle.classList.toggle("btn-primary", grouped);
+    renderStacks(lastContainers);
     render(lastContainers);
   }, "default", true);
   groupToggle.title = "Group containers by their compose project";
@@ -268,7 +269,7 @@ export function createContainersPage(): PageHandle {
     }
   }
 
-  /** One header per compose project, with a live count. */
+  /** One header per compose project, with a live count and any stack controls. */
   function groupHeaders(containers: Container[]): Map<string, HTMLElement> {
     const counts = new Map<string, number>();
     for (const container of containers) {
@@ -278,22 +279,38 @@ export function createContainersPage(): PageHandle {
     const headers = new Map<string, HTMLElement>();
     for (const [key, total] of counts) {
       const label = total === 1 ? "1 container" : total + " containers";
+      const stack = stacks.find((s) => s.name === key);
       const existing = existingHeaders.get(key);
       if (existing) {
         const meta = existing.querySelector("[data-count]");
         if (meta) meta.textContent = label;
+        const actionsSlot = existing.querySelector<HTMLElement>("[data-stack-actions]");
+        if (actionsSlot) {
+          actionsSlot.replaceChildren();
+          if (stack) {
+            actionsSlot.append(buildStackActions(stack, true));
+          }
+        }
         headers.set(key, existing);
         continue;
       }
       const header = el("div", {
-        class: "col-span-full flex items-baseline gap-2 border-b border-white/5 pb-1 pt-1",
+        class: "col-span-full flex flex-wrap items-center gap-2 border-b border-white/5 pb-1.5 pt-1",
       });
+      const actionsSlot = el("span", {
+        class: "ml-auto flex flex-wrap items-center gap-1.5",
+        "data-stack-actions": "true",
+      });
+      if (stack) {
+        actionsSlot.append(buildStackActions(stack, true));
+      }
       header.append(
         el("span", {
           class: "text-[11px] font-semibold uppercase tracking-[0.12em] text-neutral-400",
           text: key,
         }),
         el("span", { class: "tabular text-[10px] text-neutral-600", "data-count": "true", text: label }),
+        actionsSlot,
       );
       headers.set(key, header);
     }
@@ -717,6 +734,89 @@ export function createContainersPage(): PageHandle {
     );
 
   /// One row per operator-authored stack, with the state of each of its
+  function buildStackActions(stack: StackInfo, running: boolean): HTMLElement {
+    const actions = el("span", { class: "flex flex-wrap items-center gap-1.5" });
+    const edit = btn("edit", () =>
+      openEditor({ name: stack.name, compose: stack.compose, lockName: true }), "ghost", true);
+    const redeploy = btn(
+      running ? "redeploy" : "deploy",
+      () => void run(() => stacksApi.create(stack.name, stack.compose), `deploying ${stack.name}…`),
+      "default",
+      true,
+    );
+    redeploy.disabled = busy;
+    const removeBtn = btn("remove", () => {
+      void confirmDialog({
+        title: "Remove stack",
+        message: `"${stack.name}" and its containers are stopped and removed. Compose volumes it created are deleted, so any data kept inside a container is lost.`,
+        confirmLabel: "Remove stack",
+        danger: true,
+      }).then((confirmed) => {
+        if (!confirmed) return;
+        void run(() => stacksApi.remove(stack.name), `removing ${stack.name}…`);
+      });
+    }, "danger", true);
+    removeBtn.disabled = busy;
+    const forceBtn = btn("force remove", () => {
+      void confirmDialog({
+        title: "Force remove",
+        message: `The compose file for "${stack.name}" is deleted without stopping its containers first, so any that are running keep running untracked. Use this only when a normal removal failed.`,
+        confirmLabel: "Force remove",
+        danger: true,
+      }).then((confirmed) => {
+        if (!confirmed) return;
+        void run(() => stacksApi.remove(stack.name, true), `force-removing ${stack.name}…`);
+      });
+    }, "danger", true);
+    forceBtn.disabled = busy;
+    const update = updates.find((row) => row.id === stack.name);
+    const schedule = dropdown(
+      update?.schedule ?? "manual",
+      [
+        { value: "manual", label: "auto-update off" },
+        { value: "daily", label: "auto-update daily" },
+        { value: "weekly", label: "auto-update weekly" },
+      ],
+      (value) => {
+        void updatesApi
+          .configure(stack.name, value !== "manual", value as UpdateSchedule)
+          .then((next) => {
+            updates = next.entries;
+            setStatus(`${stack.name}: auto-update ${value}`, "ok");
+            renderStacks(lastContainers);
+          })
+          .catch((err) => setStatus(errorText(err), "error"));
+      },
+      "auto-update",
+    );
+    schedule.root.style.minWidth = "8.5rem";
+    const scheduleTrigger = schedule.root.querySelector<HTMLButtonElement>(".dd-trigger");
+    if (scheduleTrigger) {
+      scheduleTrigger.disabled = busy;
+      scheduleTrigger.classList.add("btn-sm");
+    }
+    const checkBtn = btn("check updates", () => void runUpdate(() => updatesApi.check(stack.name)), "default", true);
+    checkBtn.disabled = busy;
+    const rollbackBtn = btn("rollback", () => {
+      void confirmDialog({
+        title: "Roll back",
+        message: `"${stack.name}" is redeployed from the image version it ran before the last update, and its compose file is rewritten to pin that version.`,
+        confirmLabel: "Roll back",
+      }).then((confirmed) => {
+        if (!confirmed) return;
+        void runUpdate(() => updatesApi.rollback(stack.name));
+      });
+    }, "default", true);
+    rollbackBtn.disabled = busy;
+    rollbackBtn.hidden = !update?.previous_digest;
+
+    actions.append(edit, redeploy, schedule.root, checkBtn, rollbackBtn, removeBtn, forceBtn);
+    if (update?.update_available) {
+      actions.append(badge("update available", "warn"));
+    }
+    return actions;
+  }
+
   /// containers (matched by the compose project the daemon reports).
   function renderStacks(containers: Container[]): void {
     // Members and per-stack update state fully determine the panels. When the
@@ -730,6 +830,7 @@ export function createContainersPage(): PageHandle {
       byStack.set(container.stack, list);
     }
     const sig = JSON.stringify([
+      grouped,
       stacks.map((s) => [s.name, s.compose]),
       stacks.map((s) => {
         const members = byStack.get(s.name) ?? [];
@@ -744,7 +845,7 @@ export function createContainersPage(): PageHandle {
       }),
       busy,
     ]);
-    if (sig === lastStacksSig && stacksHost.childElementCount > 0) {
+    if (sig === lastStacksSig && lastStacksSig !== "") {
       return;
     }
     lastStacksSig = sig;
@@ -755,6 +856,11 @@ export function createContainersPage(): PageHandle {
     }
     for (const stack of stacks) {
       const members = byStack.get(stack.name) ?? [];
+      // When grouped mode is active, stacks that already have containers live
+      // in their group header directly — don't duplicate them above the grid.
+      if (grouped && members.length > 0) {
+        continue;
+      }
       const panel = document.createElement("section");
       panel.className = "panel flex flex-col";
 
@@ -773,90 +879,8 @@ export function createContainersPage(): PageHandle {
         ? `stack · ${members.length} container${members.length === 1 ? "" : "s"}`
         : "stack · not running";
 
-      const actions = document.createElement("span");
-      actions.className = "ml-auto flex flex-wrap items-center gap-1.5";
-      const edit = btn("edit", () =>
-        openEditor({ name: stack.name, compose: stack.compose, lockName: true }), "ghost", true);
-      const redeploy = btn(
-        running ? "redeploy" : "deploy",
-        () => void run(() => stacksApi.create(stack.name, stack.compose), `deploying ${stack.name}…`),
-      );
-      redeploy.disabled = busy;
-      const removeBtn = btn("remove", () => {
-        void confirmDialog({
-          title: "Remove stack",
-          message: `"${stack.name}" and its containers are stopped and removed. Compose volumes it created are deleted, so any data kept inside a container is lost.`,
-          confirmLabel: "Remove stack",
-          danger: true,
-        }).then((confirmed) => {
-          if (!confirmed) return;
-          void run(() => stacksApi.remove(stack.name), `removing ${stack.name}…`);
-        });
-      }, "danger", true);
-      removeBtn.disabled = busy;
-      // Force removal skips `down`, so it is only offered behind its own, more
-      // explicit confirmation.
-      const forceBtn = btn("force remove", () => {
-        void confirmDialog({
-          title: "Force remove",
-          message: `The compose file for "${stack.name}" is deleted without stopping its containers first, so any that are running keep running untracked. Use this only when a normal removal failed.`,
-          confirmLabel: "Force remove",
-          danger: true,
-        }).then((confirmed) => {
-          if (!confirmed) return;
-          void run(() => stacksApi.remove(stack.name, true), `force-removing ${stack.name}…`);
-        });
-      }, "danger", true);
-      forceBtn.disabled = busy;
-      // Auto-update is opt-in per stack and defaults to off. Only a stack can be
-      // checked, redeployed and rolled back; a standalone container cannot.
-      const update = updates.find((row) => row.id === stack.name);
-      const schedule = dropdown(
-        update?.schedule ?? "manual",
-        [
-          { value: "manual", label: "auto-update off" },
-          { value: "daily", label: "auto-update daily" },
-          { value: "weekly", label: "auto-update weekly" },
-        ],
-        (value) => {
-          void updatesApi
-            .configure(stack.name, value !== "manual", value as UpdateSchedule)
-            .then((next) => {
-              updates = next.entries;
-              setStatus(`${stack.name}: auto-update ${value}`, "ok");
-              renderStacks(lastContainers);
-            })
-            .catch((err) => setStatus(errorText(err), "error"));
-        },
-        "auto-update",
-      );
-      schedule.root.style.minWidth = "8.5rem";
-      const scheduleTrigger = schedule.root.querySelector<HTMLButtonElement>(".dd-trigger");
-      if (scheduleTrigger) {
-        scheduleTrigger.disabled = busy;
-        scheduleTrigger.classList.add("btn-sm");
-      }
-
-      const checkBtn = btn("check updates", () => void runUpdate(() => updatesApi.check(stack.name)), "default", true);
-      checkBtn.disabled = busy;
-
-      const rollbackBtn = btn("rollback", () => {
-        void confirmDialog({
-          title: "Roll back",
-          message: `"${stack.name}" is redeployed from the image version it ran before the last update, and its compose file is rewritten to pin that version.`,
-          confirmLabel: "Roll back",
-        }).then((confirmed) => {
-          if (!confirmed) return;
-          void runUpdate(() => updatesApi.rollback(stack.name));
-        });
-      }, "default", true);
-      rollbackBtn.disabled = busy;
-      rollbackBtn.hidden = !update?.previous_digest;
-
-      actions.append(edit, redeploy, schedule.root, checkBtn, rollbackBtn, removeBtn, forceBtn);
-      if (update?.update_available) {
-        actions.append(badge("update available", "warn"));
-      }
+      const actions = buildStackActions(stack, running);
+      actions.classList.add("ml-auto");
       head.append(title, kind, actions);
 
       const body = document.createElement("div");
