@@ -620,6 +620,7 @@ export function createSharesPage(): PageHandle {
               openFolderPicker("Choose Share Directory", (chosen) => {
                 s.path = chosen;
                 pathInput.value = chosen;
+                pathInput.dispatchEvent(new Event("input", { bubbles: true }));
               });
             }, "default", true);
             host.append(

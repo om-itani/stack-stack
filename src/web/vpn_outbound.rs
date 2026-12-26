@@ -183,6 +183,7 @@ pub struct ParseConfRequest {
 pub struct ParseConfResponse {
     pub ok: bool,
     pub private_key_stored: bool,
+    pub preshared_key_stored: bool,
     pub wireguard: vpn_outbound::WireGuardClientFields,
 }
 
@@ -194,23 +195,32 @@ pub async fn parse_conf(
 ) -> Result<Json<ParseConfResponse>, ApiError> {
     let raw = req.conf;
     let secrets_path = std::path::PathBuf::from(&state.config.app_secrets_path);
-    let (private_key_stored, fields) = tokio::task::spawn_blocking(move || {
-        let (priv_key, fields) = vpn_outbound::parse_wireguard_conf(&raw)?;
-        let mut stored_key = false;
-        if let Some(key) = priv_key {
+    let (private_key_stored, preshared_key_stored, fields) =
+        tokio::task::spawn_blocking(move || {
+            let (priv_key, psk, fields) = vpn_outbound::parse_wireguard_conf(&raw)?;
             let mut secrets = crate::services::secrets::load_secrets(&secrets_path);
-            secrets.secrets.insert("CUSTOM_WG_KEY".to_string(), key);
+            let mut stored_key = false;
+            if let Some(key) = priv_key {
+                secrets.secrets.insert("CUSTOM_WG_KEY".to_string(), key);
+                stored_key = true;
+            }
+            let stored_psk = if let Some(key) = psk {
+                secrets.secrets.insert("CUSTOM_WG_PSK".to_string(), key);
+                true
+            } else {
+                secrets.secrets.remove("CUSTOM_WG_PSK");
+                false
+            };
             crate::services::secrets::save_secrets(&secrets_path, &secrets)?;
-            stored_key = true;
-        }
-        Ok::<_, ApiError>((stored_key, fields))
-    })
-    .await
-    .map_err(|err| ApiError::internal(format!("parse-conf task failed: {err}")))??;
+            Ok::<_, ApiError>((stored_key, stored_psk, fields))
+        })
+        .await
+        .map_err(|err| ApiError::internal(format!("parse-conf task failed: {err}")))??;
 
     Ok(Json(ParseConfResponse {
         ok: true,
         private_key_stored,
+        preshared_key_stored,
         wireguard: fields,
     }))
 }
@@ -281,6 +291,17 @@ pub async fn deploy(
             }
         }
     }
+    if config.provider == "custom"
+        && config
+            .wireguard
+            .as_ref()
+            .is_some_and(|wg| wg.preshared_key_configured)
+        && !secrets.secrets.contains_key("CUSTOM_WG_PSK")
+    {
+        return Err(ApiError::bad_request(
+            "missing credential secret CUSTOM_WG_PSK; import the WireGuard .conf again",
+        ));
+    }
 
     if config.effective_scope() == "server" {
         // Avoid two active WireGuard sessions with the same client key/address.
@@ -295,7 +316,8 @@ pub async fn deploy(
             .get("CUSTOM_WG_KEY")
             .map(String::as_str)
             .unwrap_or("");
-        let conf_text = vpn_outbound::render_host_wg_conf(&config, priv_key)?;
+        let psk = secrets.secrets.get("CUSTOM_WG_PSK").map(String::as_str);
+        let conf_text = vpn_outbound::render_host_wg_conf(&config, priv_key, psk)?;
         let output = start_host_wg(conf_text).await?;
         vpn_outbound::save(&state.vpn_outbound_path, &config)?;
         return Ok(Json(DeploySidecarResponse { ok: true, output }));
@@ -360,14 +382,14 @@ pub async fn deploy(
 
     let has_media_net = tokio::task::spawn_blocking(|| {
         std::process::Command::new("docker")
-            .args(["network", "inspect", "media"])
+            .args(["network", "inspect", "media_media"])
             .output()
             .is_ok_and(|o| o.status.success())
     })
     .await
     .unwrap_or(false);
     let extra_nets: Vec<&str> = if has_media_net {
-        vec!["media"]
+        vec!["media_media"]
     } else {
         Vec::new()
     };
@@ -777,7 +799,8 @@ pub(crate) async fn restore_outbound_on_boot(state: &AppState) {
         .get("CUSTOM_WG_KEY")
         .map(String::as_str)
         .unwrap_or("");
-    match vpn_outbound::render_host_wg_conf(&config, priv_key) {
+    let psk = secrets.secrets.get("CUSTOM_WG_PSK").map(String::as_str);
+    match vpn_outbound::render_host_wg_conf(&config, priv_key, psk) {
         Ok(conf_text) => match start_host_wg(conf_text).await {
             Ok(msg) => tracing::info!(detail = %msg, "restored whole-server VPN on boot"),
             Err(err) => tracing::warn!(?err, "failed to restore whole-server VPN on boot"),

@@ -193,6 +193,8 @@ pub struct WireGuardClientFields {
     pub endpoint_ip: Option<String>,
     pub dns: String,
     pub persistent_keepalive_s: Option<u16>,
+    /// Indicates that a peer preshared key is stored separately as a secret.
+    pub preshared_key_configured: bool,
 }
 
 fn default_scope() -> String {
@@ -243,12 +245,14 @@ impl OutboundConfig {
 }
 
 /// Parse a `wg-quick` `.conf` snippet (`[Interface]` / `[Peer]`) such as PureVPN's
-/// Linux WireGuard download. Returns `(optional_private_key, WireGuardClientFields)`.
+/// Linux WireGuard download. Returns both optional keys separately from the
+/// sanitized fields so callers can store them without serializing key material.
 pub fn parse_wireguard_conf(
     raw: &str,
-) -> Result<(Option<String>, WireGuardClientFields), ApiError> {
+) -> Result<(Option<String>, Option<String>, WireGuardClientFields), ApiError> {
     let mut section = "";
     let mut private_key: Option<String> = None;
+    let mut preshared_key: Option<String> = None;
     let mut addresses = Vec::new();
     let mut dns_list = Vec::new();
     let mut public_key = String::new();
@@ -272,6 +276,9 @@ pub fn parse_wireguard_conf(
         match (section.to_ascii_lowercase().as_str(), key.as_str()) {
             ("interface", "privatekey") if !val.is_empty() => {
                 private_key = Some(val.to_string());
+            }
+            ("peer", "presharedkey") if !val.is_empty() => {
+                preshared_key = Some(val.to_string());
             }
             ("interface", "address") => {
                 for part in val.split(',').map(str::trim).filter(|s| !s.is_empty()) {
@@ -348,6 +355,7 @@ pub fn parse_wireguard_conf(
 
     Ok((
         private_key,
+        preshared_key.clone(),
         WireGuardClientFields {
             addresses: if addresses.is_empty() {
                 String::new()
@@ -360,6 +368,7 @@ pub fn parse_wireguard_conf(
             endpoint_ip,
             dns: dns_list.into_iter().next().unwrap_or_default(),
             persistent_keepalive_s: keepalive,
+            preshared_key_configured: preshared_key.is_some(),
         },
     ))
 }
@@ -448,7 +457,7 @@ pub fn render_sidecar_env(config: &OutboundConfig) -> Vec<(String, String)> {
         ("VPN_TYPE".to_string(), "wireguard".to_string()),
         (
             "FIREWALL_OUTBOUND_SUBNETS".to_string(),
-            "10.0.0.0/24,172.16.0.0/12".to_string(),
+            "10.0.0.0/24,10.0.10.0/24,172.16.0.0/12".to_string(),
         ),
         // Gluetun's own control server, used by the status probe.
         (
@@ -482,6 +491,12 @@ pub fn render_sidecar_env(config: &OutboundConfig) -> Vec<(String, String)> {
             env.push((
                 "WIREGUARD_PUBLIC_KEY".to_string(),
                 wg.public_key.trim().to_string(),
+            ));
+        }
+        if wg.preshared_key_configured {
+            env.push((
+                "WIREGUARD_PRESHARED_KEY".to_string(),
+                "{{secret.CUSTOM_WG_PSK}}".to_string(),
             ));
         }
         let endpoint_ip = wg
@@ -530,10 +545,11 @@ pub fn render_sidecar_only_compose_with_networks(
 ) -> String {
     let mut out = String::new();
     if !extra_networks.is_empty() {
-        out.push_str("networks:\n  default:\n");
-        for net in extra_networks {
-            out.push_str(&format!("  {net}:\n    external: true\n"));
-        }
+        // Gluetun's tunnel policy routes are designed around one Docker
+        // uplink. Use the media network as its default instead of adding a
+        // second interface, which can conflict with its subnet routes.
+        out.push_str("networks:\n  default:\n    external: true\n");
+        out.push_str(&format!("    name: {}\n", extra_networks[0]));
         out.push('\n');
     }
     out.push_str("services:\n");
@@ -541,12 +557,6 @@ pub fn render_sidecar_only_compose_with_networks(
     out.push_str(&format!("    image: {SIDECAR_IMAGE}\n"));
     out.push_str("    container_name: stack-stack-vpn\n");
     out.push_str("    restart: unless-stopped\n");
-    if !extra_networks.is_empty() {
-        out.push_str("    networks:\n      - default\n");
-        for net in extra_networks {
-            out.push_str(&format!("      - {net}\n"));
-        }
-    }
     out.push_str("    cap_add:\n      - NET_ADMIN\n");
     out.push_str("    devices:\n      - /dev/net/tun:/dev/net/tun\n");
     out.push_str("    ports:\n");
@@ -555,9 +565,19 @@ pub fn render_sidecar_only_compose_with_networks(
         out.push_str(&format!("      - \"{host}:{container}\"\n"));
     }
     out.push_str("    environment:\n");
+    let input_ports: Vec<String> = exposed_ports
+        .iter()
+        .map(|(_, container)| container.to_string())
+        .collect();
     for (key, value) in render_sidecar_env(config) {
         let escaped = value.replace('"', "\\\"");
         out.push_str(&format!("      {key}: \"{escaped}\"\n"));
+    }
+    if !input_ports.is_empty() {
+        out.push_str(&format!(
+            "      FIREWALL_INPUT_PORTS: \"{}\"\n",
+            input_ports.join(",")
+        ));
     }
     out
 }
@@ -568,7 +588,11 @@ pub fn render_sidecar_only_compose_with_networks(
 /// (`10.0.0.0/24`), upstream WAN (`192.168.0.0/24`), Docker bridge subnets
 /// (`172.16.0.0/12`), and router WebUI/SSH access keep using direct routes, while
 /// all internet egress routes through `wg-out` with NAT masquerade and MSS clamp.
-pub fn render_host_wg_conf(config: &OutboundConfig, private_key: &str) -> Result<String, ApiError> {
+pub fn render_host_wg_conf(
+    config: &OutboundConfig,
+    private_key: &str,
+    preshared_key: Option<&str>,
+) -> Result<String, ApiError> {
     if config.provider != "custom" {
         return Err(ApiError::bad_request(
             "whole-server VPN requires Custom WireGuard (.conf) settings",
@@ -596,6 +620,15 @@ pub fn render_host_wg_conf(config: &OutboundConfig, private_key: &str) -> Result
         ));
     }
     let keepalive = wg.persistent_keepalive_s.unwrap_or(21).max(1);
+    let psk_line = if wg.preshared_key_configured {
+        let psk = preshared_key.unwrap_or("").trim();
+        if psk.is_empty() {
+            return Err(ApiError::bad_request("WireGuard PresharedKey is missing"));
+        }
+        format!("PresharedKey = {psk}\n")
+    } else {
+        String::new()
+    };
     let post_up = format!(
         "ip rule del not fwmark {t} table {t} priority 100 2>/dev/null || true; \
 ip rule del table main suppress_prefixlength 0 priority 90 2>/dev/null || true; \
@@ -631,11 +664,13 @@ PostUp = {post_up}\n\
 PostDown = {post_down}\n\n\
 [Peer]\n\
 PublicKey = {pub_key}\n\
+{psk_line}\
 AllowedIPs = 0.0.0.0/0\n\
 Endpoint = {endpoint}:{port}\n\
 PersistentKeepalive = {keepalive}\n",
         t = HOST_WG_TABLE,
         port = wg.endpoint_port,
+        psk_line = psk_line,
     ))
 }
 
@@ -678,6 +713,21 @@ pub fn render_compose(config: &OutboundConfig, workloads: &[RoutedWorkload]) -> 
     out.push_str("    environment:\n");
     for (key, value) in render_sidecar_env(config) {
         out.push_str(&format!("      {key}: \"{value}\"\n"));
+    }
+    let input_ports: Vec<String> = workloads
+        .iter()
+        .flat_map(|workload| {
+            workload
+                .ports
+                .iter()
+                .map(|(_, container)| container.to_string())
+        })
+        .collect();
+    if !input_ports.is_empty() {
+        out.push_str(&format!(
+            "      FIREWALL_INPUT_PORTS: \"{}\"\n",
+            input_ports.join(",")
+        ));
     }
 
     // Routed workloads.
@@ -841,11 +891,12 @@ mod tests {
                 endpoint_ip: Some("194.127.173.18".to_string()),
                 dns: "194.127.173.17".to_string(),
                 persistent_keepalive_s: Some(21),
+                preshared_key_configured: false,
             }),
             ..Default::default()
         };
         assert!(validate(&cfg).is_empty());
-        let conf = render_host_wg_conf(&cfg, "PRIVKEY==").expect("render wg-out");
+        let conf = render_host_wg_conf(&cfg, "PRIVKEY==", None).expect("render wg-out");
         assert!(conf.contains("Table = 51821"));
         assert!(conf.contains("suppress_prefixlength 0"));
         assert!(conf.contains("oifname \"wg-out\" masquerade"));
@@ -861,11 +912,13 @@ Address=172.21.164.227
 DNS=10.6.4.3,10.6.4.5
 [Peer]
 PublicKey=HubQ87Tuc96GbyeQpTfb1htN3puclHI1mrUmMjvriEk=
+PresharedKey=SecretPeerKeyExample=
 AllowedIPs=0.0.0.0/0
 Endpoint=198.51.100.42:51820
 PersistentKeepalive=21
 ";
-        let (priv_key, parsed) = parse_wireguard_conf(conf).expect("parse conf");
+        let (priv_key, psk, parsed) = parse_wireguard_conf(conf).expect("parse conf");
+        assert_eq!(psk.as_deref(), Some("SecretPeerKeyExample="));
         assert_eq!(
             priv_key.as_deref(),
             Some("AbCdEfGhIjKlMnOpQrStUvWxYz0123456789ABCDEFG=")
@@ -880,6 +933,7 @@ PersistentKeepalive=21
         assert_eq!(parsed.endpoint_port, 51820);
         assert_eq!(parsed.endpoint_ip.as_deref(), Some("198.51.100.42"));
         assert_eq!(parsed.persistent_keepalive_s, Some(21));
+        assert!(parsed.preshared_key_configured);
 
         let cfg = OutboundConfig {
             enabled: true,
@@ -903,6 +957,11 @@ PersistentKeepalive=21
         assert!(
             env.iter()
                 .any(|(k, v)| k == "WIREGUARD_PERSISTENT_KEEPALIVE_INTERVAL" && v == "21s")
+        );
+        assert!(
+            env.iter().any(|(k, v)| {
+                k == "WIREGUARD_PRESHARED_KEY" && v == "{{secret.CUSTOM_WG_PSK}}"
+            })
         );
         assert!(
             env.iter()

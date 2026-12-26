@@ -1261,7 +1261,7 @@ export function createVpnPage(): PageHandle {
         {
           title: "Credentials",
           description:
-            "Paste your PureVPN / WireGuard .conf file or enter keys below. Private keys are stored in this machine's 0600 secrets store and never written in plaintext.",
+            "Paste your PureVPN / WireGuard .conf file or enter keys below. Private and preshared keys stay in this machine's protected secrets store and never appear in the saved Compose file.",
           render: (host) => {
             if (!chosenProvider) {
               host.append(emptyNote("Choose a provider first."));
@@ -1309,7 +1309,7 @@ export function createVpnPage(): PageHandle {
                     showToast({
                       tone: "ok",
                       title: "WireGuard .conf imported",
-                      message: `Endpoint ${res.wireguard.endpoint_host}:${res.wireguard.endpoint_port} ready${res.private_key_stored ? " (PrivateKey stored in CUSTOM_WG_KEY)" : ""}.`,
+                      message: `Endpoint ${res.wireguard.endpoint_host}:${res.wireguard.endpoint_port} ready${res.private_key_stored ? " (private key stored)" : ""}${res.preshared_key_stored ? " (peer preshared key stored)" : ""}.`,
                     });
                     paintCreds();
                   } catch (err) {

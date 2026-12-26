@@ -2975,6 +2975,7 @@ export interface WireGuardClientFields {
   endpoint_ip?: string | null;
   dns: string;
   persistent_keepalive_s?: number | null;
+  preshared_key_configured?: boolean;
 }
 
 export interface VpnOutboundConfig {
@@ -3003,6 +3004,7 @@ export interface VpnSecretStatus {
 export interface VpnParseConfResult {
   ok: boolean;
   private_key_stored: boolean;
+  preshared_key_stored: boolean;
   wireguard: WireGuardClientFields;
 }
 
